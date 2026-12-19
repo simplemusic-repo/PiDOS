@@ -41,6 +41,8 @@ pidos_core_init(void)
 }
 
 void turbo_pass(void);
+void settings_pass(void);
+void bios_pass(void);
 
 static void
 pass(void)
@@ -53,6 +55,8 @@ pass(void)
         pc_speed_tick();
     }
     turbo_pass();
+    bios_pass();
+    settings_pass();
 }
 
 void pidos_core_run(void)   { runctl_thread_run_loop(pass); }

@@ -26,6 +26,7 @@
 #define MHZ      1000000u
 #define LOWEST   (25 * MHZ)
 #define HIGHEST  (400 * MHZ)
+#define T386     16             /* sixteenths of the time of a 486 that come on top */
 
 extern void cpu_update_clock(void);
 
@@ -42,6 +43,24 @@ static void t_none(void) { }
 static void t_prefix(UNUSED(uint8_t p), UNUSED(uint32_t f)) { }
 static void t_opcode(UNUSED(uint8_t o), UNUSED(uint32_t f), UNUSED(int op32), UNUSED(uint32_t pc)) { codegen_block_cycles++; }
 codegen_timing_t codegen_timing_turbo = { t_none, t_prefix, t_opcode, t_none, t_none, NULL, NULL, NULL };
+
+/* ---------------- a 386 in compiled code ---------------- */
+
+/* 86Box interprets it, which is too slow on the Pi. The times of the 486, for
+   every instruction as much again: Doom at 40 MHz then makes 5 to 6 pictures. */
+extern codegen_timing_t codegen_timing_486;
+static void t386_start(void) { codegen_timing_486.start(); }
+static void t386_prefix(uint8_t p, uint32_t f) { codegen_timing_486.prefix(p, f); }
+static void
+t386_opcode(uint8_t o, uint32_t f, int op32, uint32_t pc)
+{
+    int was = codegen_block_cycles;
+    codegen_timing_486.opcode(o, f, op32, pc);
+    codegen_block_cycles += (codegen_block_cycles - was) * T386 / 16;
+}
+static void t386_block_start(void) { codegen_timing_486.block_start(); }
+static void t386_block_end(void) { codegen_timing_486.block_end(); }
+codegen_timing_t codegen_timing_386 = { t386_start, t386_prefix, t386_opcode, t386_block_start, t386_block_end, NULL, NULL, NULL };
 
 static void
 set_clock(uint32_t hz)
@@ -106,4 +125,25 @@ turbo_pass(void)
     }
     if (want > hz * 0.98 && want < hz * 1.04) return;
     set_clock((uint32_t) (want / MHZ) * MHZ);
+}
+
+/* ---------------- what that is like ---------------- */
+
+/* The real processor that is about as fast as the turbo now. Measured with the
+   demo of Doom: one MHz of turbo gives 0.95 pictures per second, a 486DX2/66 in
+   its own time 26.9, a DX4/100 32.5, a Pentium 75 39.2; those above by clock. */
+const char *
+pidos_core_like(void)
+{
+    static const struct { int mhz; const char *name; } t[] = {
+        { 12, "386DX-40" }, { 21, "486DX-33" }, { 31, "486DX2-66" }, { 38, "486DX4-100" }, { 45, "Pentium 75" }, { 52, "Pentium 90" },
+        { 60, "Pentium 100" }, { 67, "Pentium 120" }, { 77, "Pentium 133" }, { 95, "Pentium 166" }, { 120, "Pentium 200" }
+    };
+    int speed = runctl_speed(), mhz;
+
+    if (!pidos_turbo || speed <= 0) return "";
+    mhz = pidos_core_mhz() * (speed > 100 ? 100 : speed) / 100;
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (mhz < t[i].mhz) return t[i].name;
+    return "Pentium 200+";
 }

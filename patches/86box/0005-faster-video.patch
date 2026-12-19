@@ -1,0 +1,395 @@
+diff --git a/src/codegen/codegen_ops_rep.c b/src/codegen/codegen_ops_rep.c
+index 2fd4b54..59d88c2 100644
+--- a/src/codegen/codegen_ops_rep.c
++++ b/src/codegen/codegen_ops_rep.c
+@@ -283,6 +283,9 @@ rep_run_room(x86seg *seg, int is_stos, int shift, uint32_t mask, uint32_t cnt, u
+   translated the destination page, and nothing the device does writes guest
+   memory, so the translation, and the Accessed and Dirty bits it set, hold
+   for the rest of the page.*/
++extern void     svga_writel(uint32_t addr, uint32_t val, void *priv);
++extern void     svga_writel_linear(uint32_t addr, uint32_t val, void *priv);
++extern uint32_t svga_writel_run(uint32_t addr, const uint32_t *src, uint32_t n, int linear, void *priv);
+ static __inline uint32_t
+ rep_movsl_block(x86seg *seg, uint32_t src, uint32_t dst, uint32_t n)
+ {
+@@ -300,12 +303,18 @@ rep_movsl_block(x86seg *seg, uint32_t src, uint32_t dst, uint32_t n)
+     else
+         phys = dst_lin & rammask;
+     map = write_mapping[phys >> MEM_GRANULARITY_BITS];
+-    if (!map || !map->write_l || !map->write_l_run)
++    if (!map || !map->write_l)
++        return 0;
++    const int linear = map->write_l == svga_writel_linear;
++    const int svga   = linear || (map->write_l == svga_writel);
++    if (!map->write_l_run && !svga)
+         return 0;
+     e = *(volatile uintptr_t *) &readlookup2[src_lin >> 12];
+     if (e == (uintptr_t) LOOKUP_INV)
+         return 0;
+ 
++    if (svga)
++        return svga_writel_run(phys, (const uint32_t *) (e + (uintptr_t) src_lin), n, linear, map->priv);
+     return map->write_l_run(phys, (const uint32_t *) (e + (uintptr_t) src_lin), n, map->priv);
+ }
+ 
+diff --git a/src/mem/mem.c b/src/mem/mem.c
+index f449de8..e5f49ab 100644
+--- a/src/mem/mem.c
++++ b/src/mem/mem.c
+@@ -640,6 +640,58 @@ mem_held_promote(void)
+     mem_held_num      = 0;
+ }
+ 
++/* PiDOS: where pages of device memory are on the bus. The lookup tables only
++   hold RAM, so with paging on every access to the video card walked the page
++   tables. An entry lives as long as one of the tables would: it goes with every
++   flush and on the way into ring 3. It only saves the walk, the mapping is
++   looked up and called as ever. */
++#define MEM_DEV_ENTRIES 64
++
++static struct {
++    uint32_t page; /* linear page + 1, 0: free */
++    uint32_t phys;
++} mem_dev[2][MEM_DEV_ENTRIES];
++static int mem_dev_used[2];
++
++static void
++mem_dev_clear(int rw)
++{
++    if (mem_dev_used[rw]) {
++        memset(mem_dev[rw], 0, sizeof(mem_dev[rw]));
++        mem_dev_used[rw] = 0;
++    }
++}
++
++static __attribute__((noinline)) uint64_t
++mem_dev_walk(uint32_t addr, int rw)
++{
++    const uint64_t a = mmutranslatereal(addr, rw);
++
++    if (!cpu_state.abrt && (a <= 0xffffffffULL) && !cpl_override && is_cpu_thread && !cpu_dr_armed) {
++        const uint32_t       phys = ((uint32_t) a) & rammask;
++        const mem_mapping_t *map  = rw ? write_mapping[phys >> MEM_GRANULARITY_BITS] : read_mapping[phys >> MEM_GRANULARITY_BITS];
++
++        if (map && (_mem_exec[phys >> MEM_GRANULARITY_BITS] == NULL) && !(map->flags & MEM_MAPPING_INTERNAL) && !agpgart_is_aperture(map)) {
++            const int c = (addr >> 12) & (MEM_DEV_ENTRIES - 1);
++
++            mem_dev[rw][c].page = (addr >> 12) + 1;
++            mem_dev[rw][c].phys = ((uint32_t) a) & ~0xfff;
++            mem_dev_used[rw]    = 1;
++        }
++    }
++    return a;
++}
++
++static __inline uint64_t
++mem_dev_translate(uint32_t addr, int rw)
++{
++    const int c = (addr >> 12) & (MEM_DEV_ENTRIES - 1);
++
++    if ((mem_dev[rw][c].page == ((addr >> 12) + 1)) && !cpu_state.abrt)
++        return mem_dev[rw][c].phys | (addr & 0xfff);
++    return mem_dev_walk(addr, rw);
++}
++
+ static void mem_ap_fill(uint32_t addr, int read);
+ 
+ /* The aperture entry for a write at linear addr, while every value it was
+@@ -673,9 +725,12 @@ mem_ap_walked(const mem_ap_entry_t *e, uint32_t addr)
+     mem_logical_addr = 0xffffffff;
+ }
+ 
++static void mem_dev_clear(int rw);
++
+ static void
+ flush_read_lookup(void)
+ {
++    mem_dev_clear(0);
+     mem_ap_clear();
+     /* The page tables may have changed (CR3 load, INVLPG), so the last walk
+        no longer describes them. */
+@@ -706,6 +761,7 @@ flush_read_lookup(void)
+ static void
+ flush_write_lookup(void)
+ {
++    mem_dev_clear(1);
+     mem_ap_clear();
+     writelookup_ring0_num = 0;
+     if (is_cpu_thread)
+@@ -799,6 +855,8 @@ drop_ring0_write_entry(int c)
+ void
+ flushmmucache_ring3(void)
+ {
++    mem_dev_clear(0);
++    mem_dev_clear(1);
+     mmut_hit_r  = (uintptr_t) LOOKUP_INV;
+     mmut_hit_r2 = (uintptr_t) LOOKUP_INV;
+     mmut_hit_w  = (uintptr_t) LOOKUP_INV;
+@@ -1731,7 +1789,7 @@ readmembl(uint32_t addr)
+     high_page = 0;
+ 
+     if (cr0 >> 31) {
+-        a      = mmutranslate_read(addr);
++        a      = mem_dev_translate(addr, 0);
+         addr64 = (uint32_t) a;
+ 
+         if (a > 0xffffffffULL)
+@@ -1773,7 +1831,7 @@ writemembl(uint32_t addr, uint8_t val)
+     }
+ 
+     if (cr0 >> 31) {
+-        a      = mmutranslate_write(addr);
++        a      = mem_dev_translate(addr, 1);
+         addr64 = (uint32_t) a;
+ 
+         if (a > 0xffffffffULL)
+@@ -2008,7 +2066,7 @@ readmemwl(uint32_t addr)
+             mmu_walk_forget();
+             return *(const uint16_t *) (ap->host + addr);
+         }
+-        a          = mmutranslate_read(addr);
++        a          = mem_dev_translate(addr, 0);
+         addr64a[0] = (uint32_t) a;
+ 
+         if (a > 0xffffffffULL)
+@@ -2112,7 +2170,7 @@ writememwl(uint32_t addr, uint16_t val)
+             return;
+         }
+ 
+-        a          = mmutranslate_write(addr);
++        a          = mem_dev_translate(addr, 1);
+         addr64a[0] = (uint32_t) a;
+ 
+         if (a > 0xffffffffULL)
+@@ -2334,7 +2392,7 @@ readmemll(uint32_t addr)
+     }
+ 
+     if (cr0 >> 31) {
+-        a          = mmutranslate_read(addr);
++        a          = mem_dev_translate(addr, 0);
+         addr64a[0] = (uint32_t) a;
+ 
+         if (a > 0xffffffffULL)
+@@ -2445,7 +2503,7 @@ writememll(uint32_t addr, uint32_t val)
+             return;
+         }
+ 
+-        a          = mmutranslate_write(addr);
++        a          = mem_dev_translate(addr, 1);
+         addr64a[0] = (uint32_t) a;
+ 
+         if (a > 0xffffffffULL)
+@@ -2882,7 +2940,7 @@ do_mmutranslate(uint32_t addr, uint32_t *a64, int num, int write)
+             /* If we are on the same page, there is no need to translate again, as we can just
+                reuse the previous result. */
+             else if (i == 0) {
+-                a      = mmutranslatereal(addr, write);
++                a      = mem_dev_translate(addr, write);
+                 a64[i] = (uint32_t) a;
+ 
+                 high_page = high_page || (!cpu_state.abrt && (a > 0xffffffffULL));
+diff --git a/src/video/vid_svga.c b/src/video/vid_svga.c
+index a2a7a86..812cc5d 100644
+--- a/src/video/vid_svga.c
++++ b/src/video/vid_svga.c
+@@ -42,6 +42,7 @@
+ #include <86box/vid_xga.h>
+ #include <86box/vid_svga.h>
+ #include <86box/vid_svga_render.h>
++#include "lines.h"
+ #include <86box/vid_xga_device.h>
+ 
+ void svga_doblit(int wx, int wy, svga_t *svga);
+@@ -117,6 +118,7 @@ svga_set_override(svga_t *svga, int val)
+     xga_t     *xga = (xga_t *) svga->xga;
+     uint8_t    ret_poll = 0;
+ 
++    pidos_lines_finish();
+     if (svga->override && !val)
+         svga->fullchange = svga->monitor->mon_changeframecount;
+ 
+@@ -764,6 +766,7 @@ svga_set_ramdac_type(svga_t *svga, int type)
+ 
+     if (svga->ramdac_type != type) {
+         svga->ramdac_type = type;
++        pidos_lines_colours = 1;
+ 
+         for (int c = 0; c < 256; c++) {
+             if (ibm8514_active && dev) {
+@@ -1435,6 +1438,7 @@ svga_recalctimings(svga_t *svga)
+             int y_start = enable_overscan ? 0 : (svga->monitor->mon_overscan_y >> 1);
+             int x_start = enable_overscan ? 0 : (svga->monitor->mon_overscan_x >> 1);
+             video_wait_for_buffer_monitor(svga->monitor);
++            pidos_lines_finish();
+             memset(svga->monitor->target_buffer->dat, 0, (size_t) svga->monitor->target_buffer->w * svga->monitor->target_buffer->h * 4);
+             video_blit_memtoscreen_monitor(x_start, y_start, svga->monitor->mon_xsize + x_add, svga->monitor->mon_ysize + y_add, svga->monitor);
+             video_wait_for_buffer_monitor(svga->monitor);
+@@ -1570,6 +1574,10 @@ svga_do_render(svga_t *svga)
+        the timings and the frame size as they are. */
+     if (!svga->override && (svga->crtc[0x17] & 0x80)) {
+         svga->render_line_offset = svga->start_retrace_latch - svga->crtc[0x4];
++        if (pidos_lines_put(svga)) {
++            svga->x_add = svga->left_overscan - svga->scrollcache;
++            return;
++        }
+         if (svga->scrblank)
+             svga_render_blank(svga);
+         else
+@@ -2119,6 +2127,7 @@ svga_init(const device_t *info, svga_t *svga, void *priv, int memsize,
+ void
+ svga_close(svga_t *svga)
+ {
++    pidos_lines_forget(svga);
+     free(svga->changedvram);
+     free(svga->vram);
+ 
+@@ -2525,9 +2534,66 @@ svga_read_common(uint32_t addr, uint8_t linear, void *priv)
+     return svga->vram[addr | readplane];
+ }
+ 
++/* PiDOS: bytes for the 64K window at A0000 as games write them: write mode 0,
++   nothing rotated, masked, combined or set. What svga_write_common() would do,
++   with one look at the registers 1, 3, 6 and 8. */
++static const uint32_t svga_planes32[16] = {
++    0x00000000, 0x000000ff, 0x0000ff00, 0x0000ffff, 0x00ff0000, 0x00ff00ff, 0x00ffff00, 0x00ffffff,
++    0xff000000, 0xff0000ff, 0xff00ff00, 0xff00ffff, 0xffff0000, 0xffff00ff, 0xffffff00, 0xffffffff
++};
++
++static __inline int
++svga_quick(const svga_t *svga)
++{
++    uint64_t regs;
++
++    memcpy(&regs, &svga->gdcreg[1], sizeof(regs)); /* 1 in the lowest byte, 8 in the highest */
++    return ((regs & 0xff000d00001f00ffULL) == 0xff00050000000000ULL) && !svga->writemode &&
++           !(svga->adv_flags & (FLAG_ADDR_BY8 | FLAG_ADDR_BY16 | FLAG_LATCH8 | FLAG_EXT_WRITE)) &&
++           (svga->miscout & 0x02) && !svga->chain2_write && !svga->translate_address && !xga_active;
++}
++
++static __inline void
++svga_quick_write(svga_t *svga, uint32_t addr, uint8_t val)
++{
++    uint32_t mask = svga_planes32[svga->writemask & 0x0f];
++
++    addr &= 0x1ffff;
++    if (addr >= 0x10000)
++        return;
++    addr += svga->write_bank;
++    if (svga->chain4 || svga->fb_only) {
++        mask &= 0xffU << ((addr & 3) << 3);
++        if (svga->fb_only || svga->packed_chain4 || svga->force_old_addr)
++            addr &= ~3;
++        else {
++            addr &= ~3;
++            addr = ((addr & 0xfffc) << 2) | ((addr & 0x30000) >> 14) | (addr & ~0x3ffff);
++        }
++    } else
++        addr <<= 2;
++    if (!mask)
++        return;
++    addr &= svga->decode_mask;
++    if (addr >= svga->vram_max)
++        return;
++    addr &= svga->vram_mask;
++    svga->changedvram[addr >> 12] = svga->monitor->mon_changeframecount;
++
++    uint32_t *p = (uint32_t *) &svga->vram[addr];
++    *p = (*p & ~mask) | ((val * 0x01010101U) & mask);
++}
++
+ void
+ svga_write(uint32_t addr, uint8_t val, void *priv)
+ {
++    svga_t *svga = (svga_t *) priv;
++
++    if (svga_quick(svga)) {
++        cycles -= video_timing_get(&svga->timing)->write_b;
++        svga_quick_write(svga, addr, val);
++        return;
++    }
+     svga_write_common(addr, val, 0, priv);
+ }
+ 
+@@ -2674,6 +2740,7 @@ svga_doblit(int wx, int wy, svga_t *svga)
+         bottom <<= 1;
+     }
+ 
++    pidos_lines_finish();
+     if ((wx <= 0) || (wy <= 0))
+         return;
+ 
+@@ -2896,6 +2963,14 @@ svga_writew_common(uint32_t addr, uint16_t val, uint8_t linear, void *priv)
+ void
+ svga_writew(uint32_t addr, uint16_t val, void *priv)
+ {
++    svga_t *svga = (svga_t *) priv;
++
++    if (!svga->fast && svga_quick(svga)) {
++        cycles -= svga_slow_charge(svga, video_timing_get(&svga->timing)->write_w, video_timing_get(&svga->timing)->write_b, 2);
++        svga_quick_write(svga, addr, val);
++        svga_quick_write(svga, addr + 1, val >> 8);
++        return;
++    }
+     svga_writew_common(addr, val, 0, priv);
+ }
+ 
+@@ -2973,6 +3048,16 @@ svga_writel_common(uint32_t addr, uint32_t val, uint8_t linear, void *priv)
+ void
+ svga_writel(uint32_t addr, uint32_t val, void *priv)
+ {
++    svga_t *svga = (svga_t *) priv;
++
++    if (!svga->fast && svga_quick(svga)) {
++        cycles -= svga_slow_charge(svga, video_timing_get(&svga->timing)->write_l, video_timing_get(&svga->timing)->write_b, 4);
++        svga_quick_write(svga, addr, val);
++        svga_quick_write(svga, addr + 1, val >> 8);
++        svga_quick_write(svga, addr + 2, val >> 16);
++        svga_quick_write(svga, addr + 3, val >> 24);
++        return;
++    }
+     svga_writel_common(addr, val, 0, priv);
+ }
+ 
+@@ -2982,6 +3067,29 @@ svga_writel_linear(uint32_t addr, uint32_t val, void *priv)
+     svga_writel_common(addr, val, 1, priv);
+ }
+ 
++/* PiDOS: n dwords for svga_writel() or svga_writel_linear() at once, within one
++   page (rep_movsl_block()). 0: they are to come one by one. */
++uint32_t
++svga_writel_run(uint32_t addr, const uint32_t *src, uint32_t n, int linear, void *priv)
++{
++    svga_t *svga = (svga_t *) priv;
++
++    if (!svga->fast || svga->translate_address || xga_active || video_timing_get(&svga->timing)->write_l)
++        return 0;
++    if (!linear) {
++        addr = svga_decode_addr(svga, addr, 1);
++        if (addr == 0xffffffff)
++            return 0;
++    }
++    addr &= svga->decode_mask;
++    if ((addr >= svga->vram_max) || ((addr & 0xfff) + (n << 2) > 0x1000))
++        return 0;
++    addr &= svga->vram_mask;
++    svga->changedvram[addr >> 12] = svga->monitor->mon_changeframecount;
++    memcpy(&svga->vram[addr], src, n << 2);
++    return n;
++}
++
+ uint8_t
+ svga_readb_linear(uint32_t addr, void *priv)
+ {
+diff --git a/src/video/vid_svga_render.c b/src/video/vid_svga_render.c
+index 4ce18b8..a52df95 100644
+--- a/src/video/vid_svga_render.c
++++ b/src/video/vid_svga_render.c
+@@ -754,7 +754,7 @@ typedef struct packed8_mask_t {
+ 
+ /* Whether the address is remapped the VGA's way. Cards can put in a function
+    of their own, for tiled display memory. */
+-static bool
++bool
+ svga_render_is_vga_remap(const svga_t *svga)
+ {
+     for (int i = 0; i < 16; i++) {

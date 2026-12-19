@@ -6,9 +6,9 @@ import os, re, sys
 src, out = sys.argv[1], sys.argv[2]
 os.makedirs(out, exist_ok=True)
 
-# boards: everything from the 386DX to Super Socket 7 that has an ISA bus
-TYPES = '386DX 386DX_486 486 486_S2 486_S3 486_S3_PCI SOCKET1 SOCKET2 SOCKET3 SOCKET3_PCI SOCKET4 SOCKET5 SOCKET7_3V SOCKET7 SOCKETS7'.split()
-NOT_MACHINES = set()
+# boards: everything from the 286 to Super Socket 7 that has an ISA bus
+TYPES = '286 386SX 386DX 386DX_486 486 486_S2 486_S3 486_S3_PCI SOCKET1 SOCKET2 SOCKET3 SOCKET3_PCI SOCKET4 SOCKET5 SOCKET7_3V SOCKET7 SOCKETS7'.split()
+NOT_MACHINES = {'vaxmate'}
 # cards that are left out: other buses (MCA, EISA, C-Bus, AGP) and chips whose code is not built in
 NOT_VIDEO = r'mca|eisa|agp|verite|creative_ct6240|voodoo_(banshee|3)|rage|xpert128|aiw128|mach64gt|millennium|mystique|mga|productiva|savage|trio3d|velocity|hd44780|im1024|pgc|genius|sigma|wy700|iskra|jega|ogc|nga|cga|mda|ega|hercules|incolor|colorplus|quadcolor|v6355|gb1024|compaq|et2000|inmos'
 NOT_SOUND = r'mca|pc98|ct2720|ac97|ad1881|cs4297a|si3036|usb|opl2board|imfc|speech|ssi2001|soundmaster|voicemaster|reply|mcv|chipchat|acpa|ncr|entertainer|pssj|tndy|saaym|mmb|vortex2|sscape'

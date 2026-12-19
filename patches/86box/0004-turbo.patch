@@ -1,5 +1,5 @@
 diff --git a/src/codegen/codegen.c b/src/codegen/codegen.c
-index ae12920..cd1ecf1 100644
+index ae12920..3456d90 100644
 --- a/src/codegen/codegen.c
 +++ b/src/codegen/codegen.c
 @@ -16,6 +16,8 @@
@@ -28,7 +28,34 @@ index ae12920..cd1ecf1 100644
      codegen_timing_start       = timing->start;
      codegen_timing_prefix      = timing->prefix;
      codegen_timing_opcode      = timing->opcode;
-@@ -1698,7 +1710,7 @@ generate_call:
+@@ -1101,6 +1113,26 @@ codegen_fpu_rc_nearest(ir_data_t *ir)
+ {
+     int jump_uop;
+ 
++    /* With turbo (PiDOS) the last bit of a result may be rounded to nearest all
++       the same: Quake draws with another rounding, all of it interpreted. */
++    if (pidos_turbo) {
++        if (!codegen_fpu_class_dirty)
++            return 1;
++        codegen_fpu_class_dirty = 0;
++        codegen_accumulate_flush(ir);
++        uop_MOV_IMM(ir, IREG_pc, codegen_instr_pc);
++        uop_MOVZX(ir, IREG_temp0, IREG_NPXC);
++        uop_AND_IMM(ir, IREG_temp0, IREG_temp0, 0x300);
++        if (cpu_state.npxc & 0x300)
++            uop_CMP_IMM_JZ(ir, IREG_temp0, 0, codegen_exit_rout);
++        else {
++            jump_uop = uop_CMP_IMM_JZ_DEST(ir, IREG_temp0, 0);
++            uop_JMP(ir, codegen_exit_rout);
++            codegen_exit_stamp(ir, EXIT_FAULT_HELD);
++            uop_set_jump_dest(ir, jump_uop);
++        }
++        return 1;
++    }
+     if ((cpu_state.npxc >> 10) & 3)
+         return 0;
+     if (!codegen_fpu_class_dirty)
+@@ -1698,7 +1730,7 @@ generate_call:
          if (codegen_timing_jump_cycles)
              jump_cycles = codegen_timing_jump_cycles();
          else if (((op_table == x86_dynarec_opcodes) && ((opcode & 0xf0) == 0x70)) || ((op_table == x86_dynarec_opcodes_0f) && ((opcode & 0xf0) == 0x80)))
@@ -38,7 +65,7 @@ index ae12920..cd1ecf1 100644
          codegen_accumulate_jump(ir, -1, jump_cycles);
          codegen_accumulate_flush(ir);
 diff --git a/src/cpu/cpu.c b/src/cpu/cpu.c
-index 326383f..a9683d6 100644
+index 326383f..67c5654 100644
 --- a/src/cpu/cpu.c
 +++ b/src/cpu/cpu.c
 @@ -427,8 +427,9 @@ static ATOMIC_INT cpu_turbo_button  = 1;  /* state of the turbo button, set by t
@@ -92,6 +119,18 @@ index 326383f..a9683d6 100644
      cpu_lapic_reset_all();
      /* Register callbacks after CPU-owned reset so LAPIC sees a coherent owner. */
      lapic_set_index_source(cpu_lapic_index_source);
+@@ -1561,7 +1571,10 @@ cpu_set(void)
+     }
+ 
+ #ifdef USE_DYNAREC
+-    codegen_timing_set(&codegen_timing_486);
++    {
++        extern codegen_timing_t codegen_timing_386; /* PiDOS, turbo.c */
++        codegen_timing_set(((cpu_s->cpu_type == CPU_386SX) || (cpu_s->cpu_type == CPU_386DX)) ? &codegen_timing_386 : &codegen_timing_486);
++    }
+ #endif /* USE_DYNAREC */
+ 
+     memset(&msr, 0, sizeof(msr));
 diff --git a/src/sound/snd_source.c b/src/sound/snd_source.c
 index 6d3ef07..2e30f9f 100644
 --- a/src/sound/snd_source.c

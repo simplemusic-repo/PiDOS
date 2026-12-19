@@ -19,7 +19,7 @@
 #endif
 
 extern const unsigned char pidos_font[256 * 16];
-pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0, 0 };
+pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0 };
 
 #define T(de, en) (options.language ? (en) : (de))
 #define BLUE   0x0055AA
@@ -27,10 +27,11 @@ pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0, 0 };
 #define WHITE  0xFFFFFF
 #define ORANGE 0xFF8800
 #define GREY   0x606060
+#define GREYED 0x7088A8
 #define COLS   80
 #define ROWS   30
 
-static const pidos_options defaults = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0, 0 };
+static const pidos_options defaults = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0 };
 
 /* ---------------- sys/pidos.ini ---------------- */
 
@@ -127,7 +128,7 @@ window(int w, int h, int *x, int *y)
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
@@ -136,7 +137,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
-enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT };
+enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY };
 static int  rows[32], nrows;
 static char message[100];
 
@@ -147,7 +148,7 @@ build_rows(void)
     static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
-    static const int men[]   = { R_LANG, R_KEYS, R_DEFAULT, -1 };
+    static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, -1 };
     static const int *const all[] = { pc, video, sound, drv, men };
 
     nrows = 0;
@@ -189,6 +190,7 @@ row_label(int r)
         case R_OUT:       return T("Ausgang", "Output");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
         case R_DEFAULT:   return T("Auf Standard", "Set to defaults");
+        case R_READY:     return T("Fertige PCs", "Ready-made PCs");
         case R_TURBO:     return "Turbo";
         case R_BORDER:    return T("Rand", "Border");
         case R_TONE:      return T("Testton", "Test tone");
@@ -231,6 +233,7 @@ row_value(int r)
             static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
             return n[options.shape];
         }
+        case R_READY: return T("vom 286 bis zum Pentium ...", "from 286 to Pentium ...");
         case R_DEFAULT: return T("alles zurücksetzen ...", "reset everything ...");
         case R_TURBO: {
             static const char *const de[] = { "Aus", "1: eingestellter Takt", "2: so schnell es geht" }, *const en[] = { "Off", "1: at the clock set", "2: as fast as it goes" };
@@ -426,9 +429,17 @@ set_defaults(void)
     menu_action(ACT_RESTART_PI);
 }
 
+static int ready_ok[16];
+
 static void
 change(int r, int d)
 {
+    if (r == R_READY) {
+        for (int i = ready_count(); i--;) ready_ok[i] = ready_there(i);
+        lat = 0;
+        push(READY);
+        return;
+    }
     if (r == R_DEFAULT) { push(RESET); question = 1; return; }
     if (r < SET_COUNT) { set_choose(r, wrap(set_get(r) + d, set_count(r))); build_rows(); }
     else switch (r) {
@@ -655,6 +666,18 @@ key(unsigned k)
             depth--;
             if (question == 0) set_defaults();
             break;
+        case READY:
+            if (k == K_ESC || k == K_BACK) { depth--; break; }
+            lat = move(lat, ready_count(), k);
+            if (k != K_ENTER) break;
+            if (!ready_ok[lat] || !ready_take(lat)) {
+                snprintf(message, sizeof message, "%s", T("Dafür fehlt das ROM-Paket im Ordner roms.", "The ROM set in the folder roms is needed for this."));
+                break;
+            }
+            options.turbo = ready_turbo(lat);
+            core_set_turbo(options.turbo);
+            apply();
+            break;
         case HELP: depth--; break;
     }
 }
@@ -752,7 +775,7 @@ draw_setup(void)
     menu_info(info, sizeof info);
     print(x + 18 * 8, y + 21 * 16, info, LIGHT, 56);
     box(x, y + 23 * 16 - 6, 74 * 8, 2, LIGHT);
-    print(x, y + 23 * 16 + 4, message[0] ? message : in_rows ? T("<> Wert   Enter Liste   Esc zurück", "<> value   Enter list   Esc back")
+    print(x, y + 23 * 16 + 4, message[0] && top() == SETUP ? message : in_rows ? T("<> Wert   Enter Liste   Esc zurück", "<> value   Enter list   Esc back")
                                                    : T("Pfeile Auswahl   Enter öffnen   Esc schließen", "Arrows select   Enter open   Esc close"), message[0] ? ORANGE : LIGHT, 74);
     if (set_changed()) print(x + 61 * 8, y + 23 * 16 + 4, T("* geändert", "* changed"), ORANGE, 13);
 }
@@ -850,6 +873,22 @@ draw_reset(void)
 }
 
 static void
+draw_ready(void)
+{
+    int x, y;
+    window(60, 14, &x, &y);
+    print(x, y, T("Fertige PCs, von langsam nach schnell", "Ready-made PCs, from slow to fast"), WHITE, 60);
+    box(x, y + 20, 60 * 8, 2, ORANGE);
+    for (int i = 0; i < ready_count(); i++) {
+        int yy = y + 32 + i * 18;
+        bar(x, yy, 60, ready_name(i), i == lat, ready_ok[i] ? WHITE : GREYED);
+        if (!ready_ok[i]) print(x + 43 * 8, yy, T("ROMs benötigt", "ROMs needed"), i == lat ? BLUE : GREYED, 17);
+    }
+    print(x, y + 11 * 16 + 4, T("Enter startet diesen PC. Platten und Disketten bleiben.", "Enter starts this PC. Disks stay as they are."), LIGHT, 60);
+    print(x, y + 13 * 16, message[0] ? message : T("Pfeile Auswahl   Enter nehmen   Esc zurück", "Arrows select   Enter take   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+}
+
+static void
 draw_ask(void)
 {
     int x, y;
@@ -866,16 +905,16 @@ draw_help(void)
 {
     static const char *const de[] = {
         "Strg+Esc, Himbeere+Esc, Strg+F11     Einstellungen", "Strg+Tab, Himbeere+Tab, Strg+F12     Disketten und CDs", "",
-        "Braucht ein Programm Strg+Esc oder Strg+Tab selbst", "(Windows, Doom), im Menü unter \"Menü\" abschalten.", "",
+        "Braucht ein Programm Strg+Esc oder Strg+Tab selbst", "(Windows, Doom), im Menü unter \"System\" abschalten.", "",
         "Auf dem Laufwerk PIDOS der Karte:", "fdd   Disketten       hdd   Festplatten       cd   CDs",
         "roms  ROM-Paket von 86Box: Ordner machines, video, sound ...", "      Nur was dort liegt, steht in den Listen.", "",
-        "Im DOS: C:\\BENCH enthält Benchmarks, PDBENCH misst PC und Pi." };
+        "Im DOS: Spiele in C:\\GAMES, Benchmarks in C:\\BENCH." };
     static const char *const en[] = {
         "Ctrl+Esc, Raspberry+Esc, Ctrl+F11    settings", "Ctrl+Tab, Raspberry+Tab, Ctrl+F12    floppies and CDs", "",
-        "If a program needs Ctrl+Esc or Ctrl+Tab itself", "(Windows, Doom), switch them off under \"Menu\".", "",
+        "If a program needs Ctrl+Esc or Ctrl+Tab itself", "(Windows, Doom), switch them off under \"System\".", "",
         "On the drive PIDOS of the card:", "fdd   floppies        hdd   hard disks        cd   CDs",
         "roms  ROM set of 86Box: folders machines, video, sound ...", "      Only what is there is offered in the lists.", "",
-        "In DOS: C:\\BENCH has benchmarks, PDBENCH measures PC and Pi." };
+        "In DOS: games in C:\\GAMES, benchmarks in C:\\BENCH." };
     int x, y;
     window(64, 16, &x, &y);
     print(x, y, T("Hilfe", "Help"), WHITE, 20);
@@ -897,6 +936,7 @@ menu_draw(uint32_t *pixels)
             case NAME:  draw_name(); break;
             case ASK:   draw_ask(); break;
             case RESET: draw_reset(); break;
+            case READY: draw_ready(); break;
             case HELP:  draw_help(); break;
         }
 }

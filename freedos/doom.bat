@@ -1,5 +1,5 @@
 @ECHO OFF
 C:
-CD \DOOM
+CD \GAMES\DOOM
 DOOM.EXE %1 %2 %3 %4
 CD \

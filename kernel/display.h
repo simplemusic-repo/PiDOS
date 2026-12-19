@@ -39,7 +39,7 @@ private:
 	unsigned m_nBlink;
 	char m_Status[64];
 	CBcmFrameBuffer *m_pFrameBuffer;
-	char m_Corner[32];
+	char m_Corner[64];
 	unsigned m_nCornerOld;			// pages with an older text in the corner
 	unsigned m_nWidth, m_nHeight;		// of the screen
 	unsigned m_nPicWidth, m_nPicHeight;	// the 4:3 picture in it

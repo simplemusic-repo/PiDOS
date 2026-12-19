@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""make-freedos.py FD14LITE.img out.img [bench [duke]] -- a hard disk with FreeDOS, ready to start,
+"""make-freedos.py FD14LITE.img out.img [bench [duke [turrican]]] -- a hard disk with FreeDOS, ready to start,
    made from the FreeDOS 1.4 "LiteUSB" image. Needs mtools and nasm.
-   bench: unpacked DOSBench, goes to C:\\BENCH; its Doom shareware to C:\\DOOM.
-   duke: unpacked DN3DSW13.SHR of the Duke Nukem 3D shareware, goes to C:\\DUKE3D."""
+   bench: unpacked DOSBench, goes to C:\\BENCH; its Doom shareware to C:\\GAMES.
+   duke: unpacked DN3DSW13.SHR of the Duke Nukem 3D shareware, turrican: unpacked demo
+   of Turrican II, both go to C:\\GAMES."""
 import os, struct, subprocess, sys, tempfile, zipfile
 src, out = sys.argv[1], sys.argv[2]
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'freedos')
@@ -48,24 +49,35 @@ for n in ('fdconfig.sys', 'fdauto.bat'):
     open(os.path.join(t, n.upper()), 'wb').write(open(os.path.join(here, n), 'rb').read().replace(b'\r', b'').replace(b'\n', b'\r\n'))
 run('nasm', '-f', 'bin', '-o', os.path.join(fd, 'BIN', 'PDBENCH.COM'), os.path.join(here, '..', 'dos', 'pdbench.asm'))
 img = f'{out}@@{START * 512}'
-run('mcopy', '-i', img, os.path.join(d, 'KERNEL.SYS'), os.path.join(d, 'COMMAND.COM'), '::/')
+# the kernel for every PC from the 8086 on; the one in the root of the image needs a 386
+run('mcopy', '-i', img, os.path.join(fd, 'BIN', 'KERNL86.SYS'), '::/KERNEL.SYS')
+run('mcopy', '-i', img, os.path.join(d, 'COMMAND.COM'), '::/')
 run('mcopy', '-s', '-i', img, *[os.path.join(t, n) for n in sorted(os.listdir(t))], '::/')
-if len(sys.argv) > 3:
-    run('mcopy', '-i', img, os.path.join(here, 'bench.bat'), '::/BENCH.BAT')
-    run('mmd', '-i', img, '::/BENCH')
-    run('mcopy', '-s', '-Q', '-i', img, *[os.path.join(sys.argv[3], n) for n in sorted(os.listdir(sys.argv[3]))], '::/BENCH/')
-doom = os.path.join(sys.argv[3], 'MARKS', 'DOOMS') if len(sys.argv) > 3 else ''
-if os.path.exists(os.path.join(doom, 'DOOM1.WAD')):         # the shareware episode, set up for the Sound Blaster
-    run('mmd', '-i', img, '::/DOOM')
-    run('mcopy', '-i', img, *[os.path.join(doom, n) for n in ('DOOM.EXE', 'DOOM1.WAD', 'SETUP.EXE', 'HELPME.TXT', 'ORDER.FRM')],
-        os.path.join(here, 'default.cfg'), '::/DOOM/')
-    run('mcopy', '-i', img, os.path.join(here, 'doom.bat'), '::/DOOM.BAT')
-duke = sys.argv[4] if len(sys.argv) > 4 else ''
+def args(n): return sys.argv[n] if len(sys.argv) > n else ''
+def put(where, *f): run('mcopy', '-i', img, *f, '::' + where)
+def folder(where, src):
+    run('mmd', '-i', img, '::' + where)
+    run('mcopy', '-s', '-Q', '-i', img, *[os.path.join(src, n) for n in sorted(os.listdir(src))], '::' + where + '/')
+bench, duke, turrican = args(3), args(4), args(5)
+run('mmd', '-i', img, '::/GAMES')
+if bench:
+    put('/BENCH.BAT', os.path.join(here, 'bench.bat'))
+    folder('/BENCH', bench)
+    doom = os.path.join(bench, 'MARKS', 'DOOMS')
+    if os.path.exists(os.path.join(doom, 'DOOM1.WAD')):     # the shareware episode, set up for the Sound Blaster
+        run('mmd', '-i', img, '::/GAMES/DOOM')
+        put('/GAMES/DOOM/', *[os.path.join(doom, n) for n in ('DOOM.EXE', 'DOOM1.WAD', 'SETUP.EXE', 'HELPME.TXT', 'ORDER.FRM')],
+            os.path.join(here, 'default.cfg'))
+        put('/GAMES/DOOM.BAT', os.path.join(here, 'doom.bat'))
+    if os.path.exists(os.path.join(bench, 'MARKS', 'QUAKES', 'QUAKE.EXE')):     # stays where the benchmark wants it
+        put('/GAMES/QUAKE.BAT', os.path.join(here, 'quake.bat'))
 if duke:                                                    # unpacked DN3DSW13.SHR, set up for the Sound Blaster
-    run('mmd', '-i', img, '::/DUKE3D')
-    run('mcopy', '-i', img, *[os.path.join(duke, n) for n in sorted(os.listdir(duke))], '::/DUKE3D/')
-    run('mcopy', '-i', img, os.path.join(here, 'duke.bat'), '::/DUKE.BAT')
+    folder('/GAMES/DUKE3D', duke)
+    put('/GAMES/DUKE.BAT', os.path.join(here, 'duke.bat'))
     cfg = os.path.join(here, 'duke3d.cfg')
-    if os.path.exists(cfg): run('mcopy', '-i', img, cfg, '::/DUKE3D/DUKE3D.CFG')
+    if os.path.exists(cfg): put('/GAMES/DUKE3D/DUKE3D.CFG', cfg)
+if turrican:                                                # the demo of Turrican II; does not run with EMM386
+    folder('/GAMES/TURRICAN', turrican)
+    put('/GAMES/TURRICAN.BAT', os.path.join(here, 'turrican.bat'))
 run('mdir', '-i', img, '::/')
 print(f'{out}: {total * 512 // 1024 // 1024} MB, geometry {SPT} {HEADS} {CYLS}')

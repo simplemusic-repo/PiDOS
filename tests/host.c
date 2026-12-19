@@ -13,13 +13,15 @@
 #include "pidos.h"
 #include "menu.h"
 #include "settings.h"
+extern const uint8_t *video_text_memory(void);
 static const char *s_root;
 static uint32_t    pic[2048 * 2048];
 static unsigned    pic_w, pic_h, pics;
 static double      loud;
 const char *pidos_root(void) { return s_root; }
-uint64_t pidos_micros(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000ull + t.tv_nsec / 1000; }
-void pidos_sleep_ms(unsigned ms) { usleep(ms * 1000); }
+static int times = 1;          /* TIMES=n: n times as fast as real time */
+uint64_t pidos_micros(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (t.tv_sec * 1000000ull + t.tv_nsec / 1000) * times; }
+void pidos_sleep_ms(unsigned ms) { usleep(ms * 1000 / times); }
 void *pidos_alloc(size_t n, int x) { void *p = mmap(0, n, PROT_READ | PROT_WRITE | (x ? PROT_EXEC : 0), MAP_ANON | MAP_PRIVATE, -1, 0); return p == MAP_FAILED ? 0 : p; }
 void pidos_free(void *p, size_t n) { munmap(p, n); }
 void pidos_message(int f, const char *a, const char *b) { printf("[message%s] %s: %s\n", f ? " fatal" : "", a, b); }
@@ -41,11 +43,19 @@ static void key_to_pc(int d, unsigned k) { if (!menu_key(d, k)) keyboard_input(d
 void menu_action(int a) { printf("[action %d]\n", a); }
 const char *menu_sound(void) { return "Monitor nimmt keinen Ton an"; }
 void menu_info(char *t, unsigned n) { snprintf(t, n, "Raspberry Pi 400   1800 MHz   48 C   PC %d %%", pidos_core_speed()); }
+/* a text on the screen, in the memory of a VGA in text mode */
+static int text_there(const char *t)
+{
+    const uint8_t *v = video_text_memory(); int n = strlen(t), i, j;
+    for (i = 0; v && i < 0x10000; i += 4) { for (j = 0; j < n && v[i + j * 8] == t[j]; j++) ; if (j == n) return 1; }
+    return 0;
+}
 static void *run(void *x) { pidos_core_run(); return 0; }
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
     s_root = argv[1];
+    if (getenv("TIMES")) times = atoi(getenv("TIMES"));
     options_load();
     if (!pidos_core_init()) { printf("init failed\n"); return 1; }
     pthread_t t; pthread_create(&t, 0, run, 0);
@@ -64,7 +74,23 @@ int main(int argc, char **argv)
             static uint64_t was; uint64_t now = pidos_micros();
             for (int k = 0; k < 12; k++) if (src[k].used) { printf("%d:%.0f ", src[k].rate, src[k].frames * 1e6 / (now - was)); src[k].frames = 0; }
             printf("| %d %% %d MHz\n", pidos_core_speed(), pidos_core_mhz()); was = now;
-        } else if (!strcmp(s, "save")) core_save(); else if (!strcmp(s, "speed")) printf("speed %d %%, load %d %%, %d MHz, loudest sample %.3f\n", pidos_core_speed(), pidos_core_load(), pidos_core_mhz(), loud);
+        } else if (!strncmp(s, "pc:", 3)) {                     /* pc:board,family,MHz,MB,video,sound */
+            char b[60], c[60], v[60], d[60]; int mhz, mb;
+            if (sscanf(s + 3, "%59[^,],%59[^,],%d,%d,%59[^,],%59s", b, c, &mhz, &mb, v, d) != 6) return 1;
+            core_pause(1); set_begin();
+            if (!set_pc(b, c, mhz, mb, v, d)) { printf("no ROMs: %s\n", s); return 2; }
+            printf("mouse %s\n", set_name(SET_MOUSE, set_get(SET_MOUSE))); printf("%s / %s / %s / %s / %s\n", set_name(SET_MACHINE, set_get(SET_MACHINE)), strdup(set_name(SET_CPU, set_get(SET_CPU))), strdup(set_name(SET_SPEED, set_get(SET_SPEED))), strdup(set_name(SET_MEM, set_get(SET_MEM))), set_name(SET_VIDEO, set_get(SET_VIDEO)));
+            set_apply(); core_pause(0);
+        } else if (!strncmp(s, "ready:", 6)) {                  /* ready:n, one of the ready-made PCs */
+            int n = atoi(s + 6); core_pause(1); set_begin(); printf("%s: %s\n", ready_name(n), ready_there(n) && ready_take(n) ? "there" : "no ROMs");
+            options.turbo = ready_turbo(n); core_set_turbo(options.turbo); set_apply(); core_pause(0);
+        } else if (!strncmp(s, "mem:", 4)) {                    /* mem:address,bytes of the PC */
+            extern uint8_t *ram; unsigned a, n; sscanf(s + 4, "%x,%u", &a, &n); printf("%05x:", a); while (n--) printf(" %02x", ram[a++]); printf("\n");
+        } else if (!strncmp(s, "dos:", 4)) {                    /* waits until FreeDOS is there */
+            int found = 0; uint64_t end = pidos_micros() + atoi(s + 4) * 1000000ull;
+            while (!found && pidos_micros() < end) { usleep(200000); found = text_there("Strg+Esc: Menue"); }
+            printf("DOS: %s\n", found ? "yes" : "NO"); if (found) usleep(2000000 / times);
+        } else if (!strcmp(s, "save")) core_save(); else if (!strcmp(s, "speed")) printf("speed %d %%, load %d %%, %d MHz (%s), loudest sample %.3f\n", pidos_core_speed(), pidos_core_load(), pidos_core_mhz(), pidos_core_like(), loud);
         else { uint64_t end = pidos_micros() + (uint64_t) (atof(s) * 1e6); while (pidos_micros() < end) usleep(end - pidos_micros() + 1); }
     }
     _exit(0);

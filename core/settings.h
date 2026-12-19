@@ -27,6 +27,14 @@ const char *opt_name(int i, int k);
 int         opt_get(int i);
 void        opt_choose(int i, int k);
 
+int         set_pc(const char *board, const char *family, int mhz, int mb, const char *video, const char *sound);   /* 0: ROMs missing */
+/* ready-made PCs from slow to fast */
+int         ready_count(void);
+const char *ready_name(int i);
+int         ready_there(int i);                 /* 0: its ROMs are missing */
+int         ready_turbo(int i);
+int         ready_take(int i);                  /* set_apply() starts it */
+
 int         set_changed(void);
 void        set_apply(void);                    /* writes pidos.cfg and restarts the PC */
 const char *set_problem(void);                  /* why it can not be applied, or NULL */

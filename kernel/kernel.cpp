@@ -261,6 +261,7 @@ void CKernel::Info (char *pText, unsigned nSize)
 	CString Text;
 	Text.Format ("%s  %u MHz  %u C  PC %d %%  Pi %d %%", CMachineInfo::Get ()->GetMachineName (),
 		     m_CPUThrottle.GetClockRate () / 1000000, m_CPUThrottle.GetTemperature (), pidos_core_speed (), pidos_core_load ());
+	if (pidos_core_like ()[0]) { CString Like; Like.Format ("%d MHz = ca. %s  Pi %d %%  %u C", pidos_core_mhz (), pidos_core_like (), pidos_core_load (), m_CPUThrottle.GetTemperature ()); Text = Like; }
 	strncpy (pText, Text, nSize - 1);
 	pText[nSize - 1] = 0;
 }
@@ -372,7 +373,7 @@ void CKernel::MainLoop (void)
 				if (options.speed && s_bRunning)
 				{
 					Speed.Format ("PC %3d%%\nPi %3d%%", pidos_core_speed (), pidos_core_load ());
-					if (options.turbo) { CString MHz; MHz.Format ("\n%3d MHz", pidos_core_mhz ()); Speed.Append (MHz); }
+					if (options.turbo) { CString MHz; MHz.Format ("\n%3d MHz\n%s\n%s", pidos_core_mhz (), options.language ? "like" : "etwa", pidos_core_like ()); Speed.Append (MHz); }
 				}
 				m_Display.SetCorner (Speed);
 			}

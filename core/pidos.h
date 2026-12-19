@@ -50,6 +50,7 @@ int  pidos_core_init(void);                         /* settings, ROMs, hard rese
 void pidos_core_run(void);                          /* the PC, until it is switched off */
 int  pidos_core_load(void);                         /* percent of the time of one core of the Pi the PC needs */
 int  pidos_core_mhz(void);                          /* clock of the PC now */
+const char *pidos_core_like(void);                  /* the real processor that is about as fast, "" without turbo */
 int  pidos_core_speed(void);                        /* percent of real time, -1: not known */
 #ifdef __cplusplus
 }

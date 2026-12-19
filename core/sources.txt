@@ -316,6 +316,7 @@ device/kbc_3270pc.c
 device/kbc_at_ctrl.c
 device/kbc_at_dev.c
 device/kbc_at_upi42.c
+device/kbc_tvis.c
 device/kbc_xt.c
 device/keyboard.c
 device/keyboard_dev_at.c
@@ -635,6 +636,8 @@ sound/snd_pc98_86.c
 sound/snd_pc98_opn.cpp
 sound/snd_pc98_pcm.c
 sound/snd_pc98_wsn.c
+sound/snd_ps1.c
+sound/snd_ps1_midi.c
 sound/snd_pssj.c
 sound/snd_sb.c
 sound/snd_sb_dsp.c

@@ -220,7 +220,7 @@ extern "C" const u8 pidos_font[256 * 16];
 // beside the picture on a wide monitor, else over its corner
 void CDisplayPC::DrawCorner (u8 *pPage)
 {
-	const unsigned nChars = 8, nLines = 3, z = m_nHeight >= 900 ? 2 : 1, w = nChars * 8 * z, h = nLines * 18 * z;
+	const unsigned nChars = 12, nLines = 5, z = m_nHeight >= 900 ? 2 : 1, w = nChars * 8 * z, h = nLines * 18 * z;
 	unsigned nPitch = m_pFrameBuffer->GetPitch (), x0 = (m_nWidth - w - 8 * z) & ~3u, y0 = 8 * z;
 	bool bBeside = (m_nWidth - m_nPicWidth) / 2 >= w + 8 * z;
 	if (!m_Corner[0] && !bBeside) return;

@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.08). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.09). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -29,8 +29,16 @@ Strg+Esc und Strg+Tab lassen sich im Menü abschalten, wenn ein Programm sie sel
 ## Echte Boards und Karten
 
 Das [ROM-Paket von 86Box](https://github.com/86Box/roms/releases) in den Ordner `roms`
-der Karte entpacken. Dann stehen fast 300 Boards vom 386DX bis zum Super Socket 7 und
-viele Grafik- und Soundkarten im Menü, jeweils mit ihren eigenen Einstellungen.
+der Karte entpacken. Dann stehen rund 300 Boards vom 286 bis zum Pentium und
+viele Grafik- und Soundkarten im Menü, jeweils mit ihren eigenen Einstellungen. Was der
+Pi nicht in voller Geschwindigkeit schafft (486 über 100 MHz, Pentium über 75 MHz), fehlt in
+der Liste.
+
+Menü, System, *Fertige PCs*: 286, 386DX, 486DX2, 486DX4 und Pentium, fertig eingerichtet.
+
+Fragt das BIOS eines Boards beim ersten Start nach der leeren Batterie, drückt PiDOS die
+Taste selbst und speichert das Setup. Findet es die Festplatte nicht, hilft ein Zusatz-BIOS
+aus dem ROM-Paket (XT-IDE), dafür startet der PC einmal neu.
 
 ## Ordner als Festplatte
 
@@ -47,7 +55,7 @@ Menü, PC, Turbo:
 
 - **Aus**: Tempo wie beim eingestellten Prozessor
 - **1: eingestellter Takt**: jeder Befehl braucht nur einen Takt, der Grafikspeicher bremst nicht
-- **2: so schnell es geht**: wie 1, dazu steigt der Takt so weit, wie der Pi es schafft (bis 400 MHz)
+- **2: so schnell es geht** (Standard): wie 1, dazu steigt der Takt so weit, wie der Pi es schafft (bis 400 MHz)
 
 Beide halten den PC auf 100 % Echtzeit: Wird es dem Pi zu viel, nimmt sich der Turbo so weit
 zurück wie nötig und geht danach von selbst wieder hoch.
@@ -55,8 +63,9 @@ zurück wie nötig und geht danach von selbst wieder hoch.
 Musik, Ton und Uhr behalten ihr Tempo. Alte Programme, die mit Warteschleifen arbeiten,
 können mit Turbo zu schnell laufen oder mit "Runtime error 200" abbrechen: dann Aus wählen.
 
-*Pi-Tempo zeigen* (Menü, Bild) blendet drei Zeilen ein: PC = Tempo des PCs (soll 100 %),
-Pi = so viel seiner Zeit braucht der Pi dafür, mit Turbo auch den Takt.
+*Pi-Tempo zeigen* (Menü, Bild) blendet ein: PC = Tempo des PCs (soll 100 %),
+Pi = so viel seiner Zeit braucht der Pi dafür, mit Turbo auch den Takt und einen echten
+Prozessor, der in Doom etwa gleich schnell wäre.
 
 ## Alles auf Anfang
 

@@ -60,13 +60,40 @@ device_of(int row)
     }
 }
 
+/* Whether a Pi 400 can run it at full speed. A 486 does less per cycle than a
+   Pentium, so it may have a higher clock. Measured with Doom and Quake. */
+static int
+fits(const CPU *c)
+{
+    if (!(c->cpu_flags & CPU_SUPPORTS_DYNAREC)) return c->rspeed <= 17 * 1000000;       /* only interpreted */
+    if (c->cpu_type < CPU_WINCHIP) return c->rspeed <= 101 * 1000000;
+    if (c->cpu_type >= CPU_PENTIUMPRO || (c->cpu_type >= CPU_K6 && c->cpu_type <= CPU_CYRIX3S)) return 0;
+    return c->rspeed <= 76 * 1000000;
+}
+
+static int
+family_fits(const cpu_family_t *f, int m)
+{
+    for (int i = 0; f->cpus[i].cpu_type; i++)
+        if (fits(&f->cpus[i]) && cpu_is_eligible(f, i, m)) return 1;
+    return 0;
+}
+
+static int
+any_cpu_fits(int m)
+{
+    for (int i = 0; cpu_families[i].package; i++)
+        if (family_fits(&cpu_families[i], m)) return 1;
+    return 0;
+}
+
 static int
 board_available(int m)
 {
     if (m >= (int) sizeof(board_ok))
         return 1;
     if (!board_ok[m])
-        board_ok[m] = machine_available(m) ? 1 : -1;
+        board_ok[m] = any_cpu_fits(m) && machine_available(m) ? 1 : -1;
     return board_ok[m] > 0;
 }
 
@@ -132,12 +159,12 @@ set_lists(void)
     m = val[SET_MACHINE];
 
     for (i = 0; cpu_families[i].package; i++)
-        if (cpu_family_is_eligible(&cpu_families[i], m))
+        if (family_fits(&cpu_families[i], m))
             add(SET_CPU, i);
     settle(SET_CPU);
     const cpu_family_t *f = &cpu_families[val[SET_CPU]];
     for (i = 0; f->cpus[i].cpu_type; i++)
-        if (cpu_is_eligible(f, i, m))
+        if (fits(&f->cpus[i]) && cpu_is_eligible(f, i, m))
             add(SET_SPEED, i);
     settle(SET_SPEED);
     int socket = !machine_has_flags(m, MACHINE_NO_FPU_SOCKET);
@@ -314,16 +341,116 @@ put_disk(int n)
     hdd[n].wp           = 0;
 }
 
+/* The controller for the hard disks: the one on the board, or else a card. The
+   XT-IDE card has a BIOS of its own that finds the disks without any setup. */
+#define XT_ROM "roms/hdd/xtide/ide_xt.bin"
+#define AT_ROM "roms/hdd/xtide/ide_at.bin"
+static int
+pick_hdc(int m)
+{
+    const char *n = "none";
+
+    if (machine_has_flags_64(m, MACHINE_IDE_PRI)) return HDC_INTERNAL;
+    if (machine_has_bus(m, MACHINE_BUS_ISA16)) n = rom_present(AT_ROM) ? "xtide_at" : "ide_isa_2ch";
+    else if (machine_has_bus(m, MACHINE_BUS_ISA) && rom_present(XT_ROM)) n = "xtide";
+    else if (machine_has_flags_64(m, MACHINE_HDC)) return HDC_INTERNAL;
+    return hdc_get_from_internal_name((char *) n);
+}
+
+static int  start_again;                        /* the BIOS has not seen the disk yet */
+static int  tries;                              /* how often since the board was chosen */
+static void try_again(void) { if (tries < 2) { tries++; start_again = 1; } }
+
+static int
+on_board(void)
+{
+    return hdc_current[0] == HDC_INTERNAL && !pidos_board(machine) && machine_has_bus(machine, MACHINE_BUS_ISA16)
+        && machine_has_flags_64(machine, MACHINE_IDE_PRI);
+}
+
+/* Boards before the 486 know only a few kinds of disks by number. The BIOS of the
+   XT-IDE card finds the disks on the controller of the board just as well. */
+static int
+old_board(void)
+{
+    int t = machine_get_type(machine);
+    return (t == MACHINE_TYPE_286 || t == MACHINE_TYPE_386SX || t == MACHINE_TYPE_386DX) && rom_present(AT_ROM);
+}
+
+/* A BIOS that has found nothing to boot gets the same help from the next start on,
+   a file next to its CMOS keeps that in mind. */
+static char *rom_mark(void)
+{
+    static char path[700];
+    snprintf(path, sizeof path, "%s/nvr/%s.xt", pidos_root(), machine_get_internal_name_ex(machine));
+    return path;
+}
+/* the entries for hard disks in the CMOS as it is in the file */
+static int
+disk_kinds(void)
+{
+    char  path[700];
+    int   k = 0;
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/nvr/%s.nvr", pidos_root(), machine_get_internal_name_ex(machine));
+    if ((f = fopen(path, "rb"))) {
+        if (fseek(f, 0x12, SEEK_SET) == 0) k = fgetc(f);
+        fclose(f);
+    }
+    return k;
+}
+/* not any more when a disk was entered in the setup meanwhile: it would be there twice */
+static int
+with_rom(void)
+{
+    int   k = -1;
+    FILE *f = fopen(rom_mark(), "r");
+
+    if (!f) return 0;
+    if (fscanf(f, "%d", &k) != 1) k = -1;
+    fclose(f);
+    return k == disk_kinds() && rom_present(AT_ROM);
+}
+void
+pidos_no_boot(void)
+{
+    FILE *f;
+    if (!on_board() || old_board() || with_rom() || hdd[0].bus_type != HDD_BUS_IDE) return;
+    nvr_save();
+    if (!(f = fopen(rom_mark(), "w"))) return;
+    fprintf(f, "%d\n", disk_kinds());
+    fclose(f);
+    try_again();
+}
+
+extern void bios_reset(int watch);
+static rom_t disk_rom;
+
+/* at every hard reset, after the controllers */
+void
+pidos_disk_rom(void)
+{
+    bios_reset(!pidos_board(machine));
+    if (on_board() && (old_board() || with_rom()))
+        rom_init(&disk_rom, AT_ROM, 0xc8000, 0x2000, 0x1fff, 0, MEM_MAPPING_EXTERNAL);
+}
+
+
 static void
 apply(UNUSED(void *arg))
 {
     pc_reset_hard_close();
+    if (machine != val[SET_MACHINE]) tries = 0;
     machine         = val[SET_MACHINE];
     cpu_f           = (cpu_family_t *) &cpu_families[val[SET_CPU]];
     cpu             = val[SET_SPEED];
     fpu_type        = val[SET_FPU];
     mem_size        = val[SET_MEM];
     cpu_use_dynarec = val[SET_JIT];
+    hdc_current[0]  = pick_hdc(machine);
+    /* COM1 and COM2 on a card, where the board has none */
+    serial_board_type = pidos_board(machine) ? 0 : machine_has_bus(machine, MACHINE_BUS_ISA16) ? 1 : 2;
     gfxcard[0]      = val[SET_VIDEO];
     voodoo_enabled  = val[SET_VOODOO];
     sound_card_current[0] = val[SET_SOUND];
@@ -340,6 +467,77 @@ apply(UNUSED(void *arg))
         if (strcmp(disk[i], old_disk[i])) put_disk(i);
     config_save();
     pc_reset_hard_init();
+}
+
+/* a whole PC by its names; 0: the ROMs for it are missing */
+int
+set_pc(const char *board, const char *family, int mhz, int mb, const char *video, const char *sound)
+{
+    int m = machine_get_machine_from_internal_name(board), f, i;
+
+    if (m < 0 || strcmp(machine_get_internal_name_ex(m), board) || !board_available(m)) return 0;
+    for (f = 0; cpu_families[f].package; f++)
+        if (!strcmp(cpu_families[f].internal_name, family)) break;
+    if (!cpu_families[f].package) return 0;
+    i = video_get_video_from_internal_name((char *) video);
+    if (i != VID_INTERNAL && (!video_card_available(i) || !device_is_valid(video_card_getdevice(i), m))) return 0;
+    val[SET_TYPE]    = machine_get_type(m);
+    val[SET_MACHINE] = m;
+    val[SET_CPU]     = f;
+    val[SET_VIDEO]   = i;
+    for (i = 0; cpu_families[f].cpus[i].cpu_type; i++)
+        if ((int) (cpu_families[f].cpus[i].rspeed / 1000000) == mhz && cpu_is_eligible(&cpu_families[f], i, m)) val[SET_SPEED] = i;
+    val[SET_FPU]     = FPU_INTERNAL;
+    val[SET_MEM]     = mb * 1024;
+    val[SET_JIT]     = 1;
+    val[SET_VOODOO]  = 0;
+    val[SET_SOUND]   = sound_card_get_from_internal_name((char *) sound);
+    val[SET_SOUND2]  = 0;
+    set_lists();
+    return 1;
+}
+
+/* ---------------- ready-made PCs ---------------- */
+
+#include "cmos.h"                               /* what their BIOS keeps, set up already */
+static const struct { const char *name, *board, *family; int mhz, mb; const char *video, *sound; int turbo; const uint8_t *cmos; } ready[] = {
+    { "286     12 MHz, 4 MB",               "mr286",      "286",          12,  4, "et4000ax",        "sb16", 0, cmos_mr286 },
+    { "386DX   40 MHz, 8 MB",               "award495",   "i386dx",       40,  8, "et4000ax",        "sb16", 0, cmos_award495 },
+    { "486DX2  66 MHz, 16 MB",              "vli486sv2g", "i486dx2",      66, 16, "s3_86c805_vlb",   "sb16", 0, cmos_vli486sv2g },
+    { "486DX4  100 MHz, 16 MB",             "vli486sv2g", "idx4",        100, 16, "s3_86c805_vlb",   "sb16", 0, cmos_vli486sv2g },
+    { "Pentium 75 MHz, 16 MB",              "pt2000",     "pentium_p54c", 75, 16, "s3_trio64_pci",   "sb16", 0, cmos_pt2000 },
+    { "PiDOS   Turbo 2, 16 MB",              "pidos",      "i486dx2",      66, 16, "bochs_svga",      "sb16", 2, NULL },
+};
+
+int         ready_count(void)     { return sizeof ready / sizeof ready[0]; }
+const char *ready_name(int i)     { return ready[i].name; }
+int         ready_turbo(int i)    { return ready[i].turbo; }
+
+/* 1: all its ROMs are on the card */
+int
+ready_there(int i)
+{
+    int m = machine_get_machine_from_internal_name(ready[i].board), v = video_get_video_from_internal_name((char *) ready[i].video);
+    return m >= 0 && !strcmp(machine_get_internal_name_ex(m), ready[i].board) && board_available(m) && video_card_available(v);
+}
+
+int
+ready_take(int i)
+{
+    char        path[700];
+    struct stat st;
+
+    if (!set_pc(ready[i].board, ready[i].family, ready[i].mhz, ready[i].mb, ready[i].video, ready[i].sound)) return 0;
+    snprintf(path, sizeof path, "%s/nvr/%s.nvr", pidos_root(), ready[i].board);
+    if (ready[i].cmos && stat(path, &st) != 0) {        /* never over what the user has set up himself */
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fwrite(ready[i].cmos, 1, 128, f);
+            fclose(f);
+        }
+    }
+    touched = 1;
+    return 1;
 }
 
 void set_apply(void) { runctl_call_wait(apply, NULL); }
@@ -500,6 +698,14 @@ media_insert(int drive, const char *path)
 void core_pause(int on) { if (on) runctl_pause_wait(RUN_PAUSE_USER); else runctl_resume(RUN_PAUSE_USER); }
 
 static void hard(UNUSED(void *arg)) { pc_reset_hard_close(); pc_reset_hard_init(); }
+/* by the PC's thread between two pieces of work */
+void
+settings_pass(void)
+{
+    if (!start_again) return;
+    start_again = 0;
+    hard(NULL);
+}
 void
 core_reset(int h)
 {
