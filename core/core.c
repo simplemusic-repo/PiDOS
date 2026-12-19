@@ -1,0 +1,62 @@
+/* core.c -- start and run the PC */
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <86box/86box.h>
+#include <86box/plat.h>
+#include <86box/device.h>
+#include <86box/timer.h>
+#include <86box/video.h>
+#include <86box/runctl.h>
+#include <86box/mouse.h>
+#include "pidos.h"
+
+static void
+blit(int x, int y, int w, int h, monitor_t *monitor)
+{
+    bitmap_t *b = monitor->target_buffer;
+
+    if (x >= 0 && y >= 0 && w > 0 && h > 0 && w <= 2048 && h <= 2048 && b)
+        pidos_picture(&b->line[y][x], (unsigned) (b->line[y + 1] - b->line[y]), w, h);
+    video_blit_complete_monitor(monitor);
+}
+
+int
+pidos_core_init(void)
+{
+    static char *argv[] = { "pidos", "-C", "pidos.cfg", NULL };
+
+    if (!pc_init(3, argv) || !pc_init_roms() || !pc_init_modules())
+        return 0;
+    video_setblit(blit);
+    pc_reset_hard_init();
+    is_quit = 0;
+    runctl_thread_starting();
+    return 1;
+}
+
+static void
+pass(void)
+{
+    static uint64_t last;
+    uint64_t        now = pidos_micros();
+
+    if (now - last >= RUNCTL_SPEED_TICK_MS * 1000) {
+        last = now;
+        pc_speed_tick();
+    }
+}
+
+void pidos_core_run(void)   { runctl_thread_run_loop(pass); }
+int  pidos_core_speed(void) { return runctl_speed(); }
+
+void
+pidos_mouse(int dx, int dy, int wheel, int buttons)
+{
+    mouse_scale(dx, dy);
+    if (wheel)
+        mouse_set_z(wheel);
+    mouse_set_buttons_ex(buttons);
+}

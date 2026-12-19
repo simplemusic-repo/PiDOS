@@ -1,0 +1,40 @@
+# The emulator core as one object file: 86Box, its C library and core/*.c.
+# Called by scripts/build-kernel.sh in the build folder (ROOT, BOX, PREFIX).
+B	= $(BOX)/src
+SRCS	= $(shell cat $(ROOT)/core/sources.txt)
+OWN	= m_pidos core plat stubs stubs_pi glue
+GEN	= machine_table vid_table sound
+OBJS	= $(addsuffix .o,$(SRCS)) $(OWN:%=own_%.o) $(GEN:%=gen_%.o)
+ENTRY	= pidos_core_init pidos_core_run pidos_core_speed pidos_mouse keyboard_input
+
+INCLUDE	= -I$(ROOT)/core/include -Iinclude -I$(B)/include -I$(B)/cpu -I$(B)/cpu/softfloat3e -I$(B)/codegen \
+	  -I$(B)/cdrom -I$(B)/utils -I$(ROOT)/core -I$(B)/machine -I$(B)/sound -I$(B)/video
+FLAGS	= -O2 -mcpu=$(CPU) -mno-outline-atomics -fcommon -ffunction-sections -fdata-sections -fno-strict-aliasing \
+	  -D_GNU_SOURCE -D__unix__ "-Dposix_fallocate(f,a,b)=ftruncate(f,b)" -DUSE_DYNAREC -DRELEASE_BUILD -DHAVE_CONFIG_H $(INCLUDE)
+CXX11	= -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+
+core.o: $(OBJS)
+	$(PREFIX)g++ -nostartfiles -nodefaultlibs -r -o core-all.o $(OBJS) -Wl,--gc-sections $(ENTRY:%=-Wl,-u,%) \
+		-Wl,--start-group -lstdc++ -lc -lm -lgcc -Wl,--end-group
+	$(PREFIX)objcopy $(ENTRY:%=--keep-global-symbol=%) core-all.o $@
+
+$(OBJS): | gen/done
+gen/done: $(ROOT)/scripts/gen-tables.py $(ROOT)/core/machine_entry.inc
+	python3 $(ROOT)/scripts/gen-tables.py $(B) gen
+	mkdir -p include/86box
+	python3 $(ROOT)/scripts/gen-version.py $(B)/include/86box/version.h.in include/86box/version.h
+	touch $@
+
+$(filter %.c.o,$(OBJS)): %.c.o: $(B)/%.c
+	@mkdir -p $(dir $@)
+	$(PREFIX)gcc -std=gnu11 -w $(FLAGS) -c $< -o $@
+$(filter %.cc.o,$(OBJS)): %.cc.o: $(B)/%.cc
+	@mkdir -p $(dir $@)
+	$(PREFIX)g++ $(CXX11) -w $(FLAGS) -c $< -o $@
+$(filter %.cpp.o,$(OBJS)): %.cpp.o: $(B)/%.cpp
+	@mkdir -p $(dir $@)
+	$(PREFIX)g++ $(CXX11) -w $(FLAGS) -c $< -o $@
+own_%.o: $(ROOT)/core/%.c $(ROOT)/core/pidos.h
+	$(PREFIX)gcc -std=gnu11 -Wall $(FLAGS) -fno-common -c $< -o $@
+gen_%.o: gen/done
+	$(PREFIX)gcc -std=gnu11 -w $(FLAGS) -c gen/$*.c -o $@

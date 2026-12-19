@@ -1,0 +1,13 @@
+diff --git a/src/video/vid_bochs_vbe.c b/src/video/vid_bochs_vbe.c
+index c6af3a6..f93816e 100644
+--- a/src/video/vid_bochs_vbe.c
++++ b/src/video/vid_bochs_vbe.c
+@@ -820,7 +820,7 @@ bochs_vbe_init(const device_t *info)
+     dev->vram_size = device_get_config_int("memory") * (1 << 20);
+ 
+     rom_init(&dev->bios_rom, "roms/video/bochs/VGABIOS-lgpl-latest.bin",
+-             0xc0000, 0x8000, 0x7fff, 0x0000,
++             0xc0000, 0x10000, 0xffff, 0x0000,
+              MEM_MAPPING_EXTERNAL);
+ 
+     if (dev->id5_val == VBE_DISPI_ID4) {

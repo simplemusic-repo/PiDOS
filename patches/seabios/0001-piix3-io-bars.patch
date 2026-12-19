@@ -1,0 +1,13 @@
+diff --git a/src/fw/pciinit.c b/src/fw/pciinit.c
+index 5903fa2..109c2bb 100644
+--- a/src/fw/pciinit.c
++++ b/src/fw/pciinit.c
+@@ -698,6 +698,8 @@ pci_bios_get_bar(struct pci_device *pci, int bar,
+     }
+     u64 val = pci_config_readl(bdf, ofs);
+     pci_config_writel(bdf, ofs, old);
++    if (type == PCI_REGION_TYPE_IO && (val & mask) && !(val >> 16))
++        val |= 0xffff0000;      // PIIX3: the upper 16 address bits are fixed to 0
+     if (is64) {
+         u32 hold = pci_config_readl(bdf, ofs + 4);
+         pci_config_writel(bdf, ofs + 4, ~0);

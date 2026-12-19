@@ -1,0 +1,291 @@
+//
+// kernel.cpp
+//
+#include "kernel.h"
+#include "storage.h"
+#include "threads.h"
+#include "../core/pidos.h"
+#include <circle/alloc.h>
+#include <circle/machineinfo.h>
+#include <circle/memory.h>
+#include <circle/startup.h>
+#include <circle/string.h>
+#include <circle/synchronize.h>
+#include <circle/util.h>
+#include <fatfs/ff.h>
+
+static const char From[] = "kernel";
+CKernel *CKernel::s_pThis = nullptr;
+void FilesSync (void);
+
+// a message from the PC, shown by core 0
+static char s_Title[128], s_Text[1024];
+static volatile bool s_bMessage;
+static volatile bool s_bFatal, s_bOff;
+
+CKernel::CKernel (void)
+:	CMultiCoreSupport (CMemorySystem::Get ()),
+	m_CPUThrottle (CPUSpeedMaximum),
+	m_Timer (&m_Interrupt),
+	m_LogBuffer (&m_Serial),
+	m_Logger (m_Options.GetLogLevel (), &m_Timer),
+	m_USBHCI (&m_Interrupt, &m_Timer, TRUE),
+	m_EMMC (&m_Interrupt, &m_Timer, &m_ActLED),
+	m_pKeyboard (nullptr),
+	m_pMouse (nullptr)
+{
+	s_pThis = this;
+}
+
+void CKernel::Message (const char *pTitle, const char *pText)
+{
+	m_Logger.Write (From, LogNotice, "%s: %s", pTitle, pText);
+	m_Display.Text (pTitle, pText);
+}
+
+boolean CKernel::Initialize (void)
+{
+	m_Serial.Initialize (115200);
+	if (!m_Logger.Initialize (&m_LogBuffer)) return FALSE;
+	if (!m_Interrupt.Initialize ()) return FALSE;
+	if (!m_Timer.Initialize ()) return FALSE;
+	m_Logger.Write (From, LogNotice, "PiDOS " PIDOS_VERSION ", built " __DATE__ " " __TIME__ ", %s",
+			CMachineInfo::Get ()->GetMachineName ());
+	m_Logger.Write (From, LogNotice, "memory %lu MB, free %lu MB", CMemorySystem::Get ()->GetMemSize () / 0x100000, CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) / 0x100000);
+	if (!m_Display.Initialize ())
+	{
+		m_Logger.Write (From, LogError, "no screen");
+		m_ActLED.Blink (10);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+// ---------------- what the core asks for ----------------
+
+extern "C" void pidos_log (const char *pFormat, ...)
+{
+	va_list Args;
+	va_start (Args, pFormat);
+	CString Text;
+	Text.FormatV (pFormat, Args);
+	va_end (Args);
+	CLogger::Get ()->Write ("pc", LogNotice, "%s", (const char *) Text);
+}
+
+extern "C" void pidos_message (int nFatal, const char *pTitle, const char *pText)
+{
+	while (s_bMessage) pidos_yield ();
+	strncpy (s_Title, pTitle, sizeof s_Title - 1);
+	strncpy (s_Text, pText, sizeof s_Text - 1);
+	if (nFatal) s_bFatal = true;
+	DataSyncBarrier ();
+	s_bMessage = true;
+}
+
+extern "C" void pidos_power_off (void) { s_bOff = true; }
+
+extern "C" void *pidos_malloc (size_t n)
+{
+	if (n >= 0x100000) CLogger::Get ()->Write (From, LogNotice, "memory: %lu KB of %lu KB", n / 1024, CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) / 1024);
+	void *p = n > 0x100000 ? CMemorySystem::HeapAllocate (n, HEAP_ANY) : malloc (n);
+	if (!p) CLogger::Get ()->Write (From, LogError, "out of memory (%lu)", n);
+	return p;
+}
+
+extern "C" void pidos_mfree (void *p) { free (p); }
+
+// all normal memory may be executed (patches/circle); Circle clears nothing
+extern "C" void *pidos_alloc (size_t n, int)
+{
+	u8 *p = (u8 *) pidos_malloc (n + 4096);
+	if (!p) return nullptr;
+	memset (p, 0, n + 4096);
+	u8 *pAligned = (u8 *) (((uintptr) p + 4096) & ~4095ul);
+	((void **) pAligned)[-1] = p;
+	return pAligned;
+}
+
+extern "C" void pidos_free (void *p, size_t) { if (p) free (((void **) p)[-1]); }
+
+// ---------------- keyboard and mouse ----------------
+
+// USB usage -> scan code set 1, 0x100: with E0
+static const u16 s_Scan[0x66] =
+{
+	0, 0, 0, 0, 0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26,	// A..L
+	0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,	// M..Z
+	0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,				// 1..0
+	0x1C, 0x01, 0x0E, 0x0F, 0x39, 0x0C, 0x0D, 0x1A, 0x1B, 0x2B, 0x2B, 0x27, 0x28, 0x29,	// Enter..`
+	0x33, 0x34, 0x35, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44,	// ,..F10
+	0x57, 0x58, 0x137, 0x46, 0x145, 0x152, 0x147, 0x149, 0x153, 0x14F, 0x151,		// F11..PgDn
+	0x14D, 0x14B, 0x150, 0x148, 0x45, 0x135, 0x37, 0x4A, 0x4E, 0x11C,			// Right..Enter
+	0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49, 0x52, 0x53, 0x56, 0x15D		// 1..Menu
+};
+static const u16 s_Modifier[8] = { 0x1D, 0x2A, 0x38, 0x15B, 0x11D, 0x36, 0x138, 0x15C };
+
+struct TKey { u16 nScan; bool bDown; };
+static TKey s_Keys[128];
+static volatile unsigned s_nKeyIn, s_nKeyOut;
+static volatile int s_nMouseX, s_nMouseY, s_nMouseZ, s_nMouseButtons;
+static volatile bool s_bMouse;
+
+static void PushKey (u16 nScan, bool bDown)
+{
+	unsigned n = (s_nKeyIn + 1) % 128;
+	if (nScan == 0 || n == s_nKeyOut) return;
+	s_Keys[s_nKeyIn] = { nScan, bDown };
+	DataMemBarrier ();
+	s_nKeyIn = n;
+}
+
+static bool Contains (const u8 *p, u8 c)
+{
+	for (unsigned i = 0; i < 6; i++) if (p[i] == c) return true;
+	return false;
+}
+
+void CKernel::KeyStatus (unsigned char ucModifiers, const unsigned char RawKeys[6])
+{
+	static u8 s_Last[6], s_ucLastModifiers;
+	for (unsigned i = 0; i < 8; i++)
+		if ((ucModifiers ^ s_ucLastModifiers) >> i & 1) PushKey (s_Modifier[i], ucModifiers >> i & 1);
+	s_ucLastModifiers = ucModifiers;
+	if (RawKeys[0] >= 1 && RawKeys[0] <= 3) return;		// too many keys: no information
+	for (u8 c : s_Last) if (c >= 4 && c < 0x66 && !Contains (RawKeys, c)) PushKey (s_Scan[c], false);
+	for (unsigned i = 0; i < 6; i++)
+		if (RawKeys[i] >= 4 && RawKeys[i] < 0x66 && !Contains (s_Last, RawKeys[i])) PushKey (s_Scan[RawKeys[i]], true);
+	memcpy (s_Last, RawKeys, 6);
+}
+
+void CKernel::KeyboardRemoved (CDevice *, void *)
+{
+	static const u8 None[6] = { 0 };
+	s_pThis->m_pKeyboard = nullptr;
+	KeyStatus (0, None);
+}
+
+void CKernel::MouseStatus (unsigned nButtons, int dx, int dy, int nWheel)
+{
+	s_nMouseX = s_nMouseX + dx;
+	s_nMouseY = s_nMouseY + dy;
+	s_nMouseZ = s_nMouseZ + nWheel;
+	s_nMouseButtons = nButtons & 7;			// left, right, middle: as 86Box has them
+	s_bMouse = true;
+}
+
+void CKernel::MouseRemoved (CDevice *, void *) { s_pThis->m_pMouse = nullptr; }
+
+void CKernel::UpdateInput (void)
+{
+	m_USBHCI.UpdatePlugAndPlay ();
+	if (!m_pKeyboard)
+	{
+		CUSBKeyboardDevice *p = (CUSBKeyboardDevice *) m_DeviceNameService.GetDevice ("ukbd1", FALSE);
+		if (p)
+		{
+			m_pKeyboard = p;
+			p->RegisterRemovedHandler (KeyboardRemoved);
+			p->RegisterKeyStatusHandlerRaw (KeyStatus);
+			m_Logger.Write (From, LogNotice, "keyboard found");
+		}
+	}
+	if (!m_pMouse)
+	{
+		CMouseDevice *p = (CMouseDevice *) m_DeviceNameService.GetDevice ("mouse1", FALSE);
+		if (p)
+		{
+			m_pMouse = p;
+			p->RegisterRemovedHandler (MouseRemoved);
+			p->RegisterStatusHandler (MouseStatus);
+			m_Logger.Write (From, LogNotice, "mouse found");
+		}
+	}
+	while (s_nKeyOut != s_nKeyIn)
+	{
+		TKey K = s_Keys[s_nKeyOut];
+		DataMemBarrier ();
+		s_nKeyOut = (s_nKeyOut + 1) % 128;
+		keyboard_input (K.bDown, K.nScan);
+	}
+	if (s_bMouse)
+	{
+		EnterCritical (IRQ_LEVEL);
+		int x = s_nMouseX, y = s_nMouseY, z = s_nMouseZ, b = s_nMouseButtons;
+		s_nMouseX = s_nMouseY = s_nMouseZ = 0;
+		s_bMouse = false;
+		LeaveCritical ();
+		pidos_mouse (x, y, z, b);
+	}
+}
+
+// ---------------- start ----------------
+
+void CKernel::Run (unsigned nCore) { ThreadsRun (nCore); }
+
+static volatile bool s_bRunning;
+
+void CKernel::StartPC (void *)
+{
+	// the C++ parts of the core have been set up by Circle already
+	if (!pidos_core_init ())
+	{
+		pidos_message (1, "PiDOS", "Der PC startet nicht. Fehlen Dateien im Ordner roms?");
+		return;
+	}
+	s_bRunning = true;
+	pidos_core_run ();
+	s_bRunning = false;
+}
+
+void CKernel::MainLoop (void)
+{
+	TStorageProgress *pProgress = [] (const char *pText) { s_pThis->Message ("Erster Start", pText); };
+	if (!m_EMMC.Initialize () || !StorageInit (&m_EMMC, m_EMMC.GetSize (), pProgress))
+	{
+		Message ("Fehler", "Die SD-Karte läßt sich nicht benutzen.\n\n"
+			 "Bitte das Image neu schreiben oder\neine andere Karte versuchen.");
+		return;
+	}
+	m_LogBuffer.EnableFile ();
+	if (!m_USBHCI.Initialize ()) m_Logger.Write (From, LogError, "USB does not start");
+	if (strcmp (m_Options.GetSoundDevice (), "none") != 0)
+	{
+		const char *p = m_Options.GetSoundDevice ();
+		m_Audio.Start (&m_Interrupt, strcmp (p, "usb") == 0 ? CAudio::USB
+					   : strcmp (p, "sndpwm") == 0 ? CAudio::Jack : CAudio::HDMI);
+	}
+
+	ThreadsStart ();
+	ThreadsStartPC (StartPC);
+	if (!CMultiCoreSupport::Initialize ())
+	{
+		Message ("Fehler", "Die Prozessorkerne starten nicht.");
+		return;
+	}
+
+	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
+	for (;;)
+	{
+		UpdateInput ();
+		m_Audio.Update ();
+		if (!s_bMessage && !s_bFatal) m_Display.Update ();
+		if (s_bMessage)
+		{
+			Message (s_Title, s_Text);
+			s_bMessage = false;
+			if (!s_bFatal) m_Timer.MsDelay (3000);
+		}
+		if (m_Timer.GetTicks () - nLast >= HZ)
+		{
+			nLast += HZ;
+			m_CPUThrottle.Update ();
+			if (++nSeconds % 2 == 0) FilesSync ();
+			if (nSeconds == 5 || nSeconds == 20 || nSeconds % 60 == 0)
+				m_Logger.Write (From, LogNotice, "PC %d %%, %u pictures, drawing max %u us, %u MHz, %u C",
+						s_bRunning ? pidos_core_speed () : -1, m_Display.m_nShown, m_Display.m_nMaxUs,
+						m_CPUThrottle.GetClockRate () / 1000000, m_CPUThrottle.GetTemperature ());
+			m_LogBuffer.Flush ();
+		}
+	}
+}

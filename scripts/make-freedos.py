@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""make-freedos.py FD14LITE.img out.img -- a hard disk with FreeDOS, ready to start,
+   made from the FreeDOS 1.4 "LiteUSB" image. Needs mtools."""
+import os, struct, subprocess, sys, tempfile, zipfile
+src, out = sys.argv[1], sys.argv[2]
+here = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'freedos')
+SPT, HEADS, CYLS, START = 63, 16, 130, 63
+total = SPT * HEADS * CYLS
+d = tempfile.mkdtemp()
+def run(*a): subprocess.run(a, check=True, stdout=subprocess.DEVNULL)
+old = open(src, 'rb').read()
+off = struct.unpack_from('<I', old, 446 + 8)[0] * 512
+run('mcopy', '-s', '-n', '-i', f'{src}@@{off}', '::/packages', '::/KERNEL.SYS', '::/COMMAND.COM', d)
+
+with open(out, 'wb') as f: f.truncate(total * 512)
+run('mformat', '-i', f'{out}@@{START * 512}', '-h', str(HEADS), '-s', str(SPT),
+    '-H', str(START), '-T', str(total - START), '-v', 'FREEDOS', '::')
+with open(out, 'r+b') as f:
+    # start code of FreeDOS, our own sizes
+    mbr = bytearray(old[:446]) + bytearray(66)
+    end = CYLS - 1
+    mbr[446:462] = struct.pack('<BBBBBBBBII', 0x80, 1, 1, 0, 6, HEADS - 1, SPT | (end >> 2 & 0xC0), end & 255,
+                               START, total - START)
+    mbr[510:512] = b'\x55\xaa'
+    f.write(mbr)
+    f.seek(START * 512); new = bytearray(f.read(512)); boot = old[off:off + 512]
+    new[0:3] = boot[0:3]; new[3:11] = boot[3:11]; new[62:] = boot[62:]
+    new[36] = 0x80
+    f.seek(START * 512); f.write(new)
+
+t = os.path.join(d, 'c'); fd = os.path.join(t, 'FREEDOS')
+for s in ('BIN', 'NLS', 'DOC', 'APPINFO'): os.makedirs(os.path.join(fd, s))
+os.makedirs(os.path.join(t, 'TEMP'))
+for root, _, files in os.walk(os.path.join(d, 'packages')):
+    for n in files:
+        if not n.lower().endswith('.zip'): continue
+        z = zipfile.ZipFile(os.path.join(root, n))
+        for i in z.infolist():
+            p = i.filename.upper().split('/')
+            if i.is_dir() or p[0] not in ('BIN', 'NLS', 'DOC', 'APPINFO'): continue
+            if p[0] == 'APPINFO' and not p[-1].endswith('.LSM'): continue
+            if p[0] == 'DOC' and not any(w in p[-1] for w in ('COPYING', 'LICENSE', 'LICENCE')): continue
+            o = os.path.join(fd, *p); os.makedirs(os.path.dirname(o), exist_ok=True)
+            open(o, 'wb').write(z.read(i))
+for n in ('fdconfig.sys', 'fdauto.bat'):
+    open(os.path.join(t, n.upper()), 'wb').write(open(os.path.join(here, n), 'rb').read().replace(b'\r', b'').replace(b'\n', b'\r\n'))
+run('nasm', '-f', 'bin', '-o', os.path.join(fd, 'BIN', 'PDBENCH.COM'), os.path.join(here, '..', 'dos', 'pdbench.asm'))
+img = f'{out}@@{START * 512}'
+run('mcopy', '-i', img, os.path.join(d, 'KERNEL.SYS'), os.path.join(d, 'COMMAND.COM'), '::/')
+run('mcopy', '-s', '-i', img, *[os.path.join(t, n) for n in sorted(os.listdir(t))], '::/')
+run('mdir', '-i', img, '::/')
+print(f'{out}: {total * 512 // 1024 // 1024} MB, geometry {SPT} {HEADS} {CYLS}')
