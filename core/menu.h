@@ -25,6 +25,10 @@ typedef struct {
     int followok;               /* bit 0: fine near 50 Hz, bit 1: near 60; has been asked for */
     int ratetest;               /* 1: new, to be asked for; 2: has been asked for */
     int monitor;                /* which one the rate was chosen for */
+    int bluetooth;              /* the Pi's own radio, for controllers */
+    int paddir;                 /* 0: the pad is a joystick, 1: its directions are the arrow keys */
+    int padrate;                /* 0..3: autofire */
+    int pad[13];                /* what its buttons do, see pad.h */
 } pidos_options;
 extern pidos_options options;   /* sys/pidos.ini */
 void options_load(void);
@@ -32,6 +36,8 @@ void options_load(void);
 /* scan codes as for keyboard_input(); 1: the key belongs to the menu */
 int  menu_key(int down, unsigned scan);
 int  menu_is_open(void);
+void menu_open_setup(void);
+void menu_pad(uint32_t hit);            /* buttons and directions of pad.h that have just been pressed */
 void menu_draw(uint32_t *pixels);       /* MENU_W x MENU_H_, 0xRRGGBB */
 int  menu_dirty(void);                  /* something to draw? */
 

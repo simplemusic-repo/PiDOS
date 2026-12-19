@@ -2,11 +2,11 @@
 # Called by scripts/build-kernel.sh in the build folder (ROOT, BOX, PREFIX).
 B	= $(BOX)/src
 SRCS	= $(shell cat $(ROOT)/core/sources.txt)
-OWN	= m_pidos core plat stubs stubs_pi glue settings menu folder turbo font8x16 lines bios hdmi
+OWN	= m_pidos core plat stubs stubs_pi glue settings menu folder turbo font8x16 lines bios hdmi pad
 GEN	= machine_table vid_table sound
 OBJS	= $(addsuffix .o,$(SRCS)) $(OWN:%=own_%.o) $(GEN:%=gen_%.o)
 ENTRY	= pidos_core_init pidos_core_run pidos_core_speed pidos_core_load pidos_core_mhz pidos_core_like pidos_mouse keyboard_input \
-	  menu_key menu_is_open menu_draw menu_dirty menu_ask_rate options options_load options_save hdmi_lines hdmi_lowest menu_ask_follow pidos_core_refresh pidos_font
+	  menu_key menu_is_open menu_draw menu_dirty menu_ask_rate options options_load options_save hdmi_lines hdmi_lowest menu_ask_follow pidos_core_refresh pad_set pad_poll pad_held pad_there pidos_font
 
 INCLUDE	= -I$(ROOT)/core/include -Iinclude -I$(B)/include -I$(B)/cpu -I$(B)/cpu/softfloat3e -I$(B)/codegen \
 	  -I$(B)/cdrom -I$(B)/utils -I$(ROOT)/core -I$(B)/machine -I$(B)/sound -I$(B)/video

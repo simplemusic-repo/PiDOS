@@ -11,6 +11,7 @@
 #include <86box/video.h>
 #include <86box/runctl.h>
 #include <86box/mouse.h>
+#include <86box/gameport.h>
 #include <86box/mem.h>
 #include <86box/rom.h>
 #include <86box/vid_svga.h>
@@ -47,6 +48,7 @@ pidos_core_init(void)
     pidos_turbo = options.turbo;
     if (!pc_init(3, argv) || !pc_init_roms() || !pc_init_modules())
         return 0;
+    joystick_type[0] = joystick_get_from_internal_name("2axis_4button");     /* what pad.c moves */
     video_setblit(blit);
     pc_reset_hard_init();
     is_quit = 0;

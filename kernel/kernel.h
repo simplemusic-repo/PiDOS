@@ -37,6 +37,8 @@ public:
 	void Info (char *pText, unsigned nSize);
 	CAudio &Audio (void) { return m_Audio; }
 	CDisplayPC &Display (void) { return m_Display; }
+	CLogBuffer &LogBuffer (void) { return m_LogBuffer; }
+	CInterruptSystem &Interrupt (void) { return m_Interrupt; }
 	void RestartPi (void);
 	int Rates (void);
 	bool SetRate (void);			// options.rate for the firmware; true: the Pi has to restart

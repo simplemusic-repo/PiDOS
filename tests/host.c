@@ -13,6 +13,7 @@
 #include "pidos.h"
 #include "menu.h"
 #include "settings.h"
+#include "pad.h"
 extern const uint8_t *video_text_memory(void);
 static const char *s_root;
 static uint32_t    pic[2048 * 2048];
@@ -54,6 +55,7 @@ static int text_there(const char *t)
     for (i = 0; v && i < 0x10000; i += 4) { for (j = 0; j < n && v[i + j * 8] == t[j]; j++) ; if (j == n) return 1; }
     return 0;
 }
+static void *poll_pads(void *x) { for (;;) { pad_poll(); usleep(2000); } return 0; }
 static void *run(void *x) { pidos_core_run(); return 0; }
 int main(int argc, char **argv)
 {
@@ -62,7 +64,7 @@ int main(int argc, char **argv)
     if (getenv("TIMES")) times = atoi(getenv("TIMES"));
     options_load();
     if (!pidos_core_init()) { printf("init failed\n"); return 1; }
-    pthread_t t; pthread_create(&t, 0, run, 0);
+    pthread_t t; pthread_create(&t, 0, run, 0); pthread_create(&t, 0, poll_pads, 0);
     for (int i = 2; i < argc; i++) {
         char *s = argv[i];
         if (!strncmp(s, "shot:", 5)) {
@@ -72,6 +74,8 @@ int main(int argc, char **argv)
             fclose(f); printf("%s: %ux%u, %u pictures\n", s + 5, pic_w, pic_h, pics);
         } else if (!strncmp(s, "down:", 5) || !strncmp(s, "up:", 3)) { key_to_pc(*s == 'd', strtoul(strchr(s, ':') + 1, 0, 16));
         } else if (!strncmp(s, "follow:", 7)) { menu_ask_follow(atoi(s + 7));
+        } else if (!strncmp(s, "pad:", 4)) {                    /* pad:bits,x,y  as the pad now is; polled until the next step and after */
+            unsigned b; int x = 0, y = 0; sscanf(s + 4, "%x,%d,%d", &b, &x, &y); pad_set(0, 1, b, x, y); usleep(100000);
         } else if (!strncmp(s, "key:", 4)) {
             unsigned k[8], n = 0; for (char *p = strtok(s + 4, ","); p && n < 8; p = strtok(0, ",")) k[n++] = strtoul(p, 0, 16);
             for (unsigned j = 0; j < n; j++) { key_to_pc(1, k[j]); usleep(40000); }
@@ -106,3 +110,16 @@ int main(int argc, char **argv)
     }
     _exit(0);
 }
+/* Bluetooth as the kernel has it, with two controllers in the room */
+#include "pad.h"
+static uint64_t bt_until; static int bt_keys = 1;
+void bt_status(char *t, int en) { strcpy(t, en ? "ready" : "bereit"); }
+int  bt_ready(void) { return 1; }
+int  bt_scanning(void) { return bt_until && pidos_micros() < bt_until; }
+int  bt_scan_left(void) { return bt_scanning() ? (bt_until - pidos_micros()) / 1000000 + 1 : 0; }
+int  bt_found(void) { return bt_until && !bt_scanning() ? 2 : 0; }
+const char *bt_found_name(int i) { return i ? "Pro Controller" : "Wireless Controller"; }
+int  bt_paired(void) { return bt_keys; }
+void bt_scan(void) { bt_until = pidos_micros() + 3000000; }
+void bt_pair(int i) { bt_keys++; printf("pair %d\n", i); }
+void bt_forget(void) { bt_keys = 0; }

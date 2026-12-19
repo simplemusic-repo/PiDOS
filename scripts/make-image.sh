@@ -17,8 +17,9 @@ mformat -i "$P" -F -v PIDOSBOOT ::
 mcopy -i "$P" "$FW"/{start4.elf,fixup4.dat,LICENCE.broadcom,COPYING.linux} "$FW"/bcm2711*.dtb ::
 mcopy -i "$P" "$PD_ROOT"/image/{config.txt,hdmi.txt,cmdline.txt,LIESMICH.txt} ::
 [[ -f $WORK/build/rpi4/kernel8-rpi4.img ]] && mcopy -i "$P" "$WORK/build/rpi4/kernel8-rpi4.img" ::
-for d in data data/fdd data/hdd data/cd data/sys data/roms data/roms/pidos data/roms/video data/roms/video/bochs; do mmd -i "$P" ::$d; done
+for d in data data/fdd data/hdd data/cd data/sys data/sys/bt data/roms data/roms/pidos data/roms/video data/roms/video/bochs; do mmd -i "$P" ::$d; done
 mcopy -i "$P" "$PD_ROOT/image/pidos.cfg" "$PD_ROOT/image/LIESMICH.txt" ::data/
+mcopy -i "$P" "$PD_ROOT"/image/bt/* ::data/sys/bt/
 mcopy -i "$P" "$WORK/bios/bios.bin" ::data/roms/pidos/
 mcopy -i "$P" "$WORK/bios/vgabios.bin" ::data/roms/video/bochs/VGABIOS-lgpl-latest.bin
 # FreeDOS hard disk, if it was made (scripts/make-freedos.py)

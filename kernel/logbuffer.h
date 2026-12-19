@@ -13,6 +13,7 @@ class CLogBuffer : public CDevice
 {
 public:
 	CLogBuffer (CDevice *pSerial);
+	void SerialOff (void) { m_pSerial = nullptr; }	// Bluetooth needs the UART
 
 	int Write (const void *pBuffer, size_t nCount) override;
 

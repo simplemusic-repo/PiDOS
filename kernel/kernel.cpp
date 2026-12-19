@@ -5,6 +5,8 @@
 #include "storage.h"
 #include "threads.h"
 #include "shot.h"
+#include "btport.h"
+#include "../core/pad.h"
 #include "../core/pidos.h"
 #include "../core/menu.h"
 #include "../core/hdmi.h"
@@ -22,6 +24,7 @@
 static const char From[] = "kernel";
 CKernel *CKernel::s_pThis = nullptr;
 void FilesSync (void);
+void PadsUpdate (CDeviceNameService &rNames);
 
 // a message from the PC, shown by core 0
 static char s_Title[128], s_Text[1024];
@@ -226,6 +229,7 @@ void CKernel::UpdateInput (void)
 			m_Logger.Write (From, LogNotice, "mouse found");
 		}
 	}
+	PadsUpdate (m_DeviceNameService);
 	static unsigned nRepeat, nRepeatAt;
 	while (s_nKeyOut != s_nKeyIn)
 	{
@@ -426,11 +430,14 @@ void CKernel::MainLoop (void)
 	}
 
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
+	bool bBluetooth = strcmp (m_Options.GetAppOptionString ("bluetooth", "on"), "off") != 0;
 	bool bFollow = strcmp (m_Options.GetAppOptionString ("follow", "on"), "off") != 0;	// off: for QEMU
 	bool bMenu = false, bSecond = false, bAsked = false;
 	for (;;)
 	{
 		UpdateInput ();
+		if (bBluetooth) bt_service (options.bluetooth);
+		if (s_bRunning) pad_poll ();
 		m_Audio.SetVolume (options.volume);
 		m_Display.SetShape (options.shape, options.border);
 		m_Audio.Update (options.sound);

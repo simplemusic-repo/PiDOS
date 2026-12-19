@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.10). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.11). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -33,6 +33,16 @@ Menü, Bild: 50, 60, 70 oder 75 Hz. Standard sind 70 Hz wie bei VGA und DOS, sow
 sie meldet. *Frequenz folgt PC* stellt den Monitor im Betrieb auf die Frequenz, die der PC gerade
 nutzt (nur nach unten, HDMI-Buchse 0 des Pi 4 / 400). Beim ersten Mal fragt PiDOS, ob das Bild in
 Ordnung ist, ohne Antwort geht es zurück.
+
+## Controller
+
+USB-Controller anstecken, fertig. PS4- und Switch-Pro-Controller gehen auch über das Bluetooth
+des Pi: Menü, Controller, *Controller suchen*, den gefundenen mit Enter koppeln. Danach verbindet
+er sich von selbst.
+
+Der PC sieht einen Joystick mit vier Knöpfen. Im Menü läßt sich stattdessen die Tastatur wählen
+(Pfeiltasten) und jede Taste des Controllers frei belegen: Joystick-Knopf, Dauerfeuer oder eine
+Taste der Tastatur. Die PS- oder Home-Taste öffnet das Menü.
 
 ## Echte Boards und Karten
 
@@ -98,6 +108,7 @@ Nach dem ersten Start hat die Karte ein Laufwerk **PIDOS**:
 | `hdd` | Festplatten (`.img`) und Ordner, die der PC als Festplatte sieht |
 | `cd` | CDs (`.iso`, `.cue`) |
 | `roms` | ROM-Paket von 86Box, auf Wunsch |
+| `scr` | Bildschirmfotos |
 | `sys` | leere Datei `log.txt` anlegen, dann schreibt PiDOS ein Protokoll |
 
 `pidos.cfg` beschreibt den PC, im Format von 86Box. Das Menü schreibt diese Datei.
@@ -117,6 +128,6 @@ scripts/make-image.sh       # work/out/PiDOSv0.08.img
 
 ## Lizenz
 
-GPL 3, siehe [LICENSE](LICENSE). 86Box: GPL 2 oder neuer. Circle: GPL 3.
+GPL 3, siehe [LICENSE](LICENSE). Firmware für Bluetooth: Cypress, siehe `image/bt/LICENCE.cypress.txt`. 86Box: GPL 2 oder neuer. Circle: GPL 3.
 SeaBIOS: LGPL 3. FreeDOS: überwiegend GPL, die Angaben und Quellen der einzelnen
 Programme stehen auf der FreeDOS-Platte in `C:\FREEDOS\APPINFO` und `DOC`.
