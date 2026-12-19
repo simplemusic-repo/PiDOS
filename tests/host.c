@@ -30,6 +30,8 @@ void pidos_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); v
 void pidos_utime(const char *p, uint32_t s) { struct tm m = { .tm_year = (s >> 25) + 80, .tm_mon = (s >> 21 & 15) - 1, .tm_mday = s >> 16 & 31, .tm_hour = s >> 11 & 31, .tm_min = s >> 5 & 63, .tm_sec = (s & 31) * 2 };
   struct utimbuf u; u.actime = u.modtime = timegm(&m); utime(p, &u); }
 void pidos_yield(void) { usleep(100); }
+/* SLOWV=us: a slow Pi painting for the Voodoo */
+void pidos_rest(void) { static int us = -1; if (us < 0) us = getenv("SLOWV") ? atoi(getenv("SLOWV")) : 0; if (us) usleep(us); }
 void pidos_power_off(void) { printf("[power off]\n"); }
 /* "audio": frames per second of every source since the last time; stays at its rate if the time is right */
 static struct { int rate, used; long frames; } src[12];

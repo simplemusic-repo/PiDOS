@@ -12,5 +12,5 @@ LH SHSUCDX /QQ /D:CDROM001
 ECHO.
 ECHO  PiDOS mit FreeDOS 1.4
 ECHO  Spiele in C:\GAMES: DOOM, DUKE, QUAKE, TURRICAN
-ECHO  BENCH: Benchmarks   PDBENCH: Tempo   Strg+Esc: Menue
+ECHO  BENCH: Benchmarks   PDBENCH: Tempo   VDBENCH: Voodoo   Strg+Esc: Menue
 ECHO.

@@ -134,6 +134,8 @@ void pidos_yield (void)
 	SwitchTo (nCore, s_pCurrent[nCore]->pNext);
 }
 
+void pidos_rest (void) { pidos_yield (); s_nWaits[CMultiCoreSupport::ThisCore ()] = 0; }
+
 static inline void GoOn (void) { s_nWaits[CMultiCoreSupport::ThisCore ()] = 0; }
 
 void pidos_sleep_ms (unsigned ms)
@@ -158,6 +160,10 @@ void *thread_create_named (void (*pFunction) (void *), void *pParam, const char 
 	// the lines of the video card apart from the work that takes long at a time
 	if (!strcmp (pName, "svga_lines") || !strcmp (pName, "ide-read")) nCore = 3;
 	if (!strcmp (pName, "blit_thread") || !strcmp (pName, "snd_worker")) nCore = 2;
+	// the Voodoo: each painter has its core, the one that reads the commands is
+	// beside the painter that has no sound to share with
+	if (!strcmp (pName, "voodoo_render_thread_1")) nCore = 2;
+	if (!strcmp (pName, "voodoo_render_thread_2") || !strcmp (pName, "voodoo_fifo_thread")) nCore = 3;
 	pidos_log ("thread %s on core %u", pName, nCore);
 	return NewThread (nCore, pFunction, pParam, STACK_HELPER);
 }

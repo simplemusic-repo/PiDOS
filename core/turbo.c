@@ -16,6 +16,7 @@
 #include <86box/86box.h>
 #include "cpu.h"
 #include <86box/mem.h>
+#include <86box/timer.h>
 #include <86box/plat.h>
 #include <86box/video.h>
 #include <86box/runctl.h>
@@ -28,7 +29,8 @@
 #define HIGHEST  (400 * MHZ)
 #define T386     16             /* sixteenths of the time of a 486 that come on top */
 
-extern void cpu_update_clock(void);
+extern void    cpu_update_clock(void);
+extern int64_t pidos_passed_ns;                 /* runctl.c */
 
 int      pidos_turbo;           /* 0, 1, 2; only changed by the PC's thread */
 uint32_t pidos_clock;           /* Hz, 0: what the CPU is made for */
@@ -79,6 +81,27 @@ set_turbo(void *arg)
     codegen_timing_set(NULL);
     codegen_reset();            /* the compiled code holds the old costs */
     video_update_timing();
+}
+
+/* The Voodoo is too slow and the PC has to wait, as a real one does on its bus. That
+   is no load of the PC's core, and its time goes on meanwhile: the game makes fewer
+   pictures, but clock and sound stay right. */
+void
+pidos_waited(uint64_t *since)
+{
+    static uint32_t owed;                       /* us */
+    uint64_t        now = pidos_micros();
+
+    owed += now - *since > 50000 ? 50000 : now - *since;
+    *since = now;
+    if (owed < 200 || !cpu_s) return;
+    pidos_idle += owed;
+    pidos_passed_ns += owed * 1000ll;           /* the pacing has this time behind it */
+    runctl_thread_quantum_done(owed);
+    tsc += (uint64_t) owed * (cpu_s->rspeed / 1000) / 1000;
+    owed = 0;
+    if (TIMER_VAL_LESS_THAN_VAL(timer_target, tsc))
+        timer_process();                        /* sound, retrace ... */
 }
 
 void core_set_turbo(int n) { if (n != pidos_turbo) runctl_call_wait(set_turbo, (void *) (intptr_t) n); }

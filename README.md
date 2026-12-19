@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.11). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.12). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -14,7 +14,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 - Diskette, Festplatte und CD als Image-Datei
 - USB-Tastatur und USB-Maus (im PC als PS/2)
 - Sound Blaster 16, Ton über HDMI, USB oder Klinke
-- eigener Benchmark: `PDBENCH`
+- eigene Benchmarks: `PDBENCH` für den PC, `VDBENCH` für die Voodoo
 - Das Bild wird auf 4:3 skaliert, der Rest der Karte beim ersten Start eingerichtet
 
 ## Tasten
@@ -26,6 +26,13 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 | **Druck** | Bildschirmfoto in den Ordner `scr`, ohne Menü und Anzeigen. Mit Strg, Alt oder Umschalt geht die Taste an den PC |
 
 Strg+Esc, Strg+Tab und Druck lassen sich im Menü abschalten, wenn ein Programm sie selbst braucht.
+
+## 3dfx Voodoo
+
+Menü, Bild, *Voodoo*: An, dann *Übernehmen*. Die Karte (Voodoo 1 oder 2, in ihren Einstellungen
+wählbar) rechnet auf zwei eigenen Kernen des Pi. Reicht deren Tempo nicht, zeigt das Spiel weniger
+Bilder, aber PC und Ton laufen normal weiter. `VDBENCH` in DOS zeigt, ob sie geht und wie schnell.
+DOS-Spiele brauchen ihre eigene 3dfx-Version. Mit EMM386 (Startmenü 2) läuft `VDBENCH` nicht.
 
 ## Bildfrequenz
 

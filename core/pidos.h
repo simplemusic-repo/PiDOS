@@ -49,6 +49,7 @@ void pidos_mouse(int dx, int dy, int wheel, int buttons);
 int  pidos_core_init(void);                         /* settings, ROMs, hard reset; 0: no */
 void pidos_core_run(void);                          /* the PC, until it is switched off */
 int  pidos_core_load(void);                         /* percent of the time of one core of the Pi the PC needs */
+void pidos_rest(void);                               /* in long work: the other threads of this core get their turn */
 uint32_t pidos_unix(void);                          /* local time in seconds, 0: not known */
 int  pidos_in_use(const char *path);                 /* "hdd/x.img": 1: the PC works with it, 2: it lies in a folder that is a disk of the PC */
 extern int pidos_folder_mounts;                      /* counts up when folders are read as disks */

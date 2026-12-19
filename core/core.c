@@ -55,6 +55,8 @@ pidos_in_use(const char *path)
 int
 pidos_core_refresh(void)
 {
+    extern int pidos_voodoo_rate;
+    if (voodoo_enabled && pidos_voodoo_rate) return pidos_voodoo_rate;
     const svga_t *s = svga_get_pri();
     if (!s || s->vtotal < 100 || !TIMER_USEC) return 0;
     double us = (double) (s->dispontime + s->dispofftime) / (double) TIMER_USEC * s->vtotal;

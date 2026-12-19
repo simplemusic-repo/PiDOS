@@ -48,6 +48,7 @@ for root, _, files in os.walk(os.path.join(d, 'packages')):
 for n in ('fdconfig.sys', 'fdauto.bat'):
     open(os.path.join(t, n.upper()), 'wb').write(open(os.path.join(here, n), 'rb').read().replace(b'\r', b'').replace(b'\n', b'\r\n'))
 run('nasm', '-f', 'bin', '-o', os.path.join(fd, 'BIN', 'PDBENCH.COM'), os.path.join(here, '..', 'dos', 'pdbench.asm'))
+run('bash', os.path.join(here, '..', 'dos', 'voodoo', 'build.sh'), os.path.join(fd, 'BIN', 'VDBENCH.COM'))
 img = f'{out}@@{START * 512}'
 # the kernel for every PC from the 8086 on; the one in the root of the image needs a 386
 run('mcopy', '-i', img, os.path.join(fd, 'BIN', 'KERNL86.SYS'), '::/KERNEL.SYS')

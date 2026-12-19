@@ -1,0 +1,140 @@
+diff --git a/src/runctl.c b/src/runctl.c
+index 3a66e79..5c400bb 100644
+--- a/src/runctl.c
++++ b/src/runctl.c
+@@ -618,6 +618,9 @@ runctl_thread_quantum_done(uint32_t us)
+    pays it back one quantum (1 ms, or 10 ms with force_10ms) per pass. */
+ #define MAX_DEBT_NS 50000000LL
+ 
++/* PiDOS: time the guest has spent already, waiting for the Voodoo (core/turbo.c) */
++int64_t pidos_passed_ns;
++
+ static void
+ idle_hard_reset(void)
+ {
+@@ -648,6 +651,8 @@ runctl_thread_run_loop(void (*pass)(void))
+         const int64_t new_ns = (int64_t) plat_get_ns();
+         debt_ns += (new_ns - old_ns);
+         old_ns = new_ns;
++        debt_ns -= pidos_passed_ns;
++        pidos_passed_ns = 0;
+         if (debt_ns > MAX_DEBT_NS)
+             debt_ns = MAX_DEBT_NS;
+ 
+diff --git a/src/video/vid_voodoo_display.c b/src/video/vid_voodoo_display.c
+index 88a882b..bb2aba4 100644
+--- a/src/video/vid_voodoo_display.c
++++ b/src/video/vid_voodoo_display.c
+@@ -532,6 +532,8 @@ voodoo_doblit(voodoo_t *voodoo, int dirty)
+         monitor->mon_renderedframes++;
+ }
+ 
++int pidos_voodoo_rate; /* PiDOS: pictures per 1000 s while the monitor shows the Voodoo, else 0 */
++
+ void
+ voodoo_callback(void *priv)
+ {
+@@ -606,6 +608,9 @@ voodoo_callback(void *priv)
+     }
+ skip_draw:
+     if (voodoo->line == voodoo->v_disp) {
++        int length = (voodoo->hSync & 0xff) + ((voodoo->hSync >> 16) & 0x3ff);
++
++        pidos_voodoo_rate = (voodoo->fbiInit0 & FBIINIT0_VGA_PASS) && length && voodoo->v_total ? (int) (voodoo->pixel_clock * 1000.0 / length / voodoo->v_total) : 0;
+ #if 0
+         voodoodisp_log("retrace %i %i %08x %i\n", voodoo->retrace_count, voodoo->swap_interval, voodoo->swap_offset, voodoo->swap_pending);
+ #endif
+diff --git a/src/video/vid_voodoo_fifo.c b/src/video/vid_voodoo_fifo.c
+index 8fd7e24..1766e7b 100644
+--- a/src/video/vid_voodoo_fifo.c
++++ b/src/video/vid_voodoo_fifo.c
+@@ -179,15 +179,22 @@ voodoo_wake_timer(void *priv)
+     thread_set_event(voodoo->wake_fifo_thread); /*Wake up FIFO thread if moving from idle*/
+ }
+ 
++/* PiDOS (core/turbo.c): the PC has been waiting for the card since then, and its time goes on */
++extern uint64_t pidos_micros(void);
++extern void     pidos_waited(uint64_t *since);
++
+ void
+ voodoo_queue_command(voodoo_t *voodoo, uint32_t addr_type, uint32_t val)
+ {
++    uint64_t      since = 0;
+     fifo_entry_t *fifo = &voodoo->fifo[voodoo->fifo_write_idx & FIFO_MASK];
+     uint64_t      fifo_wait_start = 0;
+     uint64_t      fifo_wait_spins = 0;
+     int           fifo_wait_active = 0;
+ 
+     while (FIFO_FULL) {
++        if (!since)
++            since = pidos_micros();
+         if (voodoo->wait_stats_enabled) {
+             if (!fifo_wait_active) {
+                 fifo_wait_active = 1;
+@@ -202,6 +209,7 @@ voodoo_queue_command(voodoo_t *voodoo, uint32_t addr_type, uint32_t val)
+             if (FIFO_FULL)
+                 voodoo_wake_fifo_thread_now(voodoo);
+         }
++        pidos_waited(&since);
+     }
+ 
+     if (fifo_wait_active) {
+@@ -343,6 +351,8 @@ voodoo_fifo_run(voodoo_t *voodoo)
+ void
+ voodoo_flush(voodoo_t *voodoo)
+ {
++    uint64_t since = pidos_micros();
++
+     voodoo->flush = 1;
+     if (voodoo->swap_pending)
+         thread_set_event(voodoo->wake_fifo_thread);
+@@ -353,6 +363,7 @@ voodoo_flush(voodoo_t *voodoo)
+     }
+     voodoo_wait_for_render_thread_idle(voodoo);
+     voodoo->flush = 0;
++    pidos_waited(&since);
+ }
+ 
+ void
+diff --git a/src/video/vid_voodoo_render.c b/src/video/vid_voodoo_render.c
+index 0d4ad03..5c1f03a 100644
+--- a/src/video/vid_voodoo_render.c
++++ b/src/video/vid_voodoo_render.c
+@@ -42,6 +42,10 @@
+ #include <86box/vid_voodoo_texture.h>
+ 
+ 
++/* PiDOS: threads of one core take turns, so a big triangle must not keep the sound waiting */
++extern void pidos_rest(void);
++#define REST_LINES 8
++
+ typedef struct voodoo_state_t {
+     int      xstart, xend, xdir;
+     uint32_t base_r, base_g, base_b, base_a, base_z;
+@@ -993,7 +997,7 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
+     voodoo_render_log("Start %i %i\n", ystart, voodoo->fbzMode & (1 << 17));
+ #endif
+ 
+-    for (; state->y < yend; state->y += y_diff) {
++    for (int drawn = 0; state->y < yend; state->y += y_diff) {
+         int       x;
+         int       x2;
+         int       real_y = (state->y << 4) + 8;
+@@ -1139,6 +1143,9 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
+ 
+         voodoo_render_log("%03i: x=%08x x2=%08x xstart=%08x xend=%08x dx=%08x\n", state->y, x, x2, state->xstart, state->xend, dx);
+ 
++        if (++drawn % REST_LINES == 0)
++            pidos_rest();
++
+         state->pixel_count = 0;
+         state->texel_count = 0;
+         span_end_x         = x2;
+@@ -1817,6 +1824,7 @@ render_thread(void *param, int odd_even)
+             voodoo_triangle(voodoo, params, odd_even);
+ 
+             PARAMS_READ_IDX(voodoo, odd_even)++;
++            pidos_rest();
+ 
+             if (PARAM_ENTRIES(odd_even) > (PARAM_SIZE - 10))
+                 thread_set_event(voodoo->render_not_full_event[odd_even]);
