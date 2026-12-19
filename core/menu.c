@@ -8,9 +8,11 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "pidos.h"
 #include "menu.h"
 #include "settings.h"
+#include "default_cfg.h"
 
 #ifndef PIDOS_VERSION
 #    define PIDOS_VERSION "test"
@@ -27,6 +29,8 @@ pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0, 0 };
 #define GREY   0x606060
 #define COLS   80
 #define ROWS   30
+
+static const pidos_options defaults = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0, 0 };
 
 /* ---------------- sys/pidos.ini ---------------- */
 
@@ -123,7 +127,7 @@ window(int w, int h, int *x, int *y)
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
@@ -132,7 +136,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
-enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO };
+enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT };
 static int  rows[32], nrows;
 static char message[100];
 
@@ -143,7 +147,7 @@ build_rows(void)
     static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
-    static const int men[]   = { R_LANG, R_KEYS, -1 };
+    static const int men[]   = { R_LANG, R_KEYS, R_DEFAULT, -1 };
     static const int *const all[] = { pc, video, sound, drv, men };
 
     nrows = 0;
@@ -184,6 +188,7 @@ row_label(int r)
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
+        case R_DEFAULT:   return T("Auf Standard", "Set to defaults");
         case R_TURBO:     return "Turbo";
         case R_BORDER:    return T("Rand", "Border");
         case R_TONE:      return T("Testton", "Test tone");
@@ -226,8 +231,9 @@ row_value(int r)
             static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
             return n[options.shape];
         }
+        case R_DEFAULT: return T("alles zurücksetzen ...", "reset everything ...");
         case R_TURBO: {
-            static const char *const de[] = { "Aus", "1: fester Takt", "2: so schnell es geht" }, *const en[] = { "Off", "1: fixed clock", "2: as fast as it goes" };
+            static const char *const de[] = { "Aus", "1: eingestellter Takt", "2: so schnell es geht" }, *const en[] = { "Off", "1: at the clock set", "2: as fast as it goes" };
             return T(de, en)[options.turbo];
         }
         case R_BORDER: {
@@ -388,9 +394,42 @@ action(int a)
 static int
 wrap(int v, int n) { return n < 1 ? 0 : v < 0 ? n - 1 : v >= n ? 0 : v; }
 
+/* All settings as on a fresh card, also those of the BIOS. Files, disks and
+   the language stay. The Pi starts again, so nothing old is written back. */
+static void
+set_defaults(void)
+{
+    static char    names[200][100];
+    char           path[700], file[900];
+    int            n = 0, language = options.language;
+    DIR           *d;
+    struct dirent *e;
+    FILE          *f;
+
+    core_sync();                                            /* folders as disks: what DOS has saved */
+    if ((d = opendir(root_path("nvr", path, sizeof path)))) {
+        while (n < 200 && (e = readdir(d)))
+            if (e->d_name[0] != '.') snprintf(names[n++], sizeof names[0], "%s", e->d_name);
+        closedir(d);
+    }
+    while (n) {
+        snprintf(file, sizeof file, "%s/nvr/%s", pidos_root(), names[--n]);
+        unlink(file);
+    }
+    options          = defaults;
+    options.language = language;
+    options_save();
+    if ((f = fopen(root_path("pidos.cfg", path, sizeof path), "w"))) {
+        fputs(default_cfg, f);
+        fclose(f);
+    }
+    menu_action(ACT_RESTART_PI);
+}
+
 static void
 change(int r, int d)
 {
+    if (r == R_DEFAULT) { push(RESET); question = 1; return; }
     if (r < SET_COUNT) { set_choose(r, wrap(set_get(r) + d, set_count(r))); build_rows(); }
     else switch (r) {
         case R_LANG:  options.language ^= 1; break;
@@ -608,6 +647,14 @@ key(unsigned k)
             if (question == 0) apply();
             else if (question == 1) close_all();
             break;
+        case RESET:
+            if (k == K_ESC) { depth--; break; }
+            question = move(question, 2, k);
+            if (k == K_LEFT || k == K_RIGHT) question ^= 1;
+            if (k != K_ENTER) break;
+            depth--;
+            if (question == 0) set_defaults();
+            break;
         case HELP: depth--; break;
     }
 }
@@ -666,9 +713,9 @@ bar(int x, int y, int w, const char *s, int sel, uint32_t c)
 static void
 draw_setup(void)
 {
-    static const char *const de[] = { "PC", "Bild", "Ton", "Laufwerke", "Menü", "Übernehmen", "Strg+Alt+Entf", "PC-Neustart",
+    static const char *const de[] = { "PC", "Bild", "Ton", "Laufwerke", "System", "Übernehmen", "Strg+Alt+Entf", "PC-Neustart",
                                       "Pi neu starten", "Ausschalten", "Schließen", "Hilfe" };
-    static const char *const en[] = { "PC", "Picture", "Sound", "Drives", "Menu", "Apply", "Ctrl+Alt+Del", "Reset PC",
+    static const char *const en[] = { "PC", "Picture", "Sound", "Drives", "System", "Apply", "Ctrl+Alt+Del", "Reset PC",
                                       "Restart Pi", "Power off", "Close", "Help" };
     int  x, y;
     char info[100];
@@ -790,6 +837,19 @@ draw_name(void)
 }
 
 static void
+draw_reset(void)
+{
+    int x, y;
+    window(58, 9, &x, &y);
+    print(x, y, T("Alles auf Standard zurücksetzen?", "Set everything to its default?"), WHITE, 58);
+    box(x, y + 20, 58 * 8, 2, ORANGE);
+    print(x, y + 34, T("PC, Bild, Ton, Laufwerke, System und BIOS werden wieder", "PC, picture, sound, drives, system and BIOS become as"), LIGHT, 58);
+    print(x, y + 52, T("wie am Anfang. Sprache und Dateien bleiben erhalten.", "they were at first. Language and files stay."), LIGHT, 58);
+    bar(x, y + 84, 58, T("Ja, zurücksetzen und den Pi neu starten", "Yes, reset and restart the Pi"), question == 0, WHITE);
+    bar(x, y + 104, 58, T("Nein, zurück", "No, go back"), question == 1, WHITE);
+}
+
+static void
 draw_ask(void)
 {
     int x, y;
@@ -836,6 +896,7 @@ menu_draw(uint32_t *pixels)
             case FILES: draw_files(); break;
             case NAME:  draw_name(); break;
             case ASK:   draw_ask(); break;
+            case RESET: draw_reset(); break;
             case HELP:  draw_help(); break;
         }
 }

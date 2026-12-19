@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.06). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.07). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -46,14 +46,23 @@ Dateien in einen Ordner daneben (`...-alt1`).
 Menü, PC, Turbo:
 
 - **Aus**: Tempo wie beim eingestellten Prozessor
-- **1: fester Takt**: jeder Befehl braucht nur einen Takt, der Grafikspeicher bremst nicht. Der Takt bleibt, wie er eingestellt ist. Ist das dem Pi zu viel, läuft der PC langsamer als in Echtzeit
-- **2: so schnell es geht**: wie 1, und der Takt richtet sich laufend danach, was der Pi schafft (25 bis 400 MHz). Der PC läuft immer in Echtzeit
+- **1: eingestellter Takt**: jeder Befehl braucht nur einen Takt, der Grafikspeicher bremst nicht
+- **2: so schnell es geht**: wie 1, dazu steigt der Takt so weit, wie der Pi es schafft (bis 400 MHz)
+
+Beide halten den PC auf 100 % Echtzeit: Wird es dem Pi zu viel, nimmt sich der Turbo so weit
+zurück wie nötig und geht danach von selbst wieder hoch.
 
 Musik, Ton und Uhr behalten ihr Tempo. Alte Programme, die mit Warteschleifen arbeiten,
 können mit Turbo zu schnell laufen oder mit "Runtime error 200" abbrechen: dann Aus wählen.
 
 *Pi-Tempo zeigen* (Menü, Bild) blendet drei Zeilen ein: PC = Tempo des PCs (soll 100 %),
 Pi = so viel seiner Zeit braucht der Pi dafür, mit Turbo auch den Takt.
+
+## Alles auf Anfang
+
+Menü, System, *Auf Standard*: setzt alle Einstellungen samt BIOS zurück und startet den Pi
+neu. Dateien und die Sprache bleiben. Kommt das Menü nicht mehr: `pidos.cfg` auf dem
+Laufwerk PIDOS am PC durch die Datei `data/pidos.cfg` von PIDOSBOOT ersetzen.
 
 ## Geplant
 
@@ -84,7 +93,7 @@ Unter Linux (x86_64) mit git, curl, make, gcc, python3, mtools, parted und nasm:
 scripts/setup.sh            # Compiler, Circle, 86Box, SeaBIOS, Firmware
 scripts/build-kernel.sh
 scripts/make-freedos.py FD14LITE.img work/freedos/freedos.img   # auf Wunsch
-scripts/make-image.sh       # work/out/PiDOSv0.06.img
+scripts/make-image.sh       # work/out/PiDOSv0.07.img
 ```
 
 `FD14LITE.img` ist das LiteUSB-Image von [FreeDOS 1.4](https://www.freedos.org/download/).

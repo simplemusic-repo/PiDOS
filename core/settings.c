@@ -515,4 +515,11 @@ save(UNUSED(void *arg))
     nvr_save();
     config_save();
 }
+static void
+sync_disks(UNUSED(void *arg))
+{
+    ide_wait_for_async_reads();
+    hdd_image_sync_all();
+}
+void core_sync(void) { runctl_call_wait(sync_disks, NULL); }
 void core_save(void) { runctl_call_wait(save, NULL); }

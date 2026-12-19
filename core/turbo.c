@@ -1,9 +1,10 @@
 /*
  * turbo.c -- two ways to go beyond the timing of the real PC
  *
- * Turbo 1: the clock stays, but every instruction takes one cycle and the
- * video card never makes the CPU wait. Turbo 2: the same, and the clock itself
- * goes as high as the Pi can follow, so the PC always runs in real time.
+ * Turbo 1: every instruction takes one cycle and the video card never makes the
+ * CPU wait, at the clock that is set. Turbo 2: the same, and the clock goes as
+ * high as the Pi can follow. Both go below the clock that is set when the Pi
+ * would be too slow, so the PC always runs in real time and nothing stutters.
  * The buses and all devices keep their speed, so sound, timers and games that
  * wait for them are not changed.
  */
@@ -55,7 +56,7 @@ set_turbo(void *arg)
     int n = (int) (intptr_t) arg;
     if (n == pidos_turbo) return;
     pidos_turbo = n;
-    if (n != 2) set_clock(0);
+    set_clock(0);               /* from here on as the Pi can follow */
     codegen_timing_set(NULL);
     codegen_reset();            /* the compiled code holds the old costs */
     video_update_timing();
@@ -87,18 +88,22 @@ turbo_pass(void)
     uint64_t busy = time > rest ? time - rest : 0;
     int      l    = busy * 100 / emu;           /* above 100: the Pi does not follow */
     load = l > 999 ? 999 : l;
-    if (pidos_turbo != 2 || !cpu_s) return;
+    if (!pidos_turbo || !cpu_s) return;
 
-    double hz = cpu_s->rspeed, want = hz * 85 / (l < 5 ? 5 : l);
-    if (l > 95) {                               /* too much: down at once */
+    uint32_t rated = cpu_f->cpus[cpu_effective].rspeed;
+    double   top   = pidos_turbo == 1 ? rated : HIGHEST, hz = cpu_s->rspeed, want = hz * 93 / (l < 5 ? 5 : l);
+    if (l > 98) {                               /* too much: down at once */
         calm = 8;
         if (want < hz / 3) want = hz / 3;
-    } else if (l < 75) {                        /* room: up, step by step */
+    } else if (l < 86) {                        /* room: up, step by step */
         if (calm) { calm--; return; }
         if (want > hz * 1.25) want = hz * 1.25;
     } else return;
     if (want < LOWEST) want = LOWEST;
-    if (want > HIGHEST) want = HIGHEST;
-    if (want > hz * 0.97 && want < hz * 1.05) return;
+    if (want >= top) {
+        if (hz != top) set_clock(pidos_turbo == 1 ? 0 : HIGHEST);
+        return;
+    }
+    if (want > hz * 0.98 && want < hz * 1.04) return;
     set_clock((uint32_t) (want / MHZ) * MHZ);
 }

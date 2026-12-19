@@ -37,5 +37,6 @@ int         media_insert(int drive, const char *path);  /* "" ejects; 0: failed 
 void        core_pause(int on);
 void        core_reset(int hard);
 void        core_set_turbo(int n);              /* 0: off, 1, 2 */
+void        core_sync(void);                    /* disks only, no settings */
 void        core_save(void);                    /* before the Pi goes off */
 #endif

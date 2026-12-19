@@ -65,7 +65,7 @@ int main(int argc, char **argv)
             for (int k = 0; k < 12; k++) if (src[k].used) { printf("%d:%.0f ", src[k].rate, src[k].frames * 1e6 / (now - was)); src[k].frames = 0; }
             printf("| %d %% %d MHz\n", pidos_core_speed(), pidos_core_mhz()); was = now;
         } else if (!strcmp(s, "save")) core_save(); else if (!strcmp(s, "speed")) printf("speed %d %%, load %d %%, %d MHz, loudest sample %.3f\n", pidos_core_speed(), pidos_core_load(), pidos_core_mhz(), loud);
-        else usleep(atof(s) * 1e6);
+        else { uint64_t end = pidos_micros() + (uint64_t) (atof(s) * 1e6); while (pidos_micros() < end) usleep(end - pidos_micros() + 1); }
     }
     _exit(0);
 }
