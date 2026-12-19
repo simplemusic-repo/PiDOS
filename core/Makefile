@@ -2,7 +2,7 @@
 # Called by scripts/build-kernel.sh in the build folder (ROOT, BOX, PREFIX).
 B	= $(BOX)/src
 SRCS	= $(shell cat $(ROOT)/core/sources.txt)
-OWN	= m_pidos core plat stubs stubs_pi glue settings menu font8x16
+OWN	= m_pidos core plat stubs stubs_pi glue settings menu folder font8x16
 GEN	= machine_table vid_table sound
 OBJS	= $(addsuffix .o,$(SRCS)) $(OWN:%=own_%.o) $(GEN:%=gen_%.o)
 ENTRY	= pidos_core_init pidos_core_run pidos_core_speed pidos_mouse keyboard_input \

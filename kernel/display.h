@@ -12,7 +12,8 @@ class CDisplayPC
 public:
 	CDisplayPC (void);
 	bool Initialize (void);
-	void SetShape (unsigned nShape);	// SHAPE_ of menu.h: form of the monitor
+	// SHAPE_ of menu.h: form of the monitor; border: 0 none, 1 narrow, 2 wide
+	void SetShape (unsigned nShape, unsigned nBorder);
 	void Splash (void);			// the start picture, until the PC shows something
 	void Status (const char *pText);	// small line below it
 	void Blink (void);			// its three dots; called by the timer, 100 times a second
@@ -42,7 +43,7 @@ private:
 	unsigned m_nWidth, m_nHeight;		// of the screen
 	unsigned m_nPicWidth, m_nPicHeight;	// the 4:3 picture in it
 	unsigned m_nPanelWidth, m_nPanelHeight;	// form of the glass, 0: not known
-	unsigned m_nShape;
+	unsigned m_nShape, m_nBorder;
 	unsigned m_nPage, m_nPages;
 };
 

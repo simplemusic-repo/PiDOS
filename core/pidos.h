@@ -37,6 +37,7 @@ int         pidos_sync(int fd);
 int         pidos_stat(const char *path, int64_t *size, int *is_dir, uint32_t *time);
 int         pidos_mkdir(const char *path);
 int         pidos_unlink(const char *path);
+void        pidos_utime(const char *path, uint32_t stamp);  /* date << 16 | time, as in FAT */
 int         pidos_rename(const char *from, const char *to);
 void       *pidos_opendir(const char *path);
 int         pidos_readdir(void *dir, char *name, size_t max, int *is_dir);   /* 0: end */

@@ -44,9 +44,7 @@ for y in (376, 418):
     o.append(f'<rect x="690" y="{y + 23}" width="18" height="6" rx="1" fill="#8d8268"/>')
     o.append(f'<rect x="544" y="{y + 24}" width="9" height="5" fill="#57c95a"/>')
 for i in range(9): o.append(f'<rect x="240" y="{380 + i * 8}" width="150" height="3.5" rx="1.5" fill="#9b8f72"/>')
-o.append('<rect x="418" y="380" width="76" height="32" rx="3" fill="#1d1a15"/>')
-o.append(text([0x36, 0x36], 433, 380, 2, '#ff5a3c', 14))                  # the MHz display: 66
-o.append('<rect x="418" y="424" width="32" height="18" rx="3" fill="#8d8268"/><rect x="462" y="424" width="32" height="18" rx="3" fill="#8d8268"/>')
+o.append('<rect x="436" y="384" width="42" height="24" rx="4" fill="#8d8268"/><rect x="436" y="420" width="42" height="24" rx="4" fill="#8d8268"/>')
 # name
 word = [ord(c) for c in 'PiDOS']
 o.append(text(word, 324, 512, 8, '#03060c')); o.append(text(word, 320, 508, 8, '#f4ecd8'))

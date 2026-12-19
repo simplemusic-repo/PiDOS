@@ -57,7 +57,7 @@ static bool GetPanel (unsigned *pWidth, unsigned *pHeight)
 
 CDisplayPC::CDisplayPC (void)
 :	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_nBlink (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
-	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nPage (0), m_nPages (0)
+	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nPage (0), m_nPages (0)
 {
 	m_Corner[0] = m_Status[0] = 0;
 }
@@ -96,7 +96,7 @@ bool CDisplayPC::Initialize (void)
 	GetPanel (&m_nPanelWidth, &m_nPanelHeight);
 	CLogger::Get ()->Write ("display", LogNotice, "signal %ux%u, panel %ux%u, screen %ux%u x %u", w, h,
 				m_nPanelWidth, m_nPanelHeight, m_nWidth, m_nHeight, m_nPages);
-	SetShape (SHAPE_AUTO);
+	SetShape (SHAPE_AUTO, 0);
 	return true;
 }
 
@@ -105,11 +105,12 @@ static unsigned s_nMapW;
 // The PC always made a 4:3 picture. Many 4:3 and 5:4 monitors get a 16:9 signal
 // and squeeze it on their glass (or the other way round): so count in the form
 // of the glass, not in pixels.
-void CDisplayPC::SetShape (unsigned nShape)
+void CDisplayPC::SetShape (unsigned nShape, unsigned nBorder)
 {
 	static const u8 Forms[SHAPE_COUNT][2] = { { 0, 0 }, { 4, 3 }, { 5, 4 }, { 16, 10 }, { 16, 9 } };
-	if (nShape == m_nShape || nShape >= SHAPE_COUNT) return;
+	if ((nShape == m_nShape && nBorder == m_nBorder) || nShape >= SHAPE_COUNT || nBorder > 2) return;
 	m_nShape = nShape;
+	m_nBorder = nBorder;
 	unsigned pw = Forms[nShape][0], ph = Forms[nShape][1];
 	if (!pw) { pw = m_nPanelWidth; ph = m_nPanelHeight; }
 	if (!pw) { pw = m_nWidth; ph = m_nHeight; }
@@ -119,11 +120,15 @@ void CDisplayPC::SetShape (unsigned nShape)
 	else m_nPicHeight = m_nHeight * 3 * pw / (4 * ph);			// 5:4: black above and below
 	if (m_nPicWidth + 8 > m_nWidth) m_nPicWidth = m_nWidth;			// nearly 4:3: fill it
 	if (m_nPicHeight + 8 > m_nHeight) m_nPicHeight = m_nHeight;
+	static const u8 Border[3] = { 0, 15, 40 };				// thousandths, on every side
+	m_nPicWidth -= m_nPicWidth * 2 * Border[nBorder] / 1000;
+	m_nPicHeight -= m_nPicHeight * 2 * Border[nBorder] / 1000;
 	m_nPicWidth &= ~3u;
 	s_nMapW = 0;
 	memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
 	CLogger::Get ()->Write ("display", LogNotice, "form %u:%u, picture %ux%u", pw, ph, m_nPicWidth, m_nPicHeight);
 	if (m_bSplash) Splash ();
+	else Redraw ();
 }
 
 // one line of the PC, stretched; soft edges only where pixels meet

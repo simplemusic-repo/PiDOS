@@ -1,0 +1,90 @@
+diff --git a/src/disk/hdd_image.c b/src/disk/hdd_image.c
+index 2d1bc0a..df27c03 100644
+--- a/src/disk/hdd_image.c
++++ b/src/disk/hdd_image.c
+@@ -47,6 +47,7 @@
+ #endif
+ #include "minivhd/minivhd.h"
+ #include "minivhd/internal.h"
++#include "pidos_folder.h"
+ 
+ #define NHD_SIGNATURE        "T98HDDIMAGE.R0"
+ #define NHD_SIGNATURE_LEN    14u
+@@ -81,6 +82,7 @@ typedef struct hdd_image_t {
+ } hdd_image_t;
+ 
+ hdd_image_t hdd_images[HDD_SLOTS];
++static void *folders[HDD_SLOTS]; /* PiDOS: a folder as a hard disk. */
+ 
+ static char  empty_sector[4096];
+ #ifndef __unix__
+@@ -158,6 +160,8 @@ hdd_image_file_read(uint8_t id, uint64_t off, void *buf, size_t len)
+ {
+     FILE *f = hdd_images[id].file;
+ 
++    if (folders[id])
++        return folder_read(folders[id], off, buf, len);
+     if (!f)
+         return -1;
+ 
+@@ -175,6 +179,8 @@ hdd_image_file_write(uint8_t id, uint64_t off, const void *buf, size_t len)
+ {
+     FILE *f = hdd_images[id].file;
+ 
++    if (folders[id])
++        return folder_write(folders[id], off, buf, len);
+     if (!f)
+         return -1;
+ 
+@@ -1345,6 +1351,10 @@ sasi_detect_padded_512(FILE *fp, uint32_t base, uint32_t spt, uint32_t sector_si
+ static void
+ hdd_image_close_backend(uint8_t id)
+ {
++    if (folders[id] != NULL) {
++        folder_close(folders[id]);
++        folders[id] = NULL;
++    }
+     if (hdd_images[id].file != NULL) {
+         fclose(hdd_images[id].file);
+         hdd_images[id].file = NULL;
+@@ -1517,6 +1527,20 @@ hdd_image_load(int id)
+         return 1;
+     }
+ 
++    if (folder_is(fn)) {
++        folders[id] = folder_open(fn, &hdd[id].tracks, &hdd[id].hpc, &hdd[id].spt);
++        if (!folders[id])
++            goto fail_raw;
++        hdd_images[id].type        = HDD_IMAGE_RAW;
++        hdd_images[id].pos         = 0;
++        hdd_images[id].spt         = hdd[id].spt;
++        hdd_images[id].hpc         = hdd[id].hpc;
++        hdd_images[id].cylinders   = hdd[id].tracks;
++        hdd_images[id].last_sector = hdd[id].spt * hdd[id].hpc * hdd[id].tracks - 1;
++        hdd_images[id].loaded      = 1;
++        return 1;
++    }
++
+     is_hdx[0] = image_is_hdx(fn, 0);
+     is_hdx[1] = image_is_hdx(fn, 1);
+ 
+@@ -1772,6 +1796,8 @@ hdd_image_seek(uint8_t id, uint32_t sector)
+     const uint64_t addr = (uint64_t) sector * ss;
+ 
+     hdd_images[id].pos = sector;
++    if (folders[id])
++        return 0;
+     if ((hdd_images[id].type != HDD_IMAGE_VHD) && (hdd_images[id].type != HDD_IMAGE_QCOW2)) {
+         if (!hdd_images[id].file || (fseeko64(hdd_images[id].file, (int64_t) (addr + hdd_images[id].base), SEEK_SET) == -1)) {
+             hdd_image_log("hdd_image_seek(): Error seeking\n");
+@@ -2231,7 +2257,9 @@ hdd_image_sync(uint8_t id)
+     if (!hdd_images[id].loaded)
+         return;
+ 
+-    if (hdd_images[id].file != NULL)
++    if (folders[id] != NULL)
++        folder_sync(folders[id]);
++    else if (hdd_images[id].file != NULL)
+         fflush(hdd_images[id].file);
+     else if (hdd_images[id].qcow2 != NULL)
+         qcow2_flush(hdd_images[id].qcow2);

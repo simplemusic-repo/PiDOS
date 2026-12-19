@@ -342,7 +342,7 @@ void CKernel::MainLoop (void)
 	{
 		UpdateInput ();
 		m_Audio.SetVolume (options.volume);
-		m_Display.SetShape (options.shape);
+		m_Display.SetShape (options.shape, options.border);
 		m_Audio.Update (options.sound);
 		if (menu_is_open ())
 		{

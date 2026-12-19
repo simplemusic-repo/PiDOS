@@ -162,6 +162,16 @@ int pidos_stat (const char *pPath, s64 *pSize, int *pDir, u32 *pTime)
 int pidos_mkdir (const char *p) { CGuard Guard; CString n; return f_mkdir (Path (p, &n)) == FR_OK; }
 int pidos_unlink (const char *p) { CGuard Guard; CString n; return f_unlink (Path (p, &n)) == FR_OK; }
 
+void pidos_utime (const char *p, u32 nStamp)
+{
+	CGuard Guard;
+	CString n;
+	FILINFO Info;
+	Info.fdate = nStamp >> 16;
+	Info.ftime = nStamp & 0xFFFF;
+	if (Info.fdate) f_utime (Path (p, &n), &Info);
+}
+
 int pidos_rename (const char *pFrom, const char *pTo)
 {
 	CGuard Guard;

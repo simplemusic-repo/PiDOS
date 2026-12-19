@@ -17,7 +17,7 @@
 #endif
 
 extern const unsigned char pidos_font[256 * 16];
-pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO };
+pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0 };
 
 #define T(de, en) (options.language ? (en) : (de))
 #define BLUE   0x0055AA
@@ -35,7 +35,7 @@ static char *root_path(const char *p, char *buf, size_t n) { snprintf(buf, n, "%
 static const struct { const char *name; int *v; int max; } ini[] = {
     { "language", &options.language, 1 }, { "hotkeys", &options.hotkeys, 1 }, { "showspeed", &options.speed, 1 },
     { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
-    { "shape", &options.shape, SHAPE_COUNT - 1 }
+    { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 }
 };
 
 void
@@ -122,7 +122,7 @@ window(int w, int h, int *x, int *y)
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
@@ -131,7 +131,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
-enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE };
+enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER };
 static int  rows[32], nrows;
 static char message[100];
 
@@ -139,7 +139,7 @@ static void
 build_rows(void)
 {
     static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_OPTS + SET_MOUSE, -1 };
-    static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_SPEED, -1 };
+    static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
     static const int men[]   = { R_LANG, R_KEYS, -1 };
@@ -156,7 +156,7 @@ build_rows(void)
 static const char *
 row_label(int r)
 {
-    static char b[8];
+    static char b[24];
     if (r >= R_OPTS && r < R_MEDIA) return T("  Einstellungen ...", "  options ...");
     if (r >= R_DISK && r < R_OPTS) { snprintf(b, sizeof b, "%s %d", T("Platte", "Disk"), r - R_DISK + 1); return b; }
     switch (r) {
@@ -183,6 +183,7 @@ row_label(int r)
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
+        case R_BORDER:    return T("Rand", "Border");
         case R_TONE:      return T("Testton", "Test tone");
         case R_VOL:       return T("Lautstärke", "Volume");
         default:          return "";
@@ -223,6 +224,10 @@ row_value(int r)
             static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
             return n[options.shape];
         }
+        case R_BORDER: {
+            static const char *const de[] = { "Aus", "Schmal", "Breit" }, *const en[] = { "Off", "Narrow", "Wide" };
+            return T(de, en)[options.border];
+        }
         case R_TONE:  return menu_sound();
         case R_VOL:   snprintf(b, sizeof b, "%d", options.volume); return b;
         default:      return "";
@@ -240,6 +245,11 @@ static int     lrow, lopt, lat, ltop;       /* list: of a row, or of option lopt
 static int     oat, otop;                   /* options */
 static int     question;
 static int     disks_only;                  /* opened with Ctrl+Tab */
+static char    typed[24];                   /* name of a new folder */
+
+/* a hard disk can be a folder: one line more in the list */
+static int for_disk(void) { return target < R_MEDIA; }
+static int fixed(void)    { return for_disk() ? 2 : 1; }
 
 static int
 by_name(const void *a, const void *b)
@@ -385,10 +395,57 @@ change(int r, int d)
             menu_action(ACT_TONE);
             snprintf(message, sizeof message, "%s", T("Jetzt sollte eine Sekunde lang ein Ton zu hören sein.", "You should hear a tone for one second now."));
             break;
+        case R_BORDER: options.border = wrap(options.border + d, 3); break;
         case R_SHAPE: options.shape = wrap(options.shape + d, SHAPE_COUNT); break;
         case R_VOL:   options.volume += d; if (options.volume < 0) options.volume = 0; if (options.volume > 10) options.volume = 10; break;
     }
     for (int i = 0; i < nrows; i++) if (rows[i] == r) at = i;
+}
+
+/* the new disk must not be, contain or lie in one that is used already */
+static int
+in_use(const char *path)
+{
+    for (int i = 0; path[0] && i < SET_DISKS; i++) {
+        const char *o = set_disk(i);
+        size_t      n = strlen(path), m = strlen(o);
+        if (i == target - R_DISK || !m) continue;
+        if (!strncasecmp(o, path, n < m ? n : m) && (n == m || (n < m ? o[n] : path[m]) == '/')) return 1;
+    }
+    return 0;
+}
+
+static void
+use_disk(const char *path)
+{
+    if (in_use(path)) {
+        snprintf(message, sizeof message, "%s", T("Diese Platte ist schon eingebaut.", "This disk is in use already."));
+        return;
+    }
+    set_disk_choose(target - R_DISK, path);
+    depth--;
+}
+
+static void
+enter_folder(void)
+{
+    size_t n = strlen(folder);
+    if (lat < fixed() || !files[lat - fixed()].dir) return;
+    snprintf(folder + n, sizeof folder - n, "/%s", files[lat - fixed()].name);
+    read_folder();
+}
+
+static void
+new_folder(void)
+{
+    char path[900];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/%s/%s", pidos_root(), folder, typed);
+    if (!typed[0]) return;
+    if (stat(path, &st) == 0) { snprintf(message, sizeof message, "%s", T("Diesen Namen gibt es schon.", "This name exists already.")); return; }
+    if (mkdir(path, 0777)) { snprintf(message, sizeof message, "%s", T("Der Ordner läßt sich nicht anlegen.", "The folder can not be made.")); return; }
+    depth--;                                                /* back to the list, then the new disk is in */
+    use_disk(path);
 }
 
 static void
@@ -397,24 +454,14 @@ choose_file(void)
     char path[900];
 
     if (lat == 0) path[0] = 0;                              /* empty */
+    else if (for_disk() && lat == 1) { typed[0] = 0; push(NAME); return; }
     else {
-        file_t *f = &files[lat - 1];
-        size_t  n = strlen(folder);
-        if (f->dir) {
-            snprintf(folder + n, sizeof folder - n, "/%s", f->name);
-            read_folder();
-            return;
-        }
+        file_t *f = &files[lat - fixed()];
+        if (f->dir && !for_disk()) { enter_folder(); return; }
         snprintf(path, sizeof path, "%s/%s/%s", pidos_root(), folder, f->name);
     }
-    if (target < R_MEDIA) {
-        for (int i = 0; path[0] && i < SET_DISKS; i++)
-            if (i != target - R_DISK && !strcmp(set_disk(i), path)) {
-                snprintf(message, sizeof message, "%s", T("Diese Platte ist schon eingebaut.", "This disk is in use already."));
-                return;
-            }
-        set_disk_choose(target - R_DISK, path);
-    } else if (!media_insert(target - R_MEDIA, path)) {
+    if (for_disk()) { use_disk(path); return; }
+    if (!media_insert(target - R_MEDIA, path)) {
         snprintf(message, sizeof message, "%s", T("Das Image läßt sich nicht einlegen.", "This image can not be used."));
         return;
     }
@@ -440,6 +487,8 @@ move(int v, int n, int k)
     }
     return v;
 }
+
+static int shift;
 
 /* a letter jumps to the next entry that starts with it */
 static char
@@ -506,7 +555,7 @@ key(unsigned k)
             if (k == K_ENTER) { if (opt_count(oat) > 2) open_list(-1, oat); else opt_choose(oat, wrap(opt_get(oat) + 1, opt_count(oat))); }
             break;
         case FILES:
-            n = nfiles + 1;
+            n = nfiles + fixed();
             if (k == K_ESC) { if (disks_only) close_all(); else depth--; break; }
             if (k == K_BACK) {
                 char *s = strrchr(folder, '/');
@@ -519,15 +568,30 @@ key(unsigned k)
                 open_files(R_MEDIA + n);
                 break;
             }
+            if (k == K_RIGHT && for_disk()) { enter_folder(); break; }
             if (k == K_ENTER) { choose_file(); break; }
             lat = move(lat, n, k);
             if (letter(k))
                 for (int i = 1; i <= nfiles; i++) {
-                    int j = (lat - 1 + i) % nfiles;
-                    if (lat == 0) j = i - 1;
-                    if (strncasecmp(files[j].name, (char[]) { letter(k), 0 }, 1) == 0) { lat = j + 1; break; }
+                    int j = lat < fixed() ? i - 1 : (lat - fixed() + i) % nfiles;
+                    if (strncasecmp(files[j].name, (char[]) { letter(k), 0 }, 1) == 0) { lat = j + fixed(); break; }
                 }
             break;
+        case NAME: {
+            size_t l = strlen(typed);
+            char   c = letter(k);
+            message[0] = 0;
+            if (k == 0x39 || k == 0x35) c = k == 0x39 ? ' ' : '-';          /* blank, minus */
+            if (k == K_ESC) depth--;
+            else if (k == K_ENTER) new_folder();
+            else if (k == K_BACK) { if (l) typed[l - 1] = 0; }
+            else if (c && (l || c != ' ') && l < sizeof typed - 2) {
+                int big = shift || l == 0 || typed[l - 1] == ' ';
+                typed[l] = big || c < 'A' ? c : c + 32;
+                typed[l + 1] = 0;
+            }
+            break;
+        }
         case ASK:
             if (k == K_ESC) { depth--; break; }
             question = move(question, 3, k);
@@ -553,6 +617,7 @@ menu_key(int down, unsigned scan)
     scan &= 0x1FF;
     if (scan == 0x1D || scan == 0x11D) ctrl = down;
     if (scan == 0x15B || scan == 0x15C) gui = down;
+    if (scan == 0x2A || scan == 0x36) shift = down;
     if (!down) {
         int e = eaten[scan];
         eaten[scan] = 0;
@@ -675,7 +740,7 @@ draw_opts(void)
 static void
 draw_files(void)
 {
-    int x, y, n = nfiles + 1;
+    int x, y, n = nfiles + fixed();
     window(60, 24, &x, &y);
     if (disks_only) {
         static const char *const d[] = { " A: ", " B: ", " CD " };
@@ -691,12 +756,30 @@ draw_files(void)
     for (int i = ltop; i < n && i < ltop + 17; i++) {
         char b[220];
         if (i == 0) snprintf(b, sizeof b, "%s", T("< leer / auswerfen >", "< empty / eject >"));
-        else snprintf(b, sizeof b, files[i - 1].dir ? "[%s]" : "%s", files[i - 1].name);
-        bar(x, y + 58 + (i - ltop) * 18, 60, b, i == lat, i ? WHITE : LIGHT);
+        else if (i < fixed()) snprintf(b, sizeof b, "%s", T("< neuer Ordner als Festplatte ... >", "< new folder as a hard disk ... >"));
+        else snprintf(b, sizeof b, files[i - fixed()].dir ? "[%s]" : "%s", files[i - fixed()].name);
+        bar(x, y + 58 + (i - ltop) * 18, 60, b, i == lat, i >= fixed() ? WHITE : LIGHT);
     }
-    if (!nfiles) print(x, y + 100, T("Hier liegen keine passenden Dateien.", "No files that fit in here."), LIGHT, 60);
+    if (!nfiles) print(x, y + 64 + fixed() * 18, T("Hier liegen keine passenden Dateien.", "No files that fit in here."), LIGHT, 60);
     print(x, y + 23 * 16 + 4, message[0] ? message : disks_only ? T("<> Laufwerk  Enter einlegen  Rück hoch  Esc schließen", "<> drive  Enter insert  Backspace up  Esc close")
+                          : for_disk() ? T("Enter einbauen  Rechts Ordner öffnen  Rück hoch  Esc zurück", "Enter use  Right open folder  Backspace up  Esc back")
                                                  : T("Enter wählen   Rück hoch   Esc zurück", "Enter choose   Backspace up   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+}
+
+static void
+draw_name(void)
+{
+    int x, y;
+    window(60, 11, &x, &y);
+    print(x, y, T("Neuer Ordner als Festplatte", "New folder as a hard disk"), WHITE, 60);
+    box(x, y + 20, 60 * 8, 2, ORANGE);
+    print(x, y + 40, T("Name:", "Name:"), LIGHT, 10);
+    box(x + 7 * 8, y + 38, 26 * 8, 20, WHITE);
+    print(x + 8 * 8, y + 40, typed, BLUE, 23);
+    box(x + (8 + strlen(typed)) * 8, y + 54, 8, 2, BLUE);
+    print(x, y + 74, T("Der PC sieht den Ordner als Festplatte. Auf der Karte", "The PC sees the folder as a hard disk. On the card"), LIGHT, 60);
+    print(x, y + 92, T("bleiben es normale Dateien, auch was DOS dort speichert.", "they stay normal files, also what DOS saves there."), LIGHT, 60);
+    print(x, y + 132, message[0] ? message : T("Enter anlegen und einbauen   Esc zurück", "Enter make and use   Esc back"), message[0] ? ORANGE : LIGHT, 60);
 }
 
 static void
@@ -744,6 +827,7 @@ menu_draw(uint32_t *pixels)
             case LIST:  draw_list(); break;
             case OPTS:  draw_opts(); break;
             case FILES: draw_files(); break;
+            case NAME:  draw_name(); break;
             case ASK:   draw_ask(); break;
             case HELP:  draw_help(); break;
         }

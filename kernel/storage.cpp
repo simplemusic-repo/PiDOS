@@ -111,7 +111,7 @@ bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress)
 	s_pCard = pCard;
 	s_pProgress = pProgress;
 	CLogger *pLog = CLogger::Get ();
-	static u8 Mbr[512] __attribute__ ((aligned (64))), Vbr[512] __attribute__ ((aligned (64)));
+	static u8 Mbr[512] __attribute__ ((aligned (64)));
 	u64 nCard = ullCardSize / 512;
 	if (nCard == 0 || !ReadSec (0, Mbr) || Mbr[510] != 0x55 || Mbr[511] != 0xAA)
 	{
@@ -144,15 +144,8 @@ bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress)
 	u64 nSize = nCard - nStart;
 	if (nStart + nSize > 0xFFFFFFFFull) nSize = 0xFFFFFFFFull - nStart;
 
-	// The image was written again over a used card: the data partition is
-	// still there, only its entry is missing. Take it back, format nothing.
-	bool bKeep = false;
-	if (ReadSec (nStart, Vbr) && memcmp (Vbr + 3, "EXFAT   ", 8) == 0 && Vbr[510] == 0x55 && Vbr[511] == 0xAA)
-	{
-		u64 nLen = 0;
-		for (int i = 7; i >= 0; i--) nLen = nLen << 8 | Vbr[72 + i];
-		if (nLen > 0 && nStart + nLen <= nCard) { nSize = nLen; bKeep = true; }
-	}
+	// The image has just been written: everything from before goes, even if an
+	// older data partition is still on the card.
 
 	memset (p2, 0, 16);
 	p2[1] = 0xFE; p2[2] = 0xFF; p2[3] = 0xFF;	// CHS: "use LBA"
@@ -166,13 +159,6 @@ bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress)
 		return false;
 	}
 	unsigned nMB = (unsigned) (nSize / 2048);
-
-	if (bKeep && MountData ())
-	{
-		pLog->Write (From, LogNotice, "data partition found again (%u MB)", nMB);
-		CopyStarterFiles (false);
-		return true;
-	}
 
 	if (pProgress) (*pProgress) ("Erster Start: Die SD-Karte wird eingerichtet");
 	pLog->Write (From, LogNotice, "first start: exFAT data partition %u MB", nMB);

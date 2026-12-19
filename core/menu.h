@@ -17,6 +17,7 @@ typedef struct {
     int sound;                  /* SND_ */
     int volume;                 /* 0..10 */
     int shape;                  /* SHAPE_: form of the monitor */
+    int border;                 /* 0: none, 1: narrow, 2: wide */
 } pidos_options;
 extern pidos_options options;   /* sys/pidos.ini */
 void options_load(void);

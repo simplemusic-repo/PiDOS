@@ -302,14 +302,14 @@ put_disk(int n)
 
     memset(hdd[n].fn, 0, sizeof hdd[n].fn);
     hdd[n].bus_type = HDD_BUS_DISABLED;
-    if (!disk[n][0] || stat(disk[n], &st) != 0 || S_ISDIR(st.st_mode) || st.st_size < 1024 * 1024)
+    if (!disk[n][0] || stat(disk[n], &st) != 0 || (!S_ISDIR(st.st_mode) && st.st_size < 1024 * 1024))
         return;
     snprintf(hdd[n].fn, sizeof hdd[n].fn, "%s", disk[n]);
     hdd[n].bus_type     = HDD_BUS_IDE;
     hdd[n].ide_channel  = n < 2 ? n : 3;        /* the CD is on 1:0 */
     hdd[n].spt          = 63;
     hdd[n].hpc          = 16;
-    hdd[n].tracks       = st.st_size / 512 / (63 * 16);
+    hdd[n].tracks       = S_ISDIR(st.st_mode) ? 1023 : st.st_size / 512 / (63 * 16);    /* folder: set when it is opened */
     hdd[n].speed_preset = hdd_preset_get_from_internal_name("ramdisk");
     hdd[n].wp           = 0;
 }

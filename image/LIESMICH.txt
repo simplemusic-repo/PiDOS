@@ -6,8 +6,12 @@ Danach startet FreeDOS. Menue: Strg+Esc, Disketten und CDs: Strg+Tab.
 Eigenes auf das Laufwerk PIDOS kopieren:
 
   fdd, hdd, cd    Disketten, Festplatten und CDs (Image-Dateien)
+  hdd/<Ordner>    ein Ordner als Festplatte: im Menue bei Laufwerke einbauen
   roms            auf Wunsch das ROM-Paket von 86Box: die Ordner machines,
                   video, sound ... gehoeren direkt in roms. Dann gibt es im
                   Menue echte Boards und Karten.
 
 Probleme: leere Datei sys/log.txt anlegen, neu starten, die Datei ansehen.
+
+Achtung: Wird das Image neu geschrieben, ist beim ersten Start alles auf dem
+Laufwerk PIDOS geloescht. Eigene Dateien vorher sichern.
