@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "pidos.h"
 #include "menu.h"
+#include "hdmi.h"
 #include "settings.h"
 #include "default_cfg.h"
 
@@ -19,7 +20,7 @@
 #endif
 
 extern const unsigned char pidos_font[256 * 16];
-pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0 };
+pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0, RATE_AUTO, 0, 1, 0, 0, 0 };
 
 #define T(de, en) (options.language ? (en) : (de))
 #define BLUE   0x0055AA
@@ -31,7 +32,7 @@ pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0 };
 #define COLS   80
 #define ROWS   30
 
-static const pidos_options defaults = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0 };
+static const pidos_options defaults = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0, RATE_AUTO, 0, 1, 0, 0, 0 };
 
 /* ---------------- sys/pidos.ini ---------------- */
 
@@ -41,7 +42,7 @@ static const struct { const char *name; int *v; int max; } ini[] = {
     { "language", &options.language, 1 }, { "hotkeys", &options.hotkeys, 1 }, { "showspeed", &options.speed, 1 },
     { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
     { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 },
-    { "turbo", &options.turbo, 2 }
+    { "turbo", &options.turbo, 2 }, { "rate", &options.rate, RATE_COUNT - 1 }, { "rateset", &options.rateset, 1 }, { "follow", &options.follow, 1 }, { "followok", &options.followok, 3 }, { "ratetest", &options.ratetest, 2 }, { "monitor", &options.monitor, 65535 }
 };
 
 void
@@ -58,7 +59,7 @@ options_load(void)
     fclose(f);
 }
 
-static void
+void
 options_save(void)
 {
     char  path[300];
@@ -128,7 +129,7 @@ window(int w, int h, int *x, int *y)
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
@@ -137,7 +138,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
-enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY };
+enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW };
 static int  rows[32], nrows;
 static char message[100];
 
@@ -145,7 +146,7 @@ static void
 build_rows(void)
 {
     static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, R_TURBO, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_OPTS + SET_MOUSE, -1 };
-    static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_BORDER, R_SPEED, -1 };
+    static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_RATE, R_FOLLOW, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
     static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, -1 };
@@ -185,9 +186,11 @@ row_label(int r)
         case R_MEDIA + 1: return T("  Diskette", "  disk");
         case R_MEDIA + 2: return "  CD";
         case R_LANG:      return T("Sprache", "Language");
-        case R_KEYS:      return T("Strg+Esc / Strg+Tab", "Ctrl+Esc / Ctrl+Tab");
+        case R_KEYS:      return T("Strg+Esc, Strg+Tab, Druck", "Ctrl+Esc, Ctrl+Tab, Print");
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
+        case R_FOLLOW:    return T("Frequenz folgt PC", "Rate follows PC");
+        case R_RATE:      return T("Bildfrequenz", "Picture rate");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
         case R_DEFAULT:   return T("Auf Standard", "Set to defaults");
         case R_READY:     return T("Fertige PCs", "Ready-made PCs");
@@ -215,6 +218,13 @@ base(const char *p)
 }
 
 static const char *
+rate_name(int r)
+{
+    static const char *const n[] = { "Auto", "50 Hz", "60 Hz", "70 Hz", "75 Hz" };
+    return n[r];
+}
+
+static const char *
 row_value(int r)
 {
     static char b[16];
@@ -225,10 +235,12 @@ row_value(int r)
         case R_LANG:  return options.language ? "English" : "Deutsch";
         case R_KEYS:  return onoff(options.hotkeys);
         case R_SPEED: return onoff(options.speed);
+        case R_FOLLOW: return onoff(options.follow);
         case R_OUT: {
             static const char *const n[] = { "Auto", "HDMI", "USB" };
             return options.sound < SND_JACK ? n[options.sound] : options.sound == SND_JACK ? T("Klinke", "Headphones") : T("Aus", "Off");
         }
+        case R_RATE:  return rate_name(options.rate);
         case R_SHAPE: {
             static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
             return n[options.shape];
@@ -430,10 +442,63 @@ set_defaults(void)
 }
 
 static int ready_ok[16];
+static int      new_rate;
+static uint64_t rate_until;
+static int      follow_hz;                          /* asked for this one; 0: for options.rate */
+
+static void
+set_rate(int rate, int test)
+{
+    options.rate     = rate;
+    options.ratetest = test;
+    options_save();
+    core_sync();                                            /* folders as disks: what DOS has saved */
+    menu_action(ACT_RATE);
+}
+
+/* called once, when the PC runs after a start with a new rate */
+void
+menu_ask_rate(void)
+{
+    rate_until = pidos_micros() + 20000000;
+    question   = 1;
+    core_pause(1);
+    follow_hz  = 0;
+    push(RATE_OK);
+}
+
+/* the same while the PC runs, the first time the monitor follows it */
+void
+menu_ask_follow(int hz)
+{
+    menu_ask_rate();
+    follow_hz = hz;
+}
+
+static void
+rate_answer(int ok)
+{
+    rate_until = 0;
+    if (!follow_hz && !ok) { set_rate(RATE_AUTO, 0); return; }
+    if (!follow_hz) options.ratetest = 0;
+    else if (ok) options.followok |= follow_hz < 55 ? 1 : 2;
+    else options.follow = 0;
+    options_save();
+    close_all();
+}
 
 static void
 change(int r, int d)
 {
+    if (r == R_RATE) {
+        if (set_changed()) {
+            snprintf(message, sizeof message, "%s", T("Bitte zuerst die anderen Änderungen übernehmen.", "Please apply the other changes first."));
+            return;
+        }
+        new_rate = options.rate;
+        push(RATE);
+        return;
+    }
     if (r == R_READY) {
         for (int i = ready_count(); i--;) ready_ok[i] = ready_there(i);
         lat = 0;
@@ -446,6 +511,7 @@ change(int r, int d)
         case R_LANG:  options.language ^= 1; break;
         case R_KEYS:  options.hotkeys ^= 1; break;
         case R_SPEED: options.speed ^= 1; break;
+        case R_FOLLOW: options.follow ^= 1; options.followok = 0; break;
         case R_OUT:   options.sound = wrap(options.sound + d, SND_COUNT); break;
         case R_TONE:
             menu_action(ACT_TONE);
@@ -665,6 +731,23 @@ key(unsigned k)
             if (k != K_ENTER) break;
             depth--;
             if (question == 0) set_defaults();
+            break;
+        case RATE:
+            if (k == K_ESC || k == K_BACK) { depth--; break; }
+            new_rate = move(new_rate, RATE_COUNT, k);
+            if (k != K_ENTER) break;
+            if (new_rate != RATE_AUTO && !(menu_rates() >> new_rate & 0x101)) {
+                snprintf(message, sizeof message, "%s", T("Das geht mit dieser Auflösung nicht.", "Not possible at this resolution."));
+                break;
+            }
+            if (new_rate == options.rate) { depth--; break; }
+            set_rate(new_rate, new_rate != RATE_AUTO);
+            break;
+        case RATE_OK:
+            question = move(question, 2, k);
+            if (k == K_ESC) question = 1;
+            if (k != K_ENTER && k != K_ESC) break;
+            rate_answer(!question);
             break;
         case READY:
             if (k == K_ESC || k == K_BACK) { depth--; break; }
@@ -889,6 +972,44 @@ draw_ready(void)
 }
 
 static void
+draw_rate(void)
+{
+    int x, y;
+    window(60, 12, &x, &y);
+    print(x, y, T("Bildfrequenz des Monitors", "Picture rate of the monitor"), WHITE, 60);
+    box(x, y + 20, 60 * 8, 2, ORANGE);
+    for (int i = 0; i < RATE_COUNT; i++) {
+        int can = i == RATE_AUTO ? 1 : menu_rates() >> i & 0x101, ok = can & 1;
+        bar(x, y + 32 + i * 18, 60, i ? rate_name(i) : T("Auto: was der Monitor am liebsten hat", "Auto: what the monitor likes best"), i == new_rate, ok ? WHITE : GREYED);
+        if (!ok) print(x + 34 * 8, y + 32 + i * 18, can ? T("nicht gemeldet, Versuch", "not reported, try it") : T("geht nicht", "not possible"), i == new_rate ? BLUE : GREYED, 26);
+        else if (i == options.rate) print(x + 50 * 8, y + 32 + i * 18, T("jetzt", "now"), i == new_rate ? BLUE : LIGHT, 9);
+    }
+    print(x, y + 8 * 16 + 4, T("Dafür startet der Pi neu. Die Auflösung bleibt gleich.", "The Pi restarts for this. The resolution stays the same."), LIGHT, 60);
+    print(x, y + 9 * 16 + 4, T("Bleibt das Bild danach schwarz: eine Minute warten.", "If the screen stays black then: wait a minute."), LIGHT, 60);
+    print(x, y + 11 * 16, message[0] ? message : T("Enter übernehmen   Esc zurück", "Enter take   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+}
+
+static void
+draw_rate_ok(void)
+{
+    int      x, y;
+    char     b[80];
+    uint64_t now = pidos_micros();
+    int      left = rate_until > now ? (int) ((rate_until - now + 999999) / 1000000) : 0;
+
+    if (rate_until && !left) { rate_answer(0); return; }    /* nobody sees it */
+    window(52, 8, &x, &y);
+    if (follow_hz) snprintf(b, sizeof b, T("Der PC nutzt %d Hz. Ist das Bild in Ordnung?", "The PC uses %d Hz. Is the picture fine?"), follow_hz);
+    else snprintf(b, sizeof b, T("Ist das Bild mit %s in Ordnung?", "Is the picture fine at %s?"), rate_name(options.rate));
+    print(x, y, b, WHITE, 52);
+    box(x, y + 20, 52 * 8, 2, ORANGE);
+    bar(x, y + 36, 52, T("Ja, so lassen", "Yes, keep it"), question == 0, WHITE);
+    bar(x, y + 56, 52, follow_hz ? T("Nein, dem PC nicht mehr folgen", "No, do not follow the PC") : T("Nein, zurück auf Auto", "No, back to Auto"), question == 1, WHITE);
+    snprintf(b, sizeof b, T("Ohne Antwort geht es in %d Sekunden zurück.", "Without an answer it goes back in %d seconds."), left);
+    print(x, y + 96, b, LIGHT, 52);
+}
+
+static void
 draw_ask(void)
 {
     int x, y;
@@ -904,19 +1025,21 @@ static void
 draw_help(void)
 {
     static const char *const de[] = {
-        "Strg+Esc, Himbeere+Esc, Strg+F11     Einstellungen", "Strg+Tab, Himbeere+Tab, Strg+F12     Disketten und CDs", "",
-        "Braucht ein Programm Strg+Esc oder Strg+Tab selbst", "(Windows, Doom), im Menü unter \"System\" abschalten.", "",
+        "Strg+Esc, Himbeere+Esc, Strg+F11     Einstellungen", "Strg+Tab, Himbeere+Tab, Strg+F12     Disketten und CDs",
+        "Druck                                Bildschirmfoto nach scr", "",
+        "Braucht ein Programm diese Tasten selbst", "(Windows, Doom), im Menü unter \"System\" abschalten.", "",
         "Auf dem Laufwerk PIDOS der Karte:", "fdd   Disketten       hdd   Festplatten       cd   CDs",
         "roms  ROM-Paket von 86Box: Ordner machines, video, sound ...", "      Nur was dort liegt, steht in den Listen.", "",
         "Im DOS: Spiele in C:\\GAMES, Benchmarks in C:\\BENCH." };
     static const char *const en[] = {
-        "Ctrl+Esc, Raspberry+Esc, Ctrl+F11    settings", "Ctrl+Tab, Raspberry+Tab, Ctrl+F12    floppies and CDs", "",
-        "If a program needs Ctrl+Esc or Ctrl+Tab itself", "(Windows, Doom), switch them off under \"System\".", "",
+        "Ctrl+Esc, Raspberry+Esc, Ctrl+F11    settings", "Ctrl+Tab, Raspberry+Tab, Ctrl+F12    floppies and CDs",
+        "Print                                screenshot into scr", "",
+        "If a program needs these keys itself", "(Windows, Doom), switch them off under \"System\".", "",
         "On the drive PIDOS of the card:", "fdd   floppies        hdd   hard disks        cd   CDs",
         "roms  ROM set of 86Box: folders machines, video, sound ...", "      Only what is there is offered in the lists.", "",
         "In DOS: games in C:\\GAMES, benchmarks in C:\\BENCH." };
     int x, y;
-    window(64, 16, &x, &y);
+    window(64, 17, &x, &y);
     print(x, y, T("Hilfe", "Help"), WHITE, 20);
     box(x, y + 20, 64 * 8, 2, ORANGE);
     for (unsigned i = 0; i < sizeof de / sizeof *de; i++) print(x, y + 34 + i * 18, T(de, en)[i], WHITE, 64);
@@ -937,6 +1060,8 @@ menu_draw(uint32_t *pixels)
             case ASK:   draw_ask(); break;
             case RESET: draw_reset(); break;
             case READY: draw_ready(); break;
+            case RATE:  draw_rate(); break;
+            case RATE_OK: draw_rate_ok(); break;
             case HELP:  draw_help(); break;
         }
 }

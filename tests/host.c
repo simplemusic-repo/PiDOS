@@ -16,7 +16,7 @@
 extern const uint8_t *video_text_memory(void);
 static const char *s_root;
 static uint32_t    pic[2048 * 2048];
-static unsigned    pic_w, pic_h, pics;
+static unsigned    pic_w, pic_h, pics, news, gaps[100];
 static double      loud;
 const char *pidos_root(void) { return s_root; }
 static int times = 1;          /* TIMES=n: n times as fast as real time */
@@ -38,9 +38,13 @@ void pidos_audio_close(void *s) { if (s) memset(s, 0, sizeof src[0]); }
 void pidos_audio(void *s, const void *b, int n, int g)
 { if (s) ((int *) 0, ((typeof(&src[0])) s)->frames += n); for (int i = 0; i < n * 2; i++) { double v = fabs(((const short *) b)[i] / 32768.0); if (v > loud) loud = v; } }
 void pidos_picture(const uint32_t *p, unsigned pitch, unsigned w, unsigned h)
-{ for (unsigned y = 0; y < h; y++) memcpy(pic + y * w, p + y * pitch, w * 4); pic_w = w; pic_h = h; pics++; }
+{ int n = w != pic_w || h != pic_h;
+  for (unsigned y = 0; y < h; y++) { if (memcmp(pic + y * w, p + y * pitch, w * 4)) { n = 1; memcpy(pic + y * w, p + y * pitch, w * 4); } }
+  pic_w = w; pic_h = h; pics++; if (n) news++;
+  static uint64_t was; uint64_t t = pidos_micros(); if (n) { unsigned d = (t - was) / 1000; gaps[d > 99 ? 99 : d]++; was = t; } }
 static void key_to_pc(int d, unsigned k) { if (!menu_key(d, k)) keyboard_input(d, k); }
 void menu_action(int a) { printf("[action %d]\n", a); }
+int menu_rates(void) { return 0x1A; }
 const char *menu_sound(void) { return "Monitor nimmt keinen Ton an"; }
 void menu_info(char *t, unsigned n) { snprintf(t, n, "Raspberry Pi 400   1800 MHz   48 C   PC %d %%", pidos_core_speed()); }
 /* a text on the screen, in the memory of a VGA in text mode */
@@ -66,6 +70,8 @@ int main(int argc, char **argv)
             FILE *f = fopen(s + 5, "wb"); fprintf(f, "P6 %u %u 255\n", pic_w, pic_h);
             for (unsigned n = 0; n < pic_w * pic_h; n++) { fputc(pic[n] >> 16, f); fputc(pic[n] >> 8, f); fputc(pic[n], f); }
             fclose(f); printf("%s: %ux%u, %u pictures\n", s + 5, pic_w, pic_h, pics);
+        } else if (!strncmp(s, "down:", 5) || !strncmp(s, "up:", 3)) { key_to_pc(*s == 'd', strtoul(strchr(s, ':') + 1, 0, 16));
+        } else if (!strncmp(s, "follow:", 7)) { menu_ask_follow(atoi(s + 7));
         } else if (!strncmp(s, "key:", 4)) {
             unsigned k[8], n = 0; for (char *p = strtok(s + 4, ","); p && n < 8; p = strtok(0, ",")) k[n++] = strtoul(p, 0, 16);
             for (unsigned j = 0; j < n; j++) { key_to_pc(1, k[j]); usleep(40000); }
@@ -84,6 +90,11 @@ int main(int argc, char **argv)
         } else if (!strncmp(s, "ready:", 6)) {                  /* ready:n, one of the ready-made PCs */
             int n = atoi(s + 6); core_pause(1); set_begin(); printf("%s: %s\n", ready_name(n), ready_there(n) && ready_take(n) ? "there" : "no ROMs");
             options.turbo = ready_turbo(n); core_set_turbo(options.turbo); set_apply(); core_pause(0);
+        } else if (!strncmp(s, "fps:", 4)) {                    /* fps:seconds, pictures and how many of them are new */
+            int n = atoi(s + 4); memset(gaps, 0, sizeof gaps); unsigned a = pics, b = news; uint64_t end = pidos_micros() + n * 1000000ull;
+            while (pidos_micros() < end) usleep(1000);
+            printf("%ux%u, card %.3f Hz, %.1f pictures/s, %.1f new/s, ms between new ones:", pic_w, pic_h, pidos_core_refresh() / 1000.0, (double) (pics - a) / n, (double) (news - b) / n);
+            for (int k = 0; k < 100; k++) if (gaps[k]) printf(" %d:%u", k, gaps[k]); printf("\n");
         } else if (!strncmp(s, "mem:", 4)) {                    /* mem:address,bytes of the PC */
             extern uint8_t *ram; unsigned a, n; sscanf(s + 4, "%x,%u", &a, &n); printf("%05x:", a); while (n--) printf(" %02x", ram[a++]); printf("\n");
         } else if (!strncmp(s, "dos:", 4)) {                    /* waits until FreeDOS is there */

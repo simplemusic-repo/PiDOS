@@ -184,6 +184,24 @@ bool StorageMountBoot (void)
 	return f_mount (&s_Boot, "SD2:", 1) == FR_OK;
 }
 
+bool StorageHDMI (const char *pText)
+{
+	static char Have[2048];
+	unsigned nText = strlen (pText);
+	if (!StorageMountBoot ()) return false;
+	int n = StorageLoad ("SD2:/hdmi.txt", Have, sizeof Have);
+	bool bResult = false;
+	if (!(n == (int) nText && memcmp (Have, pText, nText) == 0))
+	{
+		// read again: only a file that is really there is worth a restart
+		bResult =    StorageSave ("SD2:/hdmi.txt", pText, nText)
+			  && StorageLoad ("SD2:/hdmi.txt", Have, sizeof Have) == (int) nText && memcmp (Have, pText, nText) == 0;
+		CLogger::Get ()->Write (From, bResult ? LogNotice : LogError, "hdmi.txt %s", bResult ? "written" : "NOT written");
+	}
+	f_mount (0, "SD2:", 0);
+	return bResult;
+}
+
 void StorageClose (void)
 {
 	f_mount (0, "SD2:", 0);

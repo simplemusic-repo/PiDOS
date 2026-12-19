@@ -4,8 +4,10 @@
 #include "kernel.h"
 #include "storage.h"
 #include "threads.h"
+#include "shot.h"
 #include "../core/pidos.h"
 #include "../core/menu.h"
+#include "../core/hdmi.h"
 #include <circle/bcm2835.h>
 #include <circle/memio.h>
 #include <circle/alloc.h>
@@ -231,6 +233,17 @@ void CKernel::UpdateInput (void)
 		DataMemBarrier ();
 		s_nKeyOut = (s_nKeyOut + 1) % 128;
 		if (!s_bRunning) continue;
+		// Print: a screenshot; with Ctrl, Alt or Shift it goes to the PC
+		static u8 s_ucHeld;
+		static bool s_bPrint;
+		static const u16 Held[6] = { 0x1D, 0x11D, 0x38, 0x138, 0x2A, 0x36 };
+		for (unsigned i = 0; i < 6; i++) if (K.nScan == Held[i]) s_ucHeld = K.bDown ? s_ucHeld | 1 << i : s_ucHeld & ~(1 << i);
+		if (K.nScan == 0x137 && (K.bDown ? options.hotkeys && !s_ucHeld : s_bPrint))
+		{
+			if (K.bDown && !s_bPrint) ShotTake (m_Display);
+			s_bPrint = K.bDown;
+			continue;
+		}
 		if (!menu_key (K.bDown, K.nScan)) keyboard_input (K.bDown, K.nScan);
 		if (K.bDown) { nRepeat = K.nScan; nRepeatAt = CTimer::GetClockTicks () + 400000; }
 		else if (K.nScan == nRepeat) nRepeat = 0;
@@ -266,6 +279,78 @@ void CKernel::Info (char *pText, unsigned nSize)
 	pText[nSize - 1] = 0;
 }
 
+int CKernel::Rates (void)
+{
+	static char Text[1024];
+	int nResult = 0;
+	for (int i = RATE_50; i < RATE_COUNT; i++) if (int n = m_Display.RateLines (i, Text, sizeof Text)) nResult |= (n == 1 ? 1 : 0x100) << i;
+	return nResult;
+}
+
+bool CKernel::SetRate (void)
+{
+	static char Text[1024];
+	if (options.rate == RATE_AUTO) strcpy (Text, "# PiDOS, Bildfrequenz: Auto\n");	// as in the image
+	else if (!m_Display.RateLines (options.rate, Text, sizeof Text)) return false;
+	return StorageHDMI (Text);
+}
+
+// after the start: is the rate the right one for this monitor?
+void CKernel::CheckRate (void)
+{
+	if (options.ratetest == 2)			// switched off without an answer: there was no picture
+	{
+		options.rate = RATE_AUTO;
+		options.ratetest = 0;
+		options_save ();
+	}
+	else if (options.ratetest == 1)
+	{
+		options.ratetest = 2;
+		options_save ();
+		return;
+	}
+	else if (options.rate != RATE_AUTO && m_Display.MonitorId () && options.monitor != (int) m_Display.MonitorId ())
+	{
+		options.rate = RATE_AUTO;		// another monitor
+		options.rateset = options.followok = 0;
+		options_save ();
+	}
+	if (options.rate == RATE_AUTO && !options.rateset)	// the first start: 70 Hz as VGA has them
+	{
+		options.rateset = 1;
+		if (Rates () >> RATE_70 & 1)
+		{
+			options.rate = RATE_70;
+			options.ratetest = 1;
+			options.monitor = m_Display.MonitorId ();
+			options_save ();
+			if (SetRate ()) RestartPi ();
+			options.ratetest = 2;
+		}
+		options_save ();
+	}
+	if (options.rate == RATE_AUTO && SetRate ()) RestartPi ();
+}
+
+// once a second: the monitor takes the rate of the PC, as soon as that has settled
+void CKernel::FollowRate (void)
+{
+	static unsigned s_nSeen, s_nSet;
+	static bool s_bNever;
+	if (s_bNever || menu_is_open ()) return;
+	unsigned nRate = options.follow && options.ratetest == 0 ? pidos_core_refresh () : 0;
+	if (nRate && !m_Display.CanShow (nRate)) nRate = 0;
+	bool bSettled = nRate == s_nSeen;
+	s_nSeen = nRate;
+	if (!bSettled || nRate == s_nSet) return;
+	unsigned nNew = m_Display.Follow (nRate);
+	if (!nNew) { s_bNever = true; return; }
+	s_nSet = nRate;
+	int nBit = nNew < 55000 ? 1 : nNew < 65000 ? 2 : 0;
+	if (nNew + nNew / 1000 < m_Display.BaseRate () && nBit && !(options.followok & nBit)) menu_ask_follow ((nNew + 500) / 1000);
+}
+
 void CKernel::RestartPi (void)
 {
 	FilesSync ();
@@ -289,11 +374,13 @@ void CKernel::PowerOff (void)
 }
 
 extern "C" void menu_info (char *pText, unsigned nSize) { CKernel::Get ()->Info (pText, nSize); }
+extern "C" int menu_rates (void) { return CKernel::Get ()->Rates (); }
 extern "C" const char *menu_sound (void) { return CKernel::Get ()->Audio ().State (options.language); }
 extern "C" void menu_action (int nAction)
 {
 	if (nAction == ACT_TONE) { CKernel::Get ()->Audio ().TestTone (); return; }
-	if (nAction == ACT_RESTART_PI) CKernel::Get ()->RestartPi ();
+	if (nAction == ACT_RATE) { options.monitor = CKernel::Get ()->Display ().MonitorId (); options_save (); CKernel::Get ()->SetRate (); }
+	if (nAction == ACT_RESTART_PI || nAction == ACT_RATE) CKernel::Get ()->RestartPi ();
 	else CKernel::Get ()->PowerOff ();
 }
 
@@ -328,6 +415,7 @@ void CKernel::MainLoop (void)
 	m_LogBuffer.Flush ();
 	ThreadsStart ();
 	options_load ();			// sys/pidos.ini
+	CheckRate ();
 	if (strcmp (m_Options.GetSoundDevice (), "none") != 0)
 		m_Audio.Init (&m_Interrupt);
 	ThreadsStartPC (StartPC);
@@ -338,7 +426,8 @@ void CKernel::MainLoop (void)
 	}
 
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
-	bool bMenu = false, bSecond = false;
+	bool bFollow = strcmp (m_Options.GetAppOptionString ("follow", "on"), "off") != 0;	// off: for QEMU
+	bool bMenu = false, bSecond = false, bAsked = false;
 	for (;;)
 	{
 		UpdateInput ();
@@ -366,6 +455,8 @@ void CKernel::MainLoop (void)
 			nLast += HZ;
 			if (m_Display.IsSplash () && !s_bFatal && nSeconds == 25) ShowLog ("PiDOS " PIDOS_VERSION " - der PC zeigt kein Bild");
 			bSecond = true;
+			if (options.ratetest == 2 && !bAsked && s_bRunning && nSeconds >= 2 && !menu_is_open ()) { bAsked = true; menu_ask_rate (); }
+			if (s_bRunning && nSeconds >= 3 && bFollow) FollowRate ();
 			m_CPUThrottle.Update ();
 			if (!bMenu)
 			{
@@ -375,6 +466,7 @@ void CKernel::MainLoop (void)
 					Speed.Format ("PC %3d%%\nPi %3d%%", pidos_core_speed (), pidos_core_load ());
 					if (options.turbo) { CString MHz; MHz.Format ("\n%3d MHz\n%s\n%s", pidos_core_mhz (), options.language ? "like" : "etwa", pidos_core_like ()); Speed.Append (MHz); }
 				}
+				if (ShotMessage ()[0]) Speed = ShotMessage ();
 				m_Display.SetCorner (Speed);
 			}
 			if (++nSeconds % 2 == 0) FilesSync ();

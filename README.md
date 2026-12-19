@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.09). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.10). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -23,8 +23,16 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 |---|---|
 | **Strg+Esc**, Himbeere+Esc oder Strg+F11 | Einstellungen |
 | **Strg+Tab**, Himbeere+Tab oder Strg+F12 | Disketten und CDs wechseln |
+| **Druck** | Bildschirmfoto in den Ordner `scr`, ohne Menü und Anzeigen. Mit Strg, Alt oder Umschalt geht die Taste an den PC |
 
-Strg+Esc und Strg+Tab lassen sich im Menü abschalten, wenn ein Programm sie selbst braucht.
+Strg+Esc, Strg+Tab und Druck lassen sich im Menü abschalten, wenn ein Programm sie selbst braucht.
+
+## Bildfrequenz
+
+Menü, Bild: 50, 60, 70 oder 75 Hz. Standard sind 70 Hz wie bei VGA und DOS, soweit der Monitor
+sie meldet. *Frequenz folgt PC* stellt den Monitor im Betrieb auf die Frequenz, die der PC gerade
+nutzt (nur nach unten, HDMI-Buchse 0 des Pi 4 / 400). Beim ersten Mal fragt PiDOS, ob das Bild in
+Ordnung ist, ohne Antwort geht es zurück.
 
 ## Echte Boards und Karten
 

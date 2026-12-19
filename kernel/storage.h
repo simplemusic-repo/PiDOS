@@ -17,6 +17,8 @@ bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress);
 
 // after StorageInit(): boot partition as "SD2:", for hdmi.txt
 bool StorageMountBoot (void);
+// hdmi.txt, which config.txt includes: true if it was another one and is pText now
+bool StorageHDMI (const char *pText);
 void StorageClose (void);	// before switching off
 
 // whole file into pBuffer; -1 if it is missing or larger than nMax

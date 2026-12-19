@@ -1,5 +1,5 @@
 diff --git a/src/codegen/codegen.c b/src/codegen/codegen.c
-index ae12920..3456d90 100644
+index ae12920..b9ebf85 100644
 --- a/src/codegen/codegen.c
 +++ b/src/codegen/codegen.c
 @@ -16,6 +16,8 @@
@@ -28,34 +28,42 @@ index ae12920..3456d90 100644
      codegen_timing_start       = timing->start;
      codegen_timing_prefix      = timing->prefix;
      codegen_timing_opcode      = timing->opcode;
-@@ -1101,6 +1113,26 @@ codegen_fpu_rc_nearest(ir_data_t *ir)
+@@ -1101,28 +1113,22 @@ codegen_fpu_rc_nearest(ir_data_t *ir)
  {
      int jump_uop;
  
-+    /* With turbo (PiDOS) the last bit of a result may be rounded to nearest all
-+       the same: Quake draws with another rounding, all of it interpreted. */
-+    if (pidos_turbo) {
-+        if (!codegen_fpu_class_dirty)
-+            return 1;
-+        codegen_fpu_class_dirty = 0;
-+        codegen_accumulate_flush(ir);
-+        uop_MOV_IMM(ir, IREG_pc, codegen_instr_pc);
-+        uop_MOVZX(ir, IREG_temp0, IREG_NPXC);
-+        uop_AND_IMM(ir, IREG_temp0, IREG_temp0, 0x300);
-+        if (cpu_state.npxc & 0x300)
-+            uop_CMP_IMM_JZ(ir, IREG_temp0, 0, codegen_exit_rout);
-+        else {
-+            jump_uop = uop_CMP_IMM_JZ_DEST(ir, IREG_temp0, 0);
-+            uop_JMP(ir, codegen_exit_rout);
-+            codegen_exit_stamp(ir, EXIT_FAULT_HELD);
-+            uop_set_jump_dest(ir, jump_uop);
-+        }
-+        return 1;
-+    }
-     if ((cpu_state.npxc >> 10) & 3)
-         return 0;
+-    if ((cpu_state.npxc >> 10) & 3)
+-        return 0;
++    /* PiDOS: the last bit of a result may be rounded to nearest all the same.
++       Quake draws with another rounding, with all of it interpreted. */
      if (!codegen_fpu_class_dirty)
-@@ -1698,7 +1730,7 @@ generate_call:
+         return 1;
+     codegen_fpu_class_dirty = 0;
+     codegen_accumulate_flush(ir);
+     uop_MOV_IMM(ir, IREG_pc, codegen_instr_pc);
+     uop_MOVZX(ir, IREG_temp0, IREG_NPXC);
+-    if (!(cpu_state.npxc & 0x300)) {
+-        uop_AND_IMM(ir, IREG_temp0, IREG_temp0, 0xf00);
++    uop_AND_IMM(ir, IREG_temp0, IREG_temp0, 0x300);
++    if (cpu_state.npxc & 0x300)
++        uop_CMP_IMM_JZ(ir, IREG_temp0, 0, codegen_exit_rout);
++    else {
+         jump_uop = uop_CMP_IMM_JZ_DEST(ir, IREG_temp0, 0);
+         uop_JMP(ir, codegen_exit_rout);
+         codegen_exit_stamp(ir, EXIT_FAULT_HELD);
+         uop_set_jump_dest(ir, jump_uop);
+-    } else {
+-        uop_AND_IMM(ir, IREG_temp1, IREG_temp0, 0xc00);
+-        jump_uop = uop_CMP_IMM_JZ_DEST(ir, IREG_temp1, 0);
+-        uop_JMP(ir, codegen_exit_rout);
+-        codegen_exit_stamp(ir, EXIT_FAULT_HELD);
+-        uop_set_jump_dest(ir, jump_uop);
+-        uop_AND_IMM(ir, IREG_temp1, IREG_temp0, 0x300);
+-        uop_CMP_IMM_JZ(ir, IREG_temp1, 0, codegen_exit_rout);
+     }
+     return 1;
+ }
+@@ -1698,7 +1704,7 @@ generate_call:
          if (codegen_timing_jump_cycles)
              jump_cycles = codegen_timing_jump_cycles();
          else if (((op_table == x86_dynarec_opcodes) && ((opcode & 0xf0) == 0x70)) || ((op_table == x86_dynarec_opcodes_0f) && ((opcode & 0xf0) == 0x80)))

@@ -19,6 +19,12 @@ typedef struct {
     int shape;                  /* SHAPE_: form of the monitor */
     int turbo;                  /* 0, 1, 2 */
     int border;                 /* 0: none, 1: narrow, 2: wide */
+    int rate;                   /* RATE_ of hdmi.h: of the monitor, from the next start of the Pi */
+    int rateset;                /* 70 Hz have been chosen or refused once */
+    int follow;                 /* 1: the monitor runs at the rate of the PC */
+    int followok;               /* bit 0: fine near 50 Hz, bit 1: near 60; has been asked for */
+    int ratetest;               /* 1: new, to be asked for; 2: has been asked for */
+    int monitor;                /* which one the rate was chosen for */
 } pidos_options;
 extern pidos_options options;   /* sys/pidos.ini */
 void options_load(void);
@@ -30,9 +36,13 @@ void menu_draw(uint32_t *pixels);       /* MENU_W x MENU_H_, 0xRRGGBB */
 int  menu_dirty(void);                  /* something to draw? */
 
 /* the host gives */
-enum { ACT_RESTART_PI, ACT_POWER_OFF, ACT_TONE };
+enum { ACT_RESTART_PI, ACT_POWER_OFF, ACT_TONE, ACT_RATE };     /* RATE: writes options.rate for the firmware, restarts the Pi */
 void menu_action(int action);
 void menu_info(char *text, unsigned size);      /* one line about the Pi */
+int  menu_rates(void);                          /* bit n: the monitor says it can do RATE_ n; bit n + 8: one may try */
+void menu_ask_follow(int hz);                   /* while the PC runs: the monitor has just changed to it */
+void menu_ask_rate(void);                       /* after the start with a new rate */
+void options_save(void);
 const char *menu_sound(void);                   /* what plays the sound, or why it does not */
 #ifdef __cplusplus
 }

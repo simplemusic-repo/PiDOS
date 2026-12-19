@@ -21,8 +21,21 @@ public:
 	void Update (void);			// core 0: shows a new picture if there is one
 	void Show (const u32 *pPixels, unsigned w, unsigned h);	// at once, instead of the PC
 	void Redraw (void);			// the last picture of the PC again
-	void SetCorner (const char *pText);	// up to 3 lines of 8 characters at the top right
+	void SetCorner (const char *pText);	// up to 5 lines of 12 characters at the top right
 	void Text (const char *pTitle, const char *pText);	// full screen message
+
+	// lines for the firmware that make the monitor run at this rate (RATE_ of hdmi.h)
+	// 1: the monitor says it can; 2: one may try; 0: no
+	int RateLines (int nRate, char *pText, unsigned nSize) const;
+	// The monitor takes another rate while it runs, by longer gaps between the
+	// lines; so never more than at the start. In thousandths of Hz, 0: as at the
+	// start. Returns the new rate, 0: not possible.
+	unsigned Follow (unsigned nRate);
+	unsigned BaseRate (void) const { return m_nBaseRate; }
+	bool CanShow (unsigned nRate) const;	// not too slow for the monitor
+	unsigned MonitorId (void) const;	// 0: not known
+	// a copy of the PC's picture; the caller frees it
+	u32 *CopyPicture (unsigned *pWidth, unsigned *pHeight) const;
 
 	unsigned GetWidth (void) const { return m_nWidth; }
 	unsigned GetHeight (void) const { return m_nHeight; }
@@ -45,7 +58,10 @@ private:
 	unsigned m_nPicWidth, m_nPicHeight;	// the 4:3 picture in it
 	unsigned m_nPanelWidth, m_nPanelHeight;	// form of the glass, 0: not known
 	unsigned m_nShape, m_nBorder;
+	unsigned m_nSignalWidth, m_nSignalHeight, m_nBlocks;	// what the monitor gets; its EDID
+	u8 m_EDID[256];
 	unsigned m_nPage, m_nPages;
+	unsigned m_nBaseRate, m_nBaseGap, m_nLineLength;	// at the start
 };
 
 #endif

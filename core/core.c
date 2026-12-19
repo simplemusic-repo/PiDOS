@@ -11,6 +11,9 @@
 #include <86box/video.h>
 #include <86box/runctl.h>
 #include <86box/mouse.h>
+#include <86box/mem.h>
+#include <86box/rom.h>
+#include <86box/vid_svga.h>
 #include "pidos.h"
 #include "menu.h"
 
@@ -22,6 +25,17 @@ blit(int x, int y, int w, int h, monitor_t *monitor)
     if (x >= 0 && y >= 0 && w > 0 && h > 0 && w <= 2048 && h <= 2048 && b)
         pidos_picture(&b->line[y][x], (unsigned) (b->line[y + 1] - b->line[y]), w, h);
     video_blit_complete_monitor(monitor);
+}
+
+/* from the registers of the card, so right at once and at any speed of the PC */
+int
+pidos_core_refresh(void)
+{
+    const svga_t *s = svga_get_pri();
+    if (!s || s->vtotal < 100 || !TIMER_USEC) return 0;
+    double us = (double) (s->dispontime + s->dispofftime) / (double) TIMER_USEC * s->vtotal;
+    if (us < 8000 || us > 25000) return 0;
+    return (int) (1e9 / us);
 }
 
 int

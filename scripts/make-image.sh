@@ -15,7 +15,7 @@ parted -s "$IMG" mklabel msdos mkpart primary fat32 1MiB 100% set 1 boot on
 P="$IMG@@1M"
 mformat -i "$P" -F -v PIDOSBOOT ::
 mcopy -i "$P" "$FW"/{start4.elf,fixup4.dat,LICENCE.broadcom,COPYING.linux} "$FW"/bcm2711*.dtb ::
-mcopy -i "$P" "$PD_ROOT"/image/{config.txt,cmdline.txt,LIESMICH.txt} ::
+mcopy -i "$P" "$PD_ROOT"/image/{config.txt,hdmi.txt,cmdline.txt,LIESMICH.txt} ::
 [[ -f $WORK/build/rpi4/kernel8-rpi4.img ]] && mcopy -i "$P" "$WORK/build/rpi4/kernel8-rpi4.img" ::
 for d in data data/fdd data/hdd data/cd data/sys data/roms data/roms/pidos data/roms/video data/roms/video/bochs; do mmd -i "$P" ::$d; done
 mcopy -i "$P" "$PD_ROOT/image/pidos.cfg" "$PD_ROOT/image/LIESMICH.txt" ::data/

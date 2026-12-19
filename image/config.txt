@@ -14,3 +14,5 @@ kernel=kernel8.img
 kernel=kernel8-rpi4.img
 max_framebuffers=2
 [all]
+# die Bildfrequenz aus dem Menü
+include hdmi.txt

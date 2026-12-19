@@ -36,13 +36,18 @@ public:
 	static void Panic (void);
 	void Info (char *pText, unsigned nSize);
 	CAudio &Audio (void) { return m_Audio; }
+	CDisplayPC &Display (void) { return m_Display; }
 	void RestartPi (void);
+	int Rates (void);
+	bool SetRate (void);			// options.rate for the firmware; true: the Pi has to restart
 	void PowerOff (void);
 	static CKernel *Get (void) { return s_pThis; }
 
 	static void StartPC (void *);		// core 1
 
 private:
+	void CheckRate (void);
+	void FollowRate (void);
 	void UpdateInput (void);
 	static void KeyStatus (unsigned char ucModifiers, const unsigned char RawKeys[6]);
 	static void KeyboardRemoved (CDevice *pDevice, void *pContext);
