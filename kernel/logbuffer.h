@@ -17,6 +17,8 @@ public:
 	int Write (const void *pBuffer, size_t nCount) override;
 
 	void EnableFile (void);		// call after mounting; looks for sys/log.txt
+	// the end of the log as lines of 74 characters, for the screen
+	void GetTail (char *pText, unsigned nSize, unsigned nLines);
 	void Flush (void);		// main loop only, not from interrupts
 
 private:

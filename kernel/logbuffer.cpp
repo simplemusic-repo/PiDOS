@@ -50,3 +50,31 @@ void CLogBuffer::Flush (void)
 	f_close (&File);
 	m_nWritten = nUsed;
 }
+
+void CLogBuffer::GetTail (char *pText, unsigned nSize, unsigned nLines)
+{
+	static char Lines[32][76];
+	unsigned nLine = 0, x = 0, nFrom = m_nUsed > 6000 ? m_nUsed - 6000 : 0;
+	for (unsigned i = nFrom; i < m_nUsed; i++)
+	{
+		char c = m_Buffer[i];
+		if (c == 27) { while (i < m_nUsed && m_Buffer[i] != 'm') i++; continue; }	// colours
+		if (c == '\r') continue;
+		if (c == '\n' || x == 74)
+		{
+			if (x) { Lines[nLine % 32][x] = 0; nLine++; }
+			x = 0;
+			if (c == '\n') continue;
+		}
+		Lines[nLine % 32][x++] = c;
+	}
+	if (x) { Lines[nLine % 32][x] = 0; nLine++; }
+	unsigned n = 0;
+	for (unsigned i = nLine > nLines ? nLine - nLines : 0; i < nLine; i++)
+		for (const char *p = Lines[i % 32]; n + 2 < nSize; p++)
+		{
+			if (!*p) { pText[n++] = '\n'; break; }
+			pText[n++] = *p;
+		}
+	pText[n] = 0;
+}

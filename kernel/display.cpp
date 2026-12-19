@@ -11,7 +11,6 @@
 #include <circle/timer.h>
 #include <circle/util.h>
 
-#define PAGES	3
 #define MAXW	2048
 #define MAXH	1200
 
@@ -38,7 +37,7 @@ extern "C" void pidos_picture (const u32 *pPixels, unsigned nPitch, unsigned w, 
 
 CDisplayPC::CDisplayPC (void)
 :	m_nShown (0), m_nMaxUs (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
-	m_nPicWidth (0), m_nPicHeight (0), m_nPage (0)
+	m_nPicWidth (0), m_nPicHeight (0), m_nPage (0), m_nPages (0)
 {
 }
 
@@ -50,16 +49,34 @@ bool CDisplayPC::Initialize (void)
 		CBcmFrameBuffer Probe (0, 0, 32);	// 0: what the monitor runs at
 		if (Probe.GetWidth () && Probe.GetHeight ()) { w = Probe.GetWidth (); h = Probe.GetHeight (); }
 	}
-	while (w > 1920 || h > 1200) { w /= 2; h /= 2; }	// the GPU does the rest
-	m_nWidth = w & ~1u;
-	m_nHeight = h & ~1u;
-	m_pFrameBuffer = new CBcmFrameBuffer (m_nWidth, m_nHeight, 32, m_nWidth, m_nHeight * PAGES);
-	if (!m_pFrameBuffer || !m_pFrameBuffer->Initialize ()) return false;
-	memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * PAGES);
+	m_nWidth = w;
+	m_nHeight = h;
+	while (m_nWidth > 1920 || m_nHeight > 1200) { m_nWidth /= 2; m_nHeight /= 2; }	// the GPU does the rest
+	m_nWidth &= ~3u;
+	m_nHeight &= ~1u;
+	// the GPU may have too little memory for this: then smaller
+	bool bOK = false;
+	for (unsigned nTry = 0; nTry < 6 && !bOK; nTry++)
+	{
+		if (nTry == 2) { m_nWidth = m_nWidth * 2 / 3 & ~3u; m_nHeight = m_nHeight * 2 / 3 & ~1u; }
+		if (nTry == 4) { m_nWidth = 640; m_nHeight = 480; }
+		m_nPages = nTry & 1 ? 2 : 3;
+		m_pFrameBuffer = new CBcmFrameBuffer (m_nWidth, m_nHeight, 32, m_nWidth, m_nHeight * m_nPages);
+		bOK =    m_pFrameBuffer->Initialize ()
+		      && m_pFrameBuffer->GetWidth () == m_nWidth && m_pFrameBuffer->GetHeight () == m_nHeight
+		      && m_pFrameBuffer->GetPitch () >= m_nWidth * 4
+		      && m_pFrameBuffer->GetSize () >= m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages;
+		if (bOK) break;
+		CLogger::Get ()->Write ("display", LogWarning, "no memory for %ux%u, %u pages", m_nWidth, m_nHeight, m_nPages);
+		delete m_pFrameBuffer;
+		m_pFrameBuffer = nullptr;
+	}
+	if (!bOK) return false;
+	memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
 	m_nPicHeight = m_nHeight;
 	m_nPicWidth = m_nHeight * 4 / 3 & ~3u;
 	if (m_nPicWidth > m_nWidth) { m_nPicWidth = m_nWidth & ~3u; m_nPicHeight = m_nPicWidth * 3 / 4; }
-	CLogger::Get ()->Write ("display", LogNotice, "screen %ux%u, picture %ux%u", m_nWidth, m_nHeight, m_nPicWidth, m_nPicHeight);
+	CLogger::Get ()->Write ("display", LogNotice, "monitor %ux%u, screen %ux%u x %u, picture %ux%u", w, h, m_nWidth, m_nHeight, m_nPages, m_nPicWidth, m_nPicHeight);
 	return true;
 }
 
@@ -118,7 +135,7 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 		}
 		s_nMapW = w;
 	}
-	m_nPage = (m_nPage + 1) % PAGES;
+	m_nPage = (m_nPage + 1) % m_nPages;
 	unsigned nPitchOut = m_pFrameBuffer->GetPitch ();
 	u8 *pDest = (u8 *) (uintptr) m_pFrameBuffer->GetBuffer ()
 		  + (size_t) (m_nPage * m_nHeight + (m_nHeight - m_nPicHeight) / 2) * nPitchOut
@@ -152,6 +169,7 @@ void CDisplayPC::Update (void)
 // 80 x 25 characters, Circle's 8x16 font (Latin-1), UTF-8 umlauts
 void CDisplayPC::Text (const char *pTitle, const char *pText)
 {
+	if (!m_pFrameBuffer) return;
 	static u32 Pixels[640 * 400];
 	for (u32 &p : Pixels) p = 0x0000A8;
 	auto Line = [&] (const char *p, unsigned x0, unsigned y, u32 nColor) -> const char *
@@ -161,6 +179,7 @@ void CDisplayPC::Text (const char *pTitle, const char *pText)
 		{
 			u8 c = *p;
 			if (c == 0xC3 && p[1]) c = (u8) *++p + 0x40;
+			if (c == ' ') { x++; continue; }
 			if (x >= 78 || c < Font8x16.first_char || c > Font8x16.last_char) continue;
 			const u8 *g = (const u8 *) Font8x16.data + (c - Font8x16.first_char) * 16;
 			for (unsigned r = 0; r < 16; r++)
@@ -172,5 +191,5 @@ void CDisplayPC::Text (const char *pTitle, const char *pText)
 	};
 	Line (pTitle, 4, 3, 0xFFA000);
 	for (unsigned y = 6; y < 24 && *pText; y++) pText = Line (pText, 4, y, 0xFFFFFF);
-	for (unsigned i = 0; i < PAGES; i++) Draw (Pixels, 640, 640, 400);
+	for (unsigned i = 0; i < m_nPages; i++) Draw (Pixels, 640, 640, 400);
 }

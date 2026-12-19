@@ -15,6 +15,7 @@
 #include <fatfs/ff.h>
 
 static const char From[] = "kernel";
+#define STARTING "PiDOS " PIDOS_VERSION " startet ..."
 CKernel *CKernel::s_pThis = nullptr;
 void FilesSync (void);
 
@@ -31,6 +32,7 @@ CKernel::CKernel (void)
 	m_Logger (m_Options.GetLogLevel (), &m_Timer),
 	m_USBHCI (&m_Interrupt, &m_Timer, TRUE),
 	m_EMMC (&m_Interrupt, &m_Timer, &m_ActLED),
+	m_bUSB (false),
 	m_pKeyboard (nullptr),
 	m_pMouse (nullptr)
 {
@@ -41,6 +43,19 @@ void CKernel::Message (const char *pTitle, const char *pText)
 {
 	m_Logger.Write (From, LogNotice, "%s: %s", pTitle, pText);
 	m_Display.Text (pTitle, pText);
+}
+
+// start and errors can be read on the screen, without a serial cable
+void CKernel::ShowLog (const char *pTitle)
+{
+	static char Text[2048];
+	m_LogBuffer.GetTail (Text, sizeof Text, 18);
+	m_Display.Text (pTitle, Text);
+}
+
+void CKernel::Panic (void)
+{
+	s_pThis->ShowLog ("PiDOS " PIDOS_VERSION " - FEHLER, bitte diesen Bildschirm fotografieren");
 }
 
 boolean CKernel::Initialize (void)
@@ -55,9 +70,11 @@ boolean CKernel::Initialize (void)
 	if (!m_Display.Initialize ())
 	{
 		m_Logger.Write (From, LogError, "no screen");
-		m_ActLED.Blink (10);
+		m_ActLED.Blink (1000);
 		return FALSE;
 	}
+	m_Logger.RegisterPanicHandler (Panic);
+	ShowLog (STARTING);
 	return TRUE;
 }
 
@@ -87,7 +104,7 @@ extern "C" void pidos_power_off (void) { s_bOff = true; }
 
 extern "C" void *pidos_malloc (size_t n)
 {
-	if (n >= 0x100000) CLogger::Get ()->Write (From, LogNotice, "memory: %lu KB of %lu KB", n / 1024, CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) / 1024);
+	if (n >= 0x100000) CLogger::Get ()->Write (From, LogDebug, "memory: %lu KB of %lu KB", n / 1024, CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) / 1024);
 	void *p = n > 0x100000 ? CMemorySystem::HeapAllocate (n, HEAP_ANY) : malloc (n);
 	if (!p) CLogger::Get ()->Write (From, LogError, "out of memory (%lu)", n);
 	return p;
@@ -178,6 +195,7 @@ void CKernel::MouseRemoved (CDevice *, void *) { s_pThis->m_pMouse = nullptr; }
 
 void CKernel::UpdateInput (void)
 {
+	if (!m_bUSB) return;
 	m_USBHCI.UpdatePlugAndPlay ();
 	if (!m_pKeyboard)
 	{
@@ -248,14 +266,22 @@ void CKernel::MainLoop (void)
 		return;
 	}
 	m_LogBuffer.EnableFile ();
-	if (!m_USBHCI.Initialize ()) m_Logger.Write (From, LogError, "USB does not start");
+	m_Logger.Write (From, LogNotice, "starting USB");
+	ShowLog (STARTING);
+	m_bUSB = strcmp (m_Options.GetAppOptionString ("usb", "on"), "off") != 0;	// off: for QEMU
+	if (m_bUSB && !m_USBHCI.Initialize ()) m_Logger.Write (From, LogError, "USB does not start");
 	if (strcmp (m_Options.GetSoundDevice (), "none") != 0)
 	{
+		m_Logger.Write (From, LogNotice, "starting sound");
+		ShowLog (STARTING);
 		const char *p = m_Options.GetSoundDevice ();
 		m_Audio.Start (&m_Interrupt, strcmp (p, "usb") == 0 ? CAudio::USB
 					   : strcmp (p, "sndpwm") == 0 ? CAudio::Jack : CAudio::HDMI);
 	}
 
+	m_Logger.Write (From, LogNotice, "starting the PC");
+	m_LogBuffer.Flush ();
+	ShowLog (STARTING);
 	ThreadsStart ();
 	ThreadsStartPC (StartPC);
 	if (!CMultiCoreSupport::Initialize ())
@@ -281,6 +307,7 @@ void CKernel::MainLoop (void)
 			nLast += HZ;
 			m_CPUThrottle.Update ();
 			if (++nSeconds % 2 == 0) FilesSync ();
+			if (m_Display.m_nShown == 0 && !s_bFatal && nSeconds >= 2) ShowLog (STARTING);
 			if (nSeconds == 5 || nSeconds == 20 || nSeconds % 60 == 0)
 				m_Logger.Write (From, LogNotice, "PC %d %%, %u pictures, drawing max %u us, %u MHz, %u C",
 						s_bRunning ? pidos_core_speed () : -1, m_Display.m_nShown, m_Display.m_nMaxUs,

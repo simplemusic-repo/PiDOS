@@ -32,6 +32,8 @@ public:
 	void Run (unsigned nCore) override;	// cores 1..3
 
 	void Message (const char *pTitle, const char *pText);
+	void ShowLog (const char *pTitle);
+	static void Panic (void);
 	static CKernel *Get (void) { return s_pThis; }
 
 	static void StartPC (void *);		// core 1
@@ -60,6 +62,7 @@ private:
 
 	CDisplayPC		m_Display;
 	CAudio			m_Audio;
+	bool			m_bUSB;
 	CUSBKeyboardDevice * volatile m_pKeyboard;
 	CMouseDevice * volatile m_pMouse;
 

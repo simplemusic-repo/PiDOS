@@ -25,7 +25,7 @@ private:
 	CBcmFrameBuffer *m_pFrameBuffer;
 	unsigned m_nWidth, m_nHeight;		// of the screen
 	unsigned m_nPicWidth, m_nPicHeight;	// the 4:3 picture in it
-	unsigned m_nPage;
+	unsigned m_nPage, m_nPages;
 };
 
 #endif

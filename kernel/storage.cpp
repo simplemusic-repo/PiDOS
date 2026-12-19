@@ -67,7 +67,9 @@ static bool CopyTree (const char *pFrom, const char *pTo, bool bOverwrite)
 			continue;
 		}
 		FILINFO Exist;
-		if (!bOverwrite && f_stat (Dst, &Exist) == FR_OK) continue;	// the user's file stays
+		// the user's file stays; a disk image that is too short was cut off at the first start
+		if (   !bOverwrite && f_stat (Dst, &Exist) == FR_OK
+		    && !(Info.fsize > 0x100000 && Exist.fsize < Info.fsize)) continue;
 		if (!CopyFile (Src, Dst)) bOK = false;
 	}
 	f_closedir (&Dir);

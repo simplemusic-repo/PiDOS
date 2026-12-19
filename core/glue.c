@@ -22,7 +22,7 @@ malloc(size_t n)
     if (!p)
         return NULL;
     *p = n;
-    return (char *) p + 16;
+    return memset((char *) p + 16, 0, n);       /* as fresh memory of a PC system would be */
 }
 void free(void *p) { if (p) pidos_mfree((char *) p - 16); }
 void *
@@ -31,8 +31,7 @@ calloc(size_t a, size_t b)
     size_t n;
     if (__builtin_mul_overflow(a, b, &n))
         return NULL;
-    void *p = malloc(n);
-    return p ? memset(p, 0, n) : NULL;
+    return malloc(n);
 }
 void *
 realloc(void *old, size_t n)
