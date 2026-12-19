@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""make-freedos.py FD14LITE.img out.img [bench [duke [turrican]]] -- a hard disk with FreeDOS, ready to start,
+"""make-freedos.py FD14LITE.img out.img [bench [duke [turrican [tomb]]]] -- a hard disk with FreeDOS, ready to start,
    made from the FreeDOS 1.4 "LiteUSB" image. Needs mtools and nasm.
    bench: unpacked DOSBench, goes to C:\\BENCH; its Doom shareware to C:\\GAMES.
    duke: unpacked DN3DSW13.SHR of the Duke Nukem 3D shareware, turrican: unpacked demo
-   of Turrican II, both go to C:\\GAMES."""
+   of Turrican II, tomb: unpacked 3dfx demo of Tomb Raider, all go to C:\\GAMES."""
 import os, struct, subprocess, sys, tempfile, zipfile
 src, out = sys.argv[1], sys.argv[2]
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'freedos')
@@ -59,7 +59,7 @@ def put(where, *f): run('mcopy', '-i', img, *f, '::' + where)
 def folder(where, src):
     run('mmd', '-i', img, '::' + where)
     run('mcopy', '-s', '-Q', '-i', img, *[os.path.join(src, n) for n in sorted(os.listdir(src))], '::' + where + '/')
-bench, duke, turrican = args(3), args(4), args(5)
+bench, duke, turrican, tomb = args(3), args(4), args(5), args(6)
 run('mmd', '-i', img, '::/GAMES')
 if bench:
     put('/BENCH.BAT', os.path.join(here, 'bench.bat'))
@@ -80,5 +80,9 @@ if duke:                                                    # unpacked DN3DSW13.
 if turrican:                                                # the demo of Turrican II; does not run with EMM386
     folder('/GAMES/TURRICAN', turrican)
     put('/GAMES/TURRICAN.BAT', os.path.join(here, 'turrican.bat'))
+if tomb:                                                    # the 3dfx demo of Tomb Raider, set up for the Sound Blaster
+    folder('/GAMES/TOMB', tomb)
+    put('/GAMES/TOMB.BAT', os.path.join(here, 'tomb.bat'))
+    put('/GAMES/TOMB/HMISET.CFG', os.path.join(here, 'hmiset.cfg'))
 run('mdir', '-i', img, '::/')
 print(f'{out}: {total * 512 // 1024 // 1024} MB, geometry {SPT} {HEADS} {CYLS}')

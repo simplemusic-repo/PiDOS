@@ -1,0 +1,16 @@
+--- a/src/video/vid_bochs_vbe.c
++++ b/src/video/vid_bochs_vbe.c
+@@ -491,9 +491,11 @@
+             break;
+ 
+         case VBE_DISPI_INDEX_BANK:
+-            if (val & VBE_DISPI_BANK_RD)
++            /* PiDOS: SeaBIOS writes the bare bank number, for reading and writing, and reads it back. */
++            dev->vbe_regs[dev->vbe_index] = val;
++            if ((val & VBE_DISPI_BANK_RD) || !(val & VBE_DISPI_BANK_RW))
+                 dev->svga.read_bank = (val & 0x1ff) * (dev->bank_gran << 10);
+-            if (val & VBE_DISPI_BANK_WR)
++            if ((val & VBE_DISPI_BANK_WR) || !(val & VBE_DISPI_BANK_RW))
+                 dev->svga.write_bank = (val & 0x1ff) * (dev->bank_gran << 10);
+             break;
+ 

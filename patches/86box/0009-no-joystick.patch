@@ -1,0 +1,13 @@
+--- a/src/game/gameport.c
++++ b/src/game/gameport.c
+@@ -288,9 +288,7 @@
+ gameport_time(joystick_instance_t *joystick, int nr, int axis)
+ {
+     if (axis == AXIS_NOT_PRESENT) {
+-#if !defined(_WIN32) && !defined(__APPLE__)
+-        joystick->state &= ~(1 << nr);
+-#endif
++        /* PiDOS: without a joystick the bit stays set, as on the real port; otherwise games find one. */
+         timer_disable(&joystick->axis[nr].timer);
+     } else {
+         /* Convert axis value to 555 timing. */
