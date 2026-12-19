@@ -49,6 +49,9 @@ void pidos_mouse(int dx, int dy, int wheel, int buttons);
 int  pidos_core_init(void);                         /* settings, ROMs, hard reset; 0: no */
 void pidos_core_run(void);                          /* the PC, until it is switched off */
 int  pidos_core_load(void);                         /* percent of the time of one core of the Pi the PC needs */
+uint32_t pidos_unix(void);                          /* local time in seconds, 0: not known */
+int  pidos_in_use(const char *path);                 /* "hdd/x.img": 1: the PC works with it, 2: it lies in a folder that is a disk of the PC */
+extern int pidos_folder_mounts;                      /* counts up when folders are read as disks */
 int  pidos_core_refresh(void);                      /* picture rate of the video card in thousandths of Hz, 0: not known */
 int  pidos_core_mhz(void);                          /* clock of the PC now */
 const char *pidos_core_like(void);                  /* the real processor that is about as fast, "" without turbo */

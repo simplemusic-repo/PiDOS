@@ -123,3 +123,22 @@ int  bt_paired(void) { return bt_keys; }
 void bt_scan(void) { bt_until = pidos_micros() + 3000000; }
 void bt_pair(int i) { bt_keys++; printf("pair %d\n", i); }
 void bt_forget(void) { bt_keys = 0; }
+/* the WLAN as the kernel has it, with some networks */
+#include "../kernel/net/wlan.h"
+static int w_on; static char w_ssid[33], w_pw[65], w_smb[65] = "pidos";
+static const bm_wlan_net_t nets[] = { { "Heimnetz", -50, 1, 6 }, { "FRITZ!Box 7590 Müller", -70, 1, 11 }, { "Gäste", -80, 0, 1 } };
+int  bm_wlan_cfg_on(void) { return w_on; }
+void bm_wlan_cfg_set_on(int on) { w_on = on; }
+int  bm_wlan_cfg_saved(char *s, char *p) { strcpy(s, w_ssid); strcpy(p, w_pw); return w_ssid[0]; }
+void bm_wlan_cfg_save(const char *s, const char *p) { strcpy(w_ssid, s); strcpy(w_pw, p); }
+int  bm_wlan_state(void) { return !w_on ? BM_WLAN_OFF : w_ssid[0] ? BM_WLAN_CONNECTED : BM_WLAN_READY; }
+int  bm_wlan_scanning(void) { return 0; }
+int  bm_wlan_count(void) { return w_on ? 3 : 0; }
+const bm_wlan_net_t *bm_wlan_net(int i) { return i >= 0 && i < 3 ? &nets[i] : 0; }
+const char *bm_wlan_error(void) { return ""; }
+const char *bm_wlan_ssid(void) { return w_ssid; }
+void bm_wlan_request_scan(void) {}
+void bm_wlan_request_join(const char *s, const char *p, int secure) { printf("join \"%s\" \"%s\" %d\n", s, p, secure); }
+int  bm_net_ip(char *o) { strcpy(o, w_ssid[0] ? "192.168.178.40" : ""); return w_ssid[0]; }
+const char *bm_net_smb_password(void) { return w_smb; }
+void bm_net_set_smb_password(const char *s) { strcpy(w_smb, s); }

@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <wchar.h>
 #include <86box/86box.h>
 #include <86box/plat.h>
@@ -11,12 +12,14 @@
 #include <86box/video.h>
 #include <86box/runctl.h>
 #include <86box/mouse.h>
+#include <86box/hdd.h>
 #include <86box/gameport.h>
 #include <86box/mem.h>
 #include <86box/rom.h>
 #include <86box/vid_svga.h>
 #include "pidos.h"
 #include "menu.h"
+#include "settings.h"
 
 static void
 blit(int x, int y, int w, int h, monitor_t *monitor)
@@ -26,6 +29,26 @@ blit(int x, int y, int w, int h, monitor_t *monitor)
     if (x >= 0 && y >= 0 && w > 0 && h > 0 && w <= 2048 && h <= 2048 && b)
         pidos_picture(&b->line[y][x], (unsigned) (b->line[y + 1] - b->line[y]), w, h);
     video_blit_complete_monitor(monitor);
+}
+
+/* a: "SD:/hdd/x.img" or "hdd/x.img"; b: the same or something below it */
+static int
+covers(const char *a, const char *b)
+{
+    if (strncasecmp(a, "SD:", 3) == 0) a += 3;
+    while (*a == '/') a++;
+    while (*b == '/') b++;
+    size_t n = strlen(a);
+    return !n || strncasecmp(a, b, n) ? 0 : b[n] == 0 ? 1 : b[n] == '/' ? 2 : 0;
+}
+
+int
+pidos_in_use(const char *path)
+{
+    int r = 0;
+    for (int i = 0; i < SET_DISKS && !r; i++) if (hdd[i].bus_type != HDD_BUS_DISABLED) r = covers(hdd[i].fn, path);
+    for (int i = 0; i < 3 && !r; i++) r = covers(media_path(i), path);
+    return r;
 }
 
 /* from the registers of the card, so right at once and at any speed of the PC */

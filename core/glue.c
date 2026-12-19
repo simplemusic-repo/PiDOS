@@ -231,7 +231,8 @@ _gettimeofday(struct timeval *tv, void *tz)
 {
     (void) tz;
     uint64_t t = pidos_micros();
-    tv->tv_sec  = 1798761600 + t / 1000000;      /* no clock on the Pi: 1 January 2027 */
+    uint32_t now = pidos_unix();                 /* from the internet, if there is WLAN */
+    tv->tv_sec  = now ? now : 1798761600 + t / 1000000;      /* else 1 January 2027 */
     tv->tv_usec = t % 1000000;
     return 0;
 }

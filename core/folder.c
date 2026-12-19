@@ -763,9 +763,12 @@ worker(UNUSED(void *arg))
     }
 }
 
+int pidos_folder_mounts;                        /* see pidos.h */
+
 void *
 folder_open(const char *path, uint32_t *cyl, uint32_t *heads, uint32_t *spt)
 {
+    pidos_folder_mounts++;
     disk_t *d = calloc(1, sizeof *d);
     if (!list_lock) {
         list_lock = thread_create_mutex();

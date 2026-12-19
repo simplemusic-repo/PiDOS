@@ -44,6 +44,20 @@ Der PC sieht einen Joystick mit vier Knöpfen. Im Menü läßt sich stattdessen 
 (Pfeiltasten) und jede Taste des Controllers frei belegen: Joystick-Knopf, Dauerfeuer oder eine
 Taste der Tastatur. Die PS- oder Home-Taste öffnet das Menü.
 
+## Netzwerk
+
+Menü, Netzwerk: WLAN einschalten, Netz wählen, Kennwort eingeben (WPA2). Danach ist die Karte im
+Heimnetz:
+
+- Windows: `\\PIDOS\pidos`, Mac: `smb://pidos.local/pidos`. Benutzername beliebig, Kennwort `pidos`, im Menü änderbar
+- Im Browser unter der Adresse aus dem Menü, zum Hochladen, Herunterladen und Löschen. Diese Seite hat kein Kennwort, also nur im eigenen Netz benutzen
+
+Zu sehen sind `fdd`, `hdd`, `cd`, `roms` und `scr`. Was der PC gerade benutzt, läßt sich lesen, aber
+nicht ändern. In einen Ordner, der als Festplatte eingebaut ist, können neue Dateien hinein. DOS sieht
+sie nach dem nächsten Start des PCs.
+
+Das Kennwort des WLANs steht lesbar in `sys/wlan.txt` auf der Karte.
+
 ## Echte Boards und Karten
 
 Das [ROM-Paket von 86Box](https://github.com/86Box/roms/releases) in den Ordner `roms`
@@ -128,6 +142,7 @@ scripts/make-image.sh       # work/out/PiDOSv0.08.img
 
 ## Lizenz
 
-GPL 3, siehe [LICENSE](LICENSE). Firmware für Bluetooth: Cypress, siehe `image/bt/LICENCE.cypress.txt`. 86Box: GPL 2 oder neuer. Circle: GPL 3.
+GPL 3, siehe [LICENSE](LICENSE). Firmware für Bluetooth und WLAN:
+Cypress, siehe `image/bt/LICENCE.cypress.txt` und `image/wlan/LICENCE.txt`. Netzwerk: [lwIP](https://savannah.nongnu.org/projects/lwip/) (BSD). 86Box: GPL 2 oder neuer. Circle: GPL 3.
 SeaBIOS: LGPL 3. FreeDOS: überwiegend GPL, die Angaben und Quellen der einzelnen
 Programme stehen auf der FreeDOS-Platte in `C:\FREEDOS\APPINFO` und `DOC`.

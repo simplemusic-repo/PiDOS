@@ -17,6 +17,8 @@ static TFile *s_pFile[FILES];
 static CSpinLock s_Lock (TASK_LEVEL);
 
 // FatFs is used by one core at a time
+void FilesLock (void) { s_Lock.Acquire (); }	// for net/fat.cpp
+void FilesUnlock (void) { s_Lock.Release (); }
 struct CGuard { CGuard (void) { s_Lock.Acquire (); } ~CGuard (void) { s_Lock.Release (); } };
 
 static const char *Path (const char *p, CString *pBuffer)

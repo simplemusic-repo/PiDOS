@@ -6,6 +6,8 @@
 #include "threads.h"
 #include "shot.h"
 #include "btport.h"
+#include "net/wlan.h"
+extern "C" void net_files_idle (void);
 #include "../core/pad.h"
 #include "../core/pidos.h"
 #include "../core/menu.h"
@@ -431,6 +433,7 @@ void CKernel::MainLoop (void)
 
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
 	bool bBluetooth = strcmp (m_Options.GetAppOptionString ("bluetooth", "on"), "off") != 0;
+	bool bWLAN = strcmp (m_Options.GetAppOptionString ("wlan", "on"), "off") != 0;
 	bool bFollow = strcmp (m_Options.GetAppOptionString ("follow", "on"), "off") != 0;	// off: for QEMU
 	bool bMenu = false, bSecond = false, bAsked = false;
 	for (;;)
@@ -438,6 +441,7 @@ void CKernel::MainLoop (void)
 		UpdateInput ();
 		if (bBluetooth) bt_service (options.bluetooth);
 		if (s_bRunning) pad_poll ();
+		if (bWLAN) bm_net_service ();
 		m_Audio.SetVolume (options.volume);
 		m_Display.SetShape (options.shape, options.border);
 		m_Audio.Update (options.sound);
@@ -476,7 +480,7 @@ void CKernel::MainLoop (void)
 				if (ShotMessage ()[0]) Speed = ShotMessage ();
 				m_Display.SetCorner (Speed);
 			}
-			if (++nSeconds % 2 == 0) FilesSync ();
+			if (++nSeconds % 2 == 0) { FilesSync (); net_files_idle (); }
 			if (nSeconds == 5 || nSeconds == 20 || nSeconds % 60 == 0)
 				m_Logger.Write (From, LogNotice, "PC %d %%, %u pictures, drawing max %u us, %u MHz, %u C",
 						s_bRunning ? pidos_core_speed () : -1, m_Display.m_nShown, m_Display.m_nMaxUs,

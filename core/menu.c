@@ -12,6 +12,7 @@
 #include "pidos.h"
 #include "menu.h"
 #include "pad.h"
+#include "../kernel/net/wlan.h"
 #include "hdmi.h"
 #include "settings.h"
 #include "default_cfg.h"
@@ -134,17 +135,18 @@ window(int w, int h, int *x, int *y)
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, PADMAP, PADKEY };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, PADMAP, PADKEY, NETS, NETPW };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
 
-enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_PAD, A_MENU, AREAS,
+enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_PAD, A_NET, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
-       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDIR, R_PADMAP, R_PADRATE, R_PADHELD };
+       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDIR, R_PADMAP, R_PADRATE, R_PADHELD,
+       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW };
 static int  rows[32], nrows;
 static char message[100];
 
@@ -157,7 +159,8 @@ build_rows(void)
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
     static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, -1 };
     static int       pad[20];
-    static const int *const all[] = { pc, video, sound, drv, pad, men };
+    static const int net[]   = { R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, -1 };
+    static const int *const all[] = { pc, video, sound, drv, pad, net, men };
 
     nrows = 0;
     if (area >= AREAS) return;
@@ -210,6 +213,12 @@ row_label(int r)
         case R_KEYS:      return T("Strg+Esc, Strg+Tab, Druck", "Ctrl+Esc, Ctrl+Tab, Print");
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
+        case R_WLAN:      return "WLAN";
+        case R_NETNAME:   return T("  Netz", "  network");
+        case R_NETSTATE:  return T("  Zustand", "  state");
+        case R_NETIP:     return T("  Im Browser", "  in a browser");
+        case R_SHARE:     return T("  Freigabe", "  share");
+        case R_SHAREPW:   return T("  Kennwort dafür", "  its password");
         case R_BT:        return "Bluetooth";
         case R_BTSTATE:   return T("  Zustand", "  state");
         case R_BTSCAN:    return T("  Controller suchen", "  search");
@@ -272,6 +281,21 @@ pad_does(int what)
     return what == PADDO_AUTO ? T("Dauerfeuer", "autofire") : what == PADDO_MENU ? T("PiDOS-Menü", "PiDOS menu") : T("nichts", "nothing");
 }
 
+static const char *
+net_state(void)
+{
+    char ip[16];
+    const char *e = bm_wlan_error();
+    switch (bm_wlan_state()) {
+        case BM_WLAN_OFF:       return T("aus", "off");
+        case BM_WLAN_STARTING:  return T("startet ...", "starting ...");
+        case BM_WLAN_READY:     return e[0] ? e : bm_wlan_scanning() ? T("sucht ...", "searching ...") : T("nicht verbunden", "not connected");
+        case BM_WLAN_JOINING:   return T("verbindet ...", "connecting ...");
+        case BM_WLAN_CONNECTED: return bm_net_ip(ip) ? T("verbunden", "connected") : T("holt Adresse ...", "getting an address ...");
+        default:                return e[0] ? e : T("Fehler", "error");
+    }
+}
+
 static int bt_sure;                         /* Gekoppelt: the second Enter forgets them */
 
 static const char *
@@ -287,6 +311,22 @@ row_value(int r)
         case R_KEYS:  return onoff(options.hotkeys);
         case R_SPEED: return onoff(options.speed);
         case R_FOLLOW: return onoff(options.follow);
+        case R_WLAN:  return onoff(bm_wlan_cfg_on());
+        case R_NETNAME: {
+            char pw[65];
+            snprintf(b, sizeof b, "%s", bm_wlan_ssid());
+            if (!b[0] && !bm_wlan_cfg_saved(b, pw)) return T("wählen ...", "choose ...");
+            return b;
+        }
+        case R_NETSTATE: return net_state();
+        case R_NETIP: {
+            char ip[16];
+            if (!bm_net_ip(ip)) return "-";
+            snprintf(b, sizeof b, "http://%s", ip);
+            return b;
+        }
+        case R_SHARE: return "\\\\PIDOS\\pidos";
+        case R_SHAREPW: return bm_net_smb_password();
         case R_BT:    return onoff(options.bluetooth);
         case R_BTSTATE: bt_status(b, options.language); return b;
         case R_BTSCAN:
@@ -519,6 +559,8 @@ set_defaults(void)
     menu_action(ACT_RESTART_PI);
 }
 
+static char     net_ssid[33], net_pw[65];              /* typed */
+static int      net_share;                          /* the password is the one of the share */
 static int ready_ok[16];
 static int      new_rate;
 static uint64_t rate_until;
@@ -578,6 +620,14 @@ change(int r, int d)
         return;
     }
     if (r >= R_BTDEV && r < R_BTPAIRED) { bt_pair(r - R_BTDEV); return; }
+    if (r == R_NETNAME) {
+        if (!bm_wlan_cfg_on()) bm_wlan_cfg_set_on(1);
+        else if (!bm_wlan_count()) bm_wlan_request_scan();
+        lat = ltop = 0;
+        push(NETS);
+        return;
+    }
+    if (r == R_SHAREPW) { net_share = 1; snprintf(net_pw, sizeof net_pw, "%s", bm_net_smb_password()); push(NETPW); return; }
     if (r == R_PADMAP) { oat = 0; push(PADMAP); return; }
     if (r == R_BTPAIRED) { if (bt_sure) bt_forget(); bt_sure = !bt_sure && bt_paired(); return; }
     if (r == R_READY) {
@@ -592,6 +642,7 @@ change(int r, int d)
         case R_LANG:  options.language ^= 1; break;
         case R_KEYS:  options.hotkeys ^= 1; break;
         case R_SPEED: options.speed ^= 1; break;
+        case R_WLAN:  bm_wlan_cfg_set_on(!bm_wlan_cfg_on()); break;
         case R_BT:    options.bluetooth ^= 1; build_rows(); break;
         case R_BTSCAN: if (bt_ready()) bt_scan(); break;
         case R_PADRATE: options.padrate = (options.padrate + d) & 3; break;
@@ -701,7 +752,7 @@ move(int v, int n, int k)
     return v;
 }
 
-static int shift;
+static int shift, altgr;
 
 /* a letter jumps to the next entry that starts with it */
 static char
@@ -713,6 +764,34 @@ letter(unsigned k)
     if (k >= 0x1E && k <= 0x26) return l3[k - 0x1E];
     if (k >= 0x2C && k <= 0x32) return l4[k - 0x2C];
     return 0;
+}
+
+/* what a key types: German layout, with English menus the US one */
+static const char *
+typed_char(unsigned k)
+{
+    static const char *const de[2][0x3A] = { {
+        "","","1","2","3","4","5","6","7","8","9","0","\xC3\x9F","","","", "q","w","e","r","t","z","u","i","o","p","\xC3\xBC","+","","",
+        "a","s","d","f","g","h","j","k","l","\xC3\xB6","\xC3\xA4","^","","#", "y","x","c","v","b","n","m",",",".","-","","*",""," " }, {
+        "","","!","\"","\xC2\xA7","$","%","&","/","(",")","=","?","`","","", "Q","W","E","R","T","Z","U","I","O","P","\xC3\x9C","*","","",
+        "A","S","D","F","G","H","J","K","L","\xC3\x96","\xC3\x84","\xC2\xB0","","'", "Y","X","C","V","B","N","M",";",":","_","","*",""," " } };
+    static const char *const us[2][0x3A] = { {
+        "","","1","2","3","4","5","6","7","8","9","0","-","=","","", "q","w","e","r","t","y","u","i","o","p","[","]","","",
+        "a","s","d","f","g","h","j","k","l",";","'","`","","\\", "z","x","c","v","b","n","m",",",".","/","","*",""," " }, {
+        "","","!","@","#","$","%","^","&","*","(",")","_","+","","", "Q","W","E","R","T","Y","U","I","O","P","{","}","","",
+        "A","S","D","F","G","H","J","K","L",":","\"","~","","|", "Z","X","C","V","B","N","M","<",">","?","","*",""," " } };
+    static const char pad[] = "789-456+1230.";
+
+    if (k >= 0x47 && k <= 0x53) { static char b[2]; b[0] = pad[k - 0x47]; return b; }
+    if (k == 0x56) return options.language ? shift ? "|" : "\\" : altgr ? "|" : shift ? ">" : "<";
+    if (k >= 0x3A) return "";
+    if (altgr && !options.language)
+        switch (k) {
+            case 0x10: return "@";  case 0x12: return "\xE2\x82\xAC"; case 0x32: return "\xC2\xB5"; case 0x03: return "\xC2\xB2"; case 0x04: return "\xC2\xB3";
+            case 0x08: return "{";  case 0x09: return "[";  case 0x0A: return "]";  case 0x0B: return "}";  case 0x0C: return "\\"; case 0x1B: return "~";
+            default:   return "";
+        }
+    return (options.language ? us : de)[shift][k];
 }
 
 static void
@@ -840,6 +919,40 @@ key(unsigned k)
             if (k != K_ENTER && k != K_ESC) break;
             rate_answer(!question);
             break;
+        case NETS:
+            if (k == K_ESC || k == K_BACK) { depth--; break; }
+            lat = move(lat, bm_wlan_count() + 1, k);
+            if (k != K_ENTER) break;
+            if (!lat) { bm_wlan_request_scan(); break; }
+            {
+                const bm_wlan_net_t *w = bm_wlan_net(lat - 1);
+                char ssid[33], pw[65];
+                if (!w) break;
+                snprintf(net_ssid, sizeof net_ssid, "%s", w->ssid);
+                net_pw[0] = 0;
+                depth--;
+                if (!w->secure) { bm_wlan_cfg_save(net_ssid, ""); bm_wlan_request_join(net_ssid, "", 0); break; }
+                if (bm_wlan_cfg_saved(ssid, pw) && !strcmp(ssid, net_ssid)) snprintf(net_pw, sizeof net_pw, "%s", pw);
+                net_share = 0;
+                push(NETPW);
+            }
+            break;
+        case NETPW:
+            if (k == K_ESC) { depth--; break; }
+            n = strlen(net_pw);
+            if (k == K_BACK) {
+                while (n && (net_pw[n - 1] & 0xC0) == 0x80) n--;
+                net_pw[n ? n - 1 : 0] = 0;
+            } else if (k == K_ENTER) {
+                if (net_share ? n < 1 : n < 8) break;
+                if (net_share) bm_net_set_smb_password(net_pw);
+                else { bm_wlan_cfg_save(net_ssid, net_pw); bm_wlan_request_join(net_ssid, net_pw, 1); }
+                depth--;
+            } else {
+                const char *c = typed_char(k);
+                if (n + strlen(c) <= 63) strcat(net_pw, c);
+            }
+            break;
         case PADMAP:
             if (k == K_ESC || k == K_BACK) { depth--; break; }
             oat = move(oat, PAD_BUTTONS, k);
@@ -878,7 +991,8 @@ menu_key(int down, unsigned scan)
     scan &= 0x1FF;
     if (scan == 0x1D || scan == 0x11D) ctrl = down;
     if (scan == 0x15B || scan == 0x15C) gui = down;
-    if (scan == 0x2A || scan == 0x36) shift = down;
+    if (scan == 0x2A || scan == 0x36) shift = !!down;
+    if (scan == 0x138) altgr = !!down;
     if (!down) {
         int e = eaten[scan];
         eaten[scan] = 0;
@@ -953,9 +1067,9 @@ bar(int x, int y, int w, const char *s, int sel, uint32_t c)
 static void
 draw_setup(void)
 {
-    static const char *const de[] = { "PC", "Bild", "Ton", "Laufwerke", "Controller", "System", "Übernehmen", "Strg+Alt+Entf", "PC-Neustart",
+    static const char *const de[] = { "PC", "Bild", "Ton", "Laufwerke", "Controller", "Netzwerk", "System", "Übernehmen", "Strg+Alt+Entf", "PC-Neustart",
                                       "Pi neu starten", "Ausschalten", "Schließen", "Hilfe" };
-    static const char *const en[] = { "PC", "Picture", "Sound", "Drives", "Controller", "System", "Apply", "Ctrl+Alt+Del", "Reset PC",
+    static const char *const en[] = { "PC", "Picture", "Sound", "Drives", "Controller", "Network", "System", "Apply", "Ctrl+Alt+Del", "Reset PC",
                                       "Restart Pi", "Power off", "Close", "Help" };
     int  x, y;
     char info[100];
@@ -1076,6 +1190,45 @@ draw_padmap(int ask)
     }
     print(x, y + 18 * 16, T("Am Controller drücken wählt die Zeile.", "Press a button on the controller to go to its row."), LIGHT, 64);
     print(x, y + 20 * 16 + 4, T("<> Wirkung   Enter Taste der Tastatur   Esc zurück", "<> action   Enter key of the keyboard   Esc back"), LIGHT, 64);
+}
+
+static void
+draw_nets(void)
+{
+    int  x, y, n = bm_wlan_count() + 1;
+    char b[80];
+    window(60, 22, &x, &y);
+    print(x, y, T("Netze in der Nähe", "Networks around"), WHITE, 30);
+    print(x + 31 * 8, y, net_state(), LIGHT, 29);
+    box(x, y + 20, 60 * 8, 2, ORANGE);
+    if (lat >= n) lat = n - 1;
+    scroll(&ltop, lat, n, 17);
+    for (int i = ltop; i < n && i < ltop + 17; i++) {
+        const bm_wlan_net_t *w = i ? bm_wlan_net(i - 1) : NULL;
+        if (!i) snprintf(b, sizeof b, "%s", bm_wlan_scanning() ? T("< sucht ... >", "< searching ... >") : T("< neu suchen >", "< search again >"));
+        else if (w) snprintf(b, sizeof b, "%s  %s", w->rssi >= -55 ? "####" : w->rssi >= -65 ? "### " : w->rssi >= -75 ? "##  " : "#   ", w->ssid);
+        else break;
+        bar(x, y + 32 + (i - ltop) * 18, 60, b, i == lat, i ? WHITE : LIGHT);
+        if (w && !w->secure) print(x + 50 * 8, y + 32 + (i - ltop) * 18, T("offen", "open"), i == lat ? BLUE : LIGHT, 9);
+    }
+    print(x, y + 21 * 16 + 4, T("Enter verbinden   Esc zurück", "Enter connect   Esc back"), LIGHT, 60);
+}
+
+static void
+draw_netpw(void)
+{
+    int  x, y;
+    char b[80];
+    window(68, 10, &x, &y);
+    if (net_share) snprintf(b, sizeof b, "%s", T("Kennwort der Freigabe \\\\PIDOS\\pidos", "Password of the share \\\\PIDOS\\pidos"));
+    else snprintf(b, sizeof b, T("Kennwort für %s", "Password for %s"), net_ssid);
+    print(x, y, b, WHITE, 68);
+    box(x, y + 20, 68 * 8, 2, ORANGE);
+    box(x, y + 38, 68 * 8, 22, WHITE);
+    snprintf(b, sizeof b, "%s_", net_pw);
+    print(x + 8, y + 41, b, BLUE, 66);
+    print(x, y + 76, net_share ? T("Der Benutzername ist egal.", "Any user name will do.") : strlen(net_pw) < 8 ? T("Mindestens 8 Zeichen.", "At least 8 characters.") : "", LIGHT, 68);
+    print(x, y + 9 * 16, net_share ? T("Enter speichern   Esc zurück", "Enter save   Esc back") : T("Enter verbinden   Esc zurück", "Enter connect   Esc back"), LIGHT, 68);
 }
 
 static void
@@ -1216,6 +1369,8 @@ menu_draw(uint32_t *pixels)
             case RATE_OK: draw_rate_ok(); break;
             case HELP:  draw_help(); break;
             case PADMAP: draw_padmap(0); break;
+            case NETS:  draw_nets(); break;
+            case NETPW: draw_netpw(); break;
             case PADKEY: draw_padmap(1); i = depth; break;
         }
 }
