@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""make-freedos.py FD14LITE.img out.img -- a hard disk with FreeDOS, ready to start,
-   made from the FreeDOS 1.4 "LiteUSB" image. Needs mtools."""
+"""make-freedos.py FD14LITE.img out.img [folder] -- a hard disk with FreeDOS, ready to start,
+   made from the FreeDOS 1.4 "LiteUSB" image. Needs mtools and nasm.
+   The contents of the folder go to C:\\BENCH."""
 import os, struct, subprocess, sys, tempfile, zipfile
 src, out = sys.argv[1], sys.argv[2]
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'freedos')
-SPT, HEADS, CYLS, START = 63, 16, 130, 63
+SPT, HEADS, CYLS, START = 63, 16, 260, 63       # 127 MB
 total = SPT * HEADS * CYLS
 d = tempfile.mkdtemp()
 def run(*a): subprocess.run(a, check=True, stdout=subprocess.DEVNULL)
@@ -48,5 +49,14 @@ run('nasm', '-f', 'bin', '-o', os.path.join(fd, 'BIN', 'PDBENCH.COM'), os.path.j
 img = f'{out}@@{START * 512}'
 run('mcopy', '-i', img, os.path.join(d, 'KERNEL.SYS'), os.path.join(d, 'COMMAND.COM'), '::/')
 run('mcopy', '-s', '-i', img, *[os.path.join(t, n) for n in sorted(os.listdir(t))], '::/')
+if len(sys.argv) > 3:
+    run('mcopy', '-i', img, os.path.join(here, 'bench.bat'), '::/BENCH.BAT')
+    run('mmd', '-i', img, '::/BENCH')
+    run('mcopy', '-s', '-Q', '-i', img, *[os.path.join(sys.argv[3], n) for n in sorted(os.listdir(sys.argv[3]))], '::/BENCH/')
+doom = os.path.join(sys.argv[3], 'MARKS', 'DOOMS') if len(sys.argv) > 3 else ''
+if os.path.exists(os.path.join(doom, 'DOOM1.WAD')):         # the shareware episode, set up for the Sound Blaster
+    run('mmd', '-i', img, '::/DOOM')
+    run('mcopy', '-i', img, *[os.path.join(doom, n) for n in ('DOOM.EXE', 'DOOM1.WAD', 'SETUP.EXE', 'HELPME.TXT', 'ORDER.FRM')],
+        os.path.join(here, 'default.cfg'), '::/DOOM/')
 run('mdir', '-i', img, '::/')
 print(f'{out}: {total * 512 // 1024 // 1024} MB, geometry {SPT} {HEADS} {CYLS}')

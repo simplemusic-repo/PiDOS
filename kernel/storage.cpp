@@ -30,23 +30,45 @@ static bool WriteSec (u64 nSector, const u8 *pBuf)
 	return s_pCard->Seek (nSector * 512) == nSector * 512 && s_pCard->Write (pBuf, 512) == 512;
 }
 
+static TStorageProgress *s_pProgress;
+
+// first to a file of another name: if the power goes off, no half file is left
 static bool CopyFile (const char *pFrom, const char *pTo)
 {
-	static u8 Buffer[64 * 1024] __attribute__ ((aligned (64)));
+	static u8 Buffer[256 * 1024] __attribute__ ((aligned (64)));
 	static FIL In, Out;
+	CString Temp;
+	Temp.Format ("%s.tmp", pTo);
 	if (f_open (&In, pFrom, FA_READ) != FR_OK) return false;
-	if (f_open (&Out, pTo, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { f_close (&In); return false; }
+	if (f_open (&Out, Temp, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) { f_close (&In); return false; }
 	bool bOK = true;
+	unsigned nShown = ~0u;
 	for (;;)
 	{
 		UINT nRead, nWritten;
 		if (f_read (&In, Buffer, sizeof Buffer, &nRead) != FR_OK) { bOK = false; break; }
 		if (nRead == 0) break;
 		if (f_write (&Out, Buffer, nRead, &nWritten) != FR_OK || nWritten != nRead) { bOK = false; break; }
+		unsigned nPercent = (unsigned) (f_tell (&In) * 100 / f_size (&In));
+		if (s_pProgress && f_size (&In) > 0x1000000 && nPercent / 2 != nShown)
+		{
+			nShown = nPercent / 2;
+			char Bar[52 * 2];
+			for (unsigned i = 0; i < 50; i++) Bar[i] = i < nShown ? '#' : '.';
+			Bar[50] = 0;
+			CString Text;
+			Text.Format ("Die SD-Karte wird eingerichtet.\n\n"
+				     "FreeDOS wird kopiert:  %u %%\n\n%s\n\n"
+				     "Danach startet der PC von selbst.\n"
+				     "Bitte nicht ausschalten!", nPercent, Bar);
+			(*s_pProgress) (Text);
+		}
 	}
 	f_close (&In);
 	if (f_close (&Out) != FR_OK) bOK = false;
-	return bOK;
+	if (!bOK) { f_unlink (Temp); return false; }
+	f_unlink (pTo);
+	return f_rename (Temp, pTo) == FR_OK;
 }
 
 static bool CopyTree (const char *pFrom, const char *pTo, bool bOverwrite)
@@ -67,9 +89,8 @@ static bool CopyTree (const char *pFrom, const char *pTo, bool bOverwrite)
 			continue;
 		}
 		FILINFO Exist;
-		// the user's file stays; a disk image that is too short was cut off at the first start
-		if (   !bOverwrite && f_stat (Dst, &Exist) == FR_OK
-		    && !(Info.fsize > 0x100000 && Exist.fsize < Info.fsize)) continue;
+		// the user's file stays; the free BIOS belongs to PiDOS and is kept up to date
+		if (!bOverwrite && !strstr (pFrom, "/roms/") && f_stat (Dst, &Exist) == FR_OK) continue;
 		if (!CopyFile (Src, Dst)) bOK = false;
 	}
 	f_closedir (&Dir);
@@ -94,6 +115,7 @@ static void CopyStarterFiles (bool bOverwrite)
 bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress)
 {
 	s_pCard = pCard;
+	s_pProgress = pProgress;
 	CLogger *pLog = CLogger::Get ();
 	static u8 Mbr[512] __attribute__ ((aligned (64))), Vbr[512] __attribute__ ((aligned (64)));
 	u64 nCard = ullCardSize / 512;

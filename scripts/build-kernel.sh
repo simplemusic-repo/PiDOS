@@ -6,7 +6,7 @@ for r in ${MODELS:-4 3}; do
 	B=$WORK/build/rpi$r; mkdir -p "$B/core"
 	[[ $r == 4 ]] && CPU=cortex-a72 || CPU=cortex-a53
 	make -s -j"$(nproc)" -C "$B/core" -f "$PD_ROOT/core/Makefile" ROOT="$PD_ROOT" BOX="$WORK/86Box" \
-		PREFIX=aarch64-none-elf- CPU=$CPU core.o
+		PREFIX=aarch64-none-elf- CPU=$CPU VERSION="$VERSION" core.o
 	rm -f "$B/kernel.o"		# the version is compiled in
 	make -s -j"$(nproc)" -C "$B" -f "$PD_ROOT/kernel/Makefile" SRC="$PD_ROOT/kernel" \
 		CIRCLEHOME="$WORK/circle$r" CORE="$B/core/core.o" VERSION="$VERSION"

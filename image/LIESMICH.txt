@@ -1,13 +1,13 @@
 PiDOS - ein PC ohne Betriebssystem auf dem Raspberry Pi 4 / 400
 
 Beim ersten Start richtet der Pi auf der Karte das Laufwerk PIDOS ein.
-Es startet FreeDOS von hdd/freedos.img. Eigenes auf das Laufwerk kopieren:
+Danach startet FreeDOS. Menue: Strg+Esc, Disketten und CDs: Strg+Tab.
 
-  fdd, hdd, cd     Disketten, Festplatten und CDs, eintragen in pidos.cfg
-  roms/           auf Wunsch das ROM-Paket von 86Box, fuer echte Boards
-                  und Karten (ohne geht es mit dem freien BIOS)
+Eigenes auf das Laufwerk PIDOS kopieren:
 
-pidos.cfg beschreibt den PC. Sound: sounddev= in cmdline.txt auf diesem
-Laufwerk (sndhdmi, usb, sndpwm = Klinke, none).
+  fdd, hdd, cd    Disketten, Festplatten und CDs (Image-Dateien)
+  roms            auf Wunsch das ROM-Paket von 86Box: die Ordner machines,
+                  video, sound ... gehoeren direkt in roms. Dann gibt es im
+                  Menue echte Boards und Karten.
 
 Probleme: leere Datei sys/log.txt anlegen, neu starten, die Datei ansehen.

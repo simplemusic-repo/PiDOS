@@ -1,0 +1,518 @@
+/*
+ * settings.c -- what the settings dialog of 86Box does, without a dialog.
+ *
+ * Runs on core 0 while the PC is paused; only set_apply() and the changes of
+ * media are handed to the thread of the PC.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <wchar.h>
+#include <86box/86box.h>
+#include "cpu.h"
+#include <86box/ini.h>
+#include <86box/config.h>
+#include <86box/device.h>
+#include <86box/machine.h>
+#include <86box/timer.h>
+#include <86box/fdd.h>
+#include <86box/hdd.h>
+#include <86box/hdc.h>
+#include <86box/hdc_ide.h>
+#include <86box/cdrom.h>
+#include <86box/media.h>
+#include <86box/mem.h>
+#include <86box/rom.h>
+#include <86box/mouse.h>
+#include <86box/nvr.h>
+#include <86box/runctl.h>
+#include <86box/plat_unused.h>
+#include <86box/sound.h>
+#include <86box/thread.h>
+#include <86box/video.h>
+#include "pidos.h"
+#include "settings.h"
+
+extern void config_save(void);
+
+#define MAXLIST 400
+typedef struct { int n, at; int id[MAXLIST]; } list_t;
+static list_t list[SET_COUNT];
+static int    val[SET_COUNT], old[SET_COUNT];           /* ids, not places in the list */
+static char   disk[SET_DISKS][512], old_disk[SET_DISKS][512];
+static int    touched;                                  /* an option of a device was changed */
+static char   text[160];
+static signed char board_ok[512];
+
+static const device_t *
+device_of(int row)
+{
+    switch (row) {
+        case SET_MACHINE: return machine_get_device(val[SET_MACHINE]);
+        case SET_VIDEO:   return val[row] == VID_INTERNAL ? machine_get_vid_device(val[SET_MACHINE]) : video_card_getdevice(val[row]);
+        case SET_VOODOO:  return val[row] ? &voodoo_device : NULL;
+        case SET_SOUND:
+        case SET_SOUND2:  return val[row] == 1 ? machine_get_snd_device(val[SET_MACHINE]) : sound_card_getdevice(val[row]);
+        case SET_MOUSE:   return mouse_get_device(val[row]);
+        default:          return NULL;
+    }
+}
+
+static int
+board_available(int m)
+{
+    if (m >= (int) sizeof(board_ok))
+        return 1;
+    if (!board_ok[m])
+        board_ok[m] = machine_available(m) ? 1 : -1;
+    return board_ok[m] > 0;
+}
+
+static void add(int row, int id) { if (list[row].n < MAXLIST) list[row].id[list[row].n++] = id; }
+
+/* the list is complete: find the chosen entry, or take the first */
+static void
+settle(int row)
+{
+    list_t *l = &list[row];
+    l->at     = 0;
+    for (int i = 0; i < l->n; i++)
+        if (l->id[i] == val[row]) {
+            l->at = i;
+            return;
+        }
+    val[row] = l->n ? l->id[0] : 0;
+}
+
+static int
+pidos_board(int m)
+{
+    return !strcmp(machine_get_internal_name_ex(m), "pidos");
+}
+
+/* a card that fits nearly everywhere, instead of the first one in the list */
+static void
+prefer(int row, const char *const *names)
+{
+    for (int i = 0; i < list[row].n; i++)
+        if (list[row].id[i] == val[row]) return;
+    for (; *names; names++)
+        for (int i = 0; i < list[row].n; i++)
+            if (!strcmp(row == SET_VIDEO ? video_get_internal_name(list[row].id[i]) : mouse_get_internal_name(list[row].id[i]), *names)) {
+                val[row] = list[row].id[i];
+                return;
+            }
+}
+
+void
+set_lists(void)
+{
+    static const char *const cards[] = { "bochs_svga", "s3_trio64_pci", "s3_86c805_vlb", "et4000ax", "vga", NULL };
+    static const char *const mice[]  = { "ps2", "msserial", NULL };
+
+    int m, i, type;
+
+    for (i = 0; i < SET_COUNT; i++)
+        list[i].n = 0;
+
+    /* kinds of boards that are there */
+    for (type = 1; type < MACHINE_TYPE_MAX; type++)
+        for (m = 0; m < machine_count(); m++)
+            if (machine_get_type(m) == type && board_available(m)) {
+                add(SET_TYPE, type);
+                break;
+            }
+    settle(SET_TYPE);
+    for (m = 0; m < machine_count(); m++)
+        if (machine_get_type(m) == val[SET_TYPE] && board_available(m))
+            add(SET_MACHINE, m);
+    settle(SET_MACHINE);
+    m = val[SET_MACHINE];
+
+    for (i = 0; cpu_families[i].package; i++)
+        if (cpu_family_is_eligible(&cpu_families[i], m))
+            add(SET_CPU, i);
+    settle(SET_CPU);
+    const cpu_family_t *f = &cpu_families[val[SET_CPU]];
+    for (i = 0; f->cpus[i].cpu_type; i++)
+        if (cpu_is_eligible(f, i, m))
+            add(SET_SPEED, i);
+    settle(SET_SPEED);
+    int socket = !machine_has_flags(m, MACHINE_NO_FPU_SOCKET);
+    for (i = 0; fpu_get_name_from_index(f, val[SET_SPEED], i); i++) {
+        type = fpu_get_type_from_index(f, val[SET_SPEED], i);
+        if (socket || type == FPU_NONE || type == FPU_INTERNAL)
+            add(SET_FPU, type);
+    }
+    settle(SET_FPU);
+
+    /* memory in KB: the usual sizes */
+    int min = machine_get_min_ram(m), max = machine_get_max_ram(m), step = machine_get_ram_granularity(m);
+    if (max > 262144) max = 262144;
+    for (i = 1024; i <= max; i += i < 8192 ? 1024 : i < 32768 ? 4096 : i < 65536 ? 16384 : 65536)
+        if (i >= min && (i - min) % (step ? step : 1) == 0)
+            add(SET_MEM, i);
+    if (!list[SET_MEM].n)
+        add(SET_MEM, min);
+    for (i = 0, type = 0; i < list[SET_MEM].n; i++)     /* the next smaller one, if this is not possible */
+        if (list[SET_MEM].id[i] <= val[SET_MEM] || !type)
+            type = list[SET_MEM].id[i];
+    val[SET_MEM] = type;
+    settle(SET_MEM);
+
+    i = f->cpus[val[SET_SPEED]].cpu_flags;
+    if (i & CPU_SUPPORTS_DYNAREC) add(SET_JIT, 1);
+    if (!(i & CPU_REQUIRES_DYNAREC)) add(SET_JIT, 0);
+    settle(SET_JIT);
+
+    for (i = VID_INTERNAL; video_card_getdevice(i); i++) {
+        if (i == VID_EXTERNAL) continue;
+        /* made for SeaBIOS: the BIOS of a real board shows nothing with it */
+        if (i != VID_INTERNAL && !pidos_board(m) && !strcmp(video_get_internal_name(i), "bochs_svga")) continue;
+        if (i == VID_INTERNAL ? !machine_has_flags(m, MACHINE_VIDEO) || !machine_get_vid_device(m)
+                              : !video_card_available(i) || !device_is_valid(video_card_getdevice(i), m))
+            continue;
+        add(SET_VIDEO, i);
+    }
+    prefer(SET_VIDEO, cards);
+    settle(SET_VIDEO);
+    add(SET_VOODOO, 0);
+    if (machine_has_bus(m, MACHINE_BUS_PCI)) add(SET_VOODOO, 1);
+    settle(SET_VOODOO);
+
+    for (int row = SET_SOUND; row <= SET_SOUND2; row++) {
+        add(row, 0);
+        for (i = 1; sound_card_getdevice(i); i++) {
+            const device_t *d = sound_card_getdevice(i);
+            if (i == 1 ? row == SET_SOUND2 || !machine_has_flags(m, MACHINE_SOUND) || !machine_get_snd_device(m)
+                       : !sound_card_available(i) || !device_is_valid(d, m))
+                continue;
+            add(row, i);
+        }
+        settle(row);
+    }
+    for (i = 0; i < mouse_get_ndev(); i++)
+        if (i != 1 || machine_has_flags(m, MACHINE_MOUSE))
+            if (device_is_valid(mouse_get_device(i), m))
+                add(SET_MOUSE, i);
+    prefer(SET_MOUSE, mice);
+    settle(SET_MOUSE);
+
+    for (i = 0; fdd_getname(i) && fdd_getname(i)[0]; i++) {
+        add(SET_FDD_A, i);
+        add(SET_FDD_B, i);
+        if (!strcmp(fdd_get_internal_name(i), "35_2ed")) break;
+    }
+    settle(SET_FDD_A);
+    settle(SET_FDD_B);
+    add(SET_CD, 0);
+    for (i = 4; i <= 48; i += i < 8 ? 4 : i < 24 ? 8 : 24) add(SET_CD, i);
+    settle(SET_CD);
+}
+
+int set_count(int row) { return list[row].n; }
+int set_get(int row)   { return list[row].at; }
+
+const char *
+set_name(int row, int i)
+{
+    if (i < 0 || i >= list[row].n) return "-";
+    int id = list[row].id[i];
+    const device_t *d;
+
+    switch (row) {
+        case SET_TYPE:    return machine_types[id].name;
+        case SET_MACHINE: return machine_getname(id);
+        case SET_CPU:     snprintf(text, sizeof text, "%s %s", cpu_families[id].manufacturer, cpu_families[id].name); return text;
+        case SET_SPEED:   snprintf(text, sizeof text, "%s MHz", cpu_families[val[SET_CPU]].cpus[id].name); return text;
+        case SET_FPU:     return fpu_get_name_from_index(&cpu_families[val[SET_CPU]], val[SET_SPEED], i);
+        case SET_MEM:     snprintf(text, sizeof text, id % 1024 ? "%d KB" : "%d MB", id % 1024 ? id : id / 1024); return text;
+        case SET_VIDEO:
+            if (id == VID_INTERNAL) d = machine_get_vid_device(val[SET_MACHINE]);
+            else d = video_card_getdevice(id);
+            return d ? d->name : "-";
+        case SET_SOUND:
+        case SET_SOUND2:
+            if (id == 0) return NULL;
+            d = id == 1 ? machine_get_snd_device(val[SET_MACHINE]) : sound_card_getdevice(id);
+            return d ? d->name : "-";
+        case SET_MOUSE:   return id == 0 ? NULL : mouse_get_device(id)->name;
+        case SET_FDD_A:
+        case SET_FDD_B:   return id == 0 ? NULL : fdd_getname(id);
+        case SET_CD:      if (!id) return NULL; snprintf(text, sizeof text, "%dx", id); return text;
+        default:          return id ? "\1" : NULL;      /* on, off: the menu has words for it */
+    }
+}
+
+void
+set_choose(int row, int i)
+{
+    if (i < 0 || i >= list[row].n) return;
+    val[row] = list[row].id[i];
+    if (row == SET_TYPE && pidos_board(val[SET_MACHINE]) && val[SET_VIDEO] > VID_EXTERNAL) val[SET_VIDEO] = -1;
+    if (row == SET_MACHINE && pidos_board(val[SET_MACHINE])) val[SET_VIDEO] = -1;       /* back to the one that always works */
+    set_lists();
+}
+
+void
+set_begin(void)
+{
+    val[SET_TYPE]    = machine_get_type(machine);
+    val[SET_MACHINE] = machine;
+    val[SET_CPU]     = (int) (cpu_f - cpu_families);
+    val[SET_SPEED]   = cpu;
+    val[SET_FPU]     = fpu_type;
+    val[SET_MEM]     = mem_size;
+    val[SET_JIT]     = cpu_use_dynarec;
+    val[SET_VIDEO]   = gfxcard[0];
+    val[SET_VOODOO]  = voodoo_enabled;
+    val[SET_SOUND]   = sound_card_current[0];
+    val[SET_SOUND2]  = sound_card_current[1];
+    val[SET_MOUSE]   = mouse_type;
+    val[SET_FDD_A]   = drives[0].type;
+    val[SET_FDD_B]   = drives[1].type;
+    val[SET_CD]      = cdrom[0].bus_type == CDROM_BUS_DISABLED ? 0 : cdrom[0].speed;
+    for (int i = 0; i < SET_DISKS; i++)
+        snprintf(disk[i], sizeof disk[i], "%s", hdd[i].bus_type != HDD_BUS_DISABLED ? hdd[i].fn : "");
+    memcpy(old_disk, disk, sizeof disk);
+    touched = 0;
+    memset(board_ok, 0, sizeof board_ok);       /* the user may have copied ROMs */
+    set_lists();
+    memcpy(old, val, sizeof val);
+}
+
+const char *set_disk(int n) { return disk[n]; }
+void        set_disk_choose(int n, const char *path) { snprintf(disk[n], sizeof disk[n], "%s", path); }
+int         set_changed(void) { return touched || memcmp(old, val, sizeof val) || memcmp(old_disk, disk, sizeof disk); }
+
+const char *
+set_problem(void)
+{
+    if (!list[SET_MACHINE].n || !list[SET_CPU].n) return "CPU";
+    if (!list[SET_VIDEO].n) return "VGA";
+    return NULL;
+}
+
+static void
+put_disk(int n)
+{
+    struct stat st;
+
+    memset(hdd[n].fn, 0, sizeof hdd[n].fn);
+    hdd[n].bus_type = HDD_BUS_DISABLED;
+    if (!disk[n][0] || stat(disk[n], &st) != 0 || S_ISDIR(st.st_mode) || st.st_size < 1024 * 1024)
+        return;
+    snprintf(hdd[n].fn, sizeof hdd[n].fn, "%s", disk[n]);
+    hdd[n].bus_type     = HDD_BUS_IDE;
+    hdd[n].ide_channel  = n < 2 ? n : 3;        /* the CD is on 1:0 */
+    hdd[n].spt          = 63;
+    hdd[n].hpc          = 16;
+    hdd[n].tracks       = st.st_size / 512 / (63 * 16);
+    hdd[n].speed_preset = hdd_preset_get_from_internal_name("ramdisk");
+    hdd[n].wp           = 0;
+}
+
+static void
+apply(UNUSED(void *arg))
+{
+    pc_reset_hard_close();
+    machine         = val[SET_MACHINE];
+    cpu_f           = (cpu_family_t *) &cpu_families[val[SET_CPU]];
+    cpu             = val[SET_SPEED];
+    fpu_type        = val[SET_FPU];
+    mem_size        = val[SET_MEM];
+    cpu_use_dynarec = val[SET_JIT];
+    gfxcard[0]      = val[SET_VIDEO];
+    voodoo_enabled  = val[SET_VOODOO];
+    sound_card_current[0] = val[SET_SOUND];
+    sound_card_current[1] = val[SET_SOUND2];
+    mouse_type      = val[SET_MOUSE];
+    fdd_set_type(&drives[0], val[SET_FDD_A]);
+    fdd_set_type(&drives[1], val[SET_FDD_B]);
+    cdrom[0].bus_type = val[SET_CD] ? CDROM_BUS_ATAPI : CDROM_BUS_DISABLED;
+    if (val[SET_CD]) {
+        cdrom[0].speed       = val[SET_CD];
+        cdrom[0].ide_channel = 2;
+    }
+    for (int i = 0; i < SET_DISKS; i++)
+        if (strcmp(disk[i], old_disk[i])) put_disk(i);
+    config_save();
+    pc_reset_hard_init();
+}
+
+void set_apply(void) { runctl_call_wait(apply, NULL); }
+
+/* ---------------- options of a device ---------------- */
+
+static const device_t        *opt_dev;
+static device_context_t       opt_ctx;
+static const device_config_t *opt[48];
+static int                    opt_n;
+
+static int
+bios_there(const device_config_bios_t *b)
+{
+    for (int i = 0; i < b->files_no; i++)
+        if (!rom_present(b->files[i])) return 0;
+    return 1;
+}
+
+int
+opt_open(int row)
+{
+    opt_dev = device_of(row);
+    opt_n   = 0;
+    if (!opt_dev || !opt_dev->config) return 0;
+    device_set_context(&opt_ctx, opt_dev, row == SET_SOUND ? 1 : row == SET_SOUND2 ? 2 : 0);
+    for (const device_config_t *c = opt_dev->config; c->type != CONFIG_END && opt_n < 48; c++) {
+        int t = c->type & CONFIG_TYPE_MASK;
+        if (c->type & CONFIG_DEP) continue;
+        if (t == CONFIG_BINARY || t == CONFIG_SELECTION || t == CONFIG_HEX16 || t == CONFIG_HEX20
+            || t == CONFIG_SPINNER || t == CONFIG_BIOS) {
+            opt[opt_n++] = c;
+            if (opt_count(opt_n - 1) < 1) opt_n--;
+        }
+    }
+    return opt_n;
+}
+
+const char *opt_title(void)      { return opt_dev ? opt_dev->name : ""; }
+const char *opt_label(int i)     { return opt[i]->description; }
+static int  opt_type(int i)      { return opt[i]->type & CONFIG_TYPE_MASK; }
+
+int
+opt_count(int i)
+{
+    const device_config_t *c = opt[i];
+    int n = 0;
+
+    switch (opt_type(i)) {
+        case CONFIG_BINARY:  return 2;
+        case CONFIG_SPINNER: return c->spinner.step ? (c->spinner.max - c->spinner.min) / c->spinner.step + 1 : 1;
+        case CONFIG_BIOS:
+            for (const device_config_bios_t *b = c->bios; b->name && b->internal_name && b->name[0] && b->files_no; b++)
+                n += bios_there(b);
+            return n;
+        default:
+            while (n < 64 && c->selection[n].description && c->selection[n].description[0]) n++;
+            return n;
+    }
+}
+
+static const device_config_bios_t *
+bios_nr(int i, int k)
+{
+    for (const device_config_bios_t *b = opt[i]->bios; b->name && b->internal_name && b->name[0] && b->files_no; b++)
+        if (bios_there(b) && k-- == 0) return b;
+    return NULL;
+}
+
+const char *
+opt_name(int i, int k)
+{
+    const device_config_bios_t *b;
+
+    switch (opt_type(i)) {
+        case CONFIG_BINARY:  return k ? "\1" : NULL;
+        case CONFIG_SPINNER: snprintf(text, sizeof text, "%d", opt[i]->spinner.min + k * opt[i]->spinner.step); return text;
+        case CONFIG_BIOS:    b = bios_nr(i, k); return b ? b->name : "-";
+        default:             return k < opt_count(i) ? opt[i]->selection[k].description : "-";
+    }
+}
+
+int
+opt_get(int i)
+{
+    const device_config_t *c = opt[i];
+    char *sec = opt_ctx.name, *name = (char *) c->name;
+    int   v, n = opt_count(i);
+
+    switch (opt_type(i)) {
+        case CONFIG_BIOS: {
+            const char *s = config_get_string(sec, name, (char *) c->default_string);
+            for (int k = 0; k < n; k++)
+                if (s && !strcmp(bios_nr(i, k)->internal_name, s)) return k;
+            return 0;
+        }
+        case CONFIG_HEX16: v = config_get_hex16(sec, name, c->default_int); break;
+        case CONFIG_HEX20: v = config_get_hex20(sec, name, c->default_int); break;
+        default:           v = config_get_int(sec, name, c->default_int); break;
+    }
+    if (opt_type(i) == CONFIG_BINARY) return v != 0;
+    if (opt_type(i) == CONFIG_SPINNER) return c->spinner.step ? (v - c->spinner.min) / c->spinner.step : 0;
+    for (int k = 0; k < n; k++)
+        if (c->selection[k].value == v) return k;
+    return 0;
+}
+
+void
+opt_choose(int i, int k)
+{
+    const device_config_t *c = opt[i];
+    char *sec = opt_ctx.name, *name = (char *) c->name;
+
+    if (k < 0 || k >= opt_count(i) || k == opt_get(i)) return;
+    touched = 1;
+    switch (opt_type(i)) {
+        case CONFIG_BIOS:    config_set_string(sec, name, bios_nr(i, k)->internal_name); break;
+        case CONFIG_HEX16:   config_set_hex16(sec, name, c->selection[k].value); break;
+        case CONFIG_HEX20:   config_set_hex20(sec, name, c->selection[k].value); break;
+        case CONFIG_BINARY:  config_set_int(sec, name, k); break;
+        case CONFIG_SPINNER: config_set_int(sec, name, c->spinner.min + k * c->spinner.step); break;
+        default:             config_set_int(sec, name, c->selection[k].value); break;
+    }
+}
+
+/* ---------------- the running PC ---------------- */
+
+const char *media_path(int drive) { return drive == 2 ? cdrom[0].image_path : drives[drive].image_path; }
+
+static struct { int drive, ok; const char *path; } job;
+
+static void
+insert(UNUSED(void *arg))
+{
+    media_kind_t kind = job.drive == 2 ? MEDIA_CDROM : MEDIA_FLOPPY;
+    int          id   = job.drive == 2 ? 0 : job.drive;
+
+    if (job.path[0])
+        job.ok = media_mount(kind, id, job.path, 0, NULL) == MEDIA_OK;
+    else {
+        media_eject(kind, id);
+        job.ok = 1;
+    }
+    config_save();
+}
+
+int
+media_insert(int drive, const char *path)
+{
+    static char copy[512];
+    snprintf(copy, sizeof copy, "%s", path);    /* path may be the one that is about to change */
+    job.drive = drive;
+    job.path  = copy;
+    runctl_call_wait(insert, NULL);
+    return job.ok;
+}
+
+void core_pause(int on) { if (on) runctl_pause_wait(RUN_PAUSE_USER); else runctl_resume(RUN_PAUSE_USER); }
+
+static void hard(UNUSED(void *arg)) { pc_reset_hard_close(); pc_reset_hard_init(); }
+void
+core_reset(int h)
+{
+    if (h) runctl_call_wait(hard, NULL);
+    else pc_send_cad();
+}
+
+static void
+save(UNUSED(void *arg))
+{
+    ide_wait_for_async_reads();
+    hdd_image_sync_all();
+    nvr_save();
+    config_save();
+}
+void core_save(void) { runctl_call_wait(save, NULL); }

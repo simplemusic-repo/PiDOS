@@ -251,7 +251,7 @@ gap:	db '    $'
 percent: db ' %$'
 crlf:	db 13, 10, '$'
 bye:	db 13, 10, 13, 10, ' Pi-Tempo unter 100 %: Der Pi ist zu langsam fuer diesen PC.', 13, 10
-	db ' Dann in pidos.cfg eine kleinere CPU waehlen.', 13, 10, '$'
+	db ' Dann im Menue (Strg+Esc) eine kleinere CPU waehlen.', 13, 10, '$'
 	align 4
 f1:	dd 1.000123
 f2:	dd 3.14159

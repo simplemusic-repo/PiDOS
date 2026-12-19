@@ -35,3 +35,6 @@ DEVICE(bt848_device) DEVICE(bt848a_device) DEVICE(bt849a_device) DEVICE(cx878a_d
 DEVICE(powervr_pcx_device) DEVICE(unittester_device) DEVICE(pc9821a_e11_device)
 NONE(rivatimer_init) NONE(rivatimer_update_all) NONE(media_archive_read) NONE(media_archive_extract_all)
 NONE(joystick_init) NONE(joystick_process) NONE(joystick_close)
+DEVICE(rtl8139c_plus_onboard_device) DEVICE(threec905_onboard_device) DEVICE(threec509b_onboard_device)
+DEVICE(pcnet_am79c973_onboard_device) DEVICE(pcnet_am79c970a_onboard_device) DEVICE(i82559er_onboard_device)
+DEVICE(i82559c_onboard_device) DEVICE(i82557b_onboard_device) DEVICE(dp83815_onboard_device)

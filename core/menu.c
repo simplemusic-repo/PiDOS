@@ -1,0 +1,747 @@
+/*
+ * menu.c -- the menus, drawn like those of Pi4000: areas on the left, their
+ * settings on the right. The PC waits while a menu is open.
+ */
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include "pidos.h"
+#include "menu.h"
+#include "settings.h"
+
+#ifndef PIDOS_VERSION
+#    define PIDOS_VERSION "test"
+#endif
+
+extern const unsigned char pidos_font[256 * 16];
+pidos_options options = { 0, 1, 0, SND_HDMI, 8, SHAPE_AUTO };
+
+#define T(de, en) (options.language ? (en) : (de))
+#define BLUE   0x0055AA
+#define LIGHT  0xAABFE6
+#define WHITE  0xFFFFFF
+#define ORANGE 0xFF8800
+#define GREY   0x606060
+#define COLS   80
+#define ROWS   30
+
+/* ---------------- sys/pidos.ini ---------------- */
+
+static char *root_path(const char *p, char *buf, size_t n) { snprintf(buf, n, "%s/%s", pidos_root(), p); return buf; }
+
+static const struct { const char *name; int *v; int max; } ini[] = {
+    { "language", &options.language, 1 }, { "hotkeys", &options.hotkeys, 1 }, { "showspeed", &options.speed, 1 },
+    { "sound", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
+    { "shape", &options.shape, SHAPE_COUNT - 1 }
+};
+
+void
+options_load(void)
+{
+    char  line[100], name[40], path[300];
+    int   v;
+    FILE *f = fopen(root_path("sys/pidos.ini", path, sizeof path), "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "%39[a-z] = %d", name, &v) == 2)
+            for (unsigned i = 0; i < sizeof ini / sizeof *ini; i++)
+                if (!strcmp(name, ini[i].name) && v >= 0 && v <= ini[i].max) *ini[i].v = v;
+    fclose(f);
+}
+
+static void
+options_save(void)
+{
+    char  path[300];
+    FILE *f = fopen(root_path("sys/pidos.ini", path, sizeof path), "w");
+    if (!f) return;
+    for (unsigned i = 0; i < sizeof ini / sizeof *ini; i++) fprintf(f, "%s = %d\n", ini[i].name, *ini[i].v);
+    fclose(f);
+}
+
+/* ---------------- drawing ---------------- */
+
+static uint32_t *px;
+
+static void
+box(int x, int y, int w, int h, uint32_t c)
+{
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++)
+            if (i >= 0 && i < MENU_W && j >= 0 && j < MENU_H_) px[j * MENU_W + i] = c;
+}
+
+static void
+glyph(int x, int y, unsigned char ch, uint32_t c)
+{
+    for (int r = 0; r < 16; r++)
+        for (int b = 0; b < 8; b++)
+            if (pidos_font[ch * 16 + r] & 0x80 >> b && x + b < MENU_W && y + r < MENU_H_) px[(y + r) * MENU_W + x + b] = c;
+}
+
+/* UTF-8 in, at most max characters; returns how many */
+static int
+print(int x, int y, const char *s, uint32_t c, int max)
+{
+    int n = 0;
+    for (; *s && n < max; s++, n++) {
+        unsigned char ch = *s;
+        if (ch == 0xC3 && s[1]) {
+            static const unsigned char map[][2] = { { 0xA4, 0x84 }, { 0xB6, 0x94 }, { 0xBC, 0x81 }, { 0x9F, 0xE1 },
+                                                    { 0x84, 0x8E }, { 0x96, 0x99 }, { 0x9C, 0x9A }, { 0xA9, 0x82 } };
+            ch = '?';
+            s++;
+            for (unsigned i = 0; i < sizeof map / 2; i++) if ((unsigned char) *s == map[i][0]) ch = map[i][1];
+        }
+        if (n == max - 1 && s[1]) ch = 0xAF;            /* >>: goes on */
+        glyph(x + n * 8, y, ch, c);
+    }
+    return n;
+}
+
+static int
+width(const char *s)
+{
+    int n = 0;
+    for (; *s; s++) n += (*s & 0xC0) != 0x80;
+    return n;
+}
+
+/* window of w x h characters in the middle; returns its place */
+static void
+window(int w, int h, int *x, int *y)
+{
+    *x = (COLS - w) / 2 * 8;
+    *y = (ROWS - h) / 2 * 16;
+    box(*x - 12, *y - 12, w * 8 + 24, h * 16 + 24, WHITE);
+    box(*x - 10, *y - 10, w * 8 + 20, h * 16 + 20, BLUE);
+}
+
+/* ---------------- what is on the screen ---------------- */
+
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP };
+static int screen[8], depth;                /* screens on top of each other */
+static int dirty;
+static int area, in_rows, at;
+
+enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_MENU, AREAS,
+       A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
+
+/* rows: a list of settings.c, or one of these */
+enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE };
+static int  rows[32], nrows;
+static char message[100];
+
+static void
+build_rows(void)
+{
+    static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_OPTS + SET_MOUSE, -1 };
+    static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_SPEED, -1 };
+    static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, -1 };
+    static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
+    static const int men[]   = { R_LANG, R_KEYS, -1 };
+    static const int *const all[] = { pc, video, sound, drv, men };
+
+    nrows = 0;
+    if (area >= AREAS) return;
+    for (const int *r = all[area]; *r >= 0; r++)
+        if (*r < R_OPTS || *r >= R_MEDIA || opt_open(*r - R_OPTS) > 0)
+            rows[nrows++] = *r;
+    if (at >= nrows) at = nrows ? nrows - 1 : 0;
+}
+
+static const char *
+row_label(int r)
+{
+    static char b[8];
+    if (r >= R_OPTS && r < R_MEDIA) return T("  Einstellungen ...", "  options ...");
+    if (r >= R_DISK && r < R_OPTS) { snprintf(b, sizeof b, "%s %d", T("Platte", "Disk"), r - R_DISK + 1); return b; }
+    switch (r) {
+        case SET_TYPE:    return T("Bauart", "Type");
+        case SET_MACHINE: return "Board";
+        case SET_CPU:     return T("Prozessor", "Processor");
+        case SET_SPEED:   return T("Takt", "Speed");
+        case SET_FPU:     return "FPU";
+        case SET_MEM:     return T("Speicher", "Memory");
+        case SET_JIT:     return T("Recompiler", "Recompiler");
+        case SET_VIDEO:   return T("Grafikkarte", "Video card");
+        case SET_VOODOO:  return "Voodoo";
+        case SET_SOUND:   return T("Soundkarte 1", "Sound card 1");
+        case SET_SOUND2:  return T("Soundkarte 2", "Sound card 2");
+        case SET_MOUSE:   return T("Maus", "Mouse");
+        case SET_FDD_A:   return T("Laufwerk A:", "Drive A:");
+        case SET_FDD_B:   return T("Laufwerk B:", "Drive B:");
+        case SET_CD:      return T("CD-Laufwerk", "CD drive");
+        case R_MEDIA:
+        case R_MEDIA + 1: return T("  Diskette", "  disk");
+        case R_MEDIA + 2: return "  CD";
+        case R_LANG:      return T("Sprache", "Language");
+        case R_KEYS:      return T("Strg+Esc / Strg+Tab", "Ctrl+Esc / Ctrl+Tab");
+        case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
+        case R_OUT:       return T("Ausgang", "Output");
+        case R_SHAPE:     return T("Monitorform", "Monitor shape");
+        case R_VOL:       return T("Lautstärke", "Volume");
+        default:          return "";
+    }
+}
+
+static const char *onoff(int v) { return v ? T("An", "On") : T("Aus", "Off"); }
+static const char *
+word(const char *s, int row)
+{
+    if (s && *s == 1) return T("An", "On");
+    if (s) return s;
+    return row == SET_JIT || row == SET_VOODOO || row < 0 ? T("Aus", "Off") : T("Keine", "None");
+}
+static const char *
+base(const char *p)
+{
+    const char *s = strrchr(p, '/');
+    return *p ? s ? s + 1 : p : T("(leer)", "(empty)");
+}
+
+static const char *
+row_value(int r)
+{
+    static char b[16];
+    if (r < SET_COUNT) return word(set_name(r, set_get(r)), r);
+    if (r >= R_DISK && r < R_OPTS) return base(set_disk(r - R_DISK));
+    if (r >= R_MEDIA && r < R_LANG) return base(media_path(r - R_MEDIA));
+    switch (r) {
+        case R_LANG:  return options.language ? "English" : "Deutsch";
+        case R_KEYS:  return onoff(options.hotkeys);
+        case R_SPEED: return onoff(options.speed);
+        case R_OUT: {
+            static const char *const n[] = { "HDMI", "USB" };
+            return options.sound < 2 ? n[options.sound] : options.sound == SND_JACK ? T("Klinke", "Headphones") : T("Aus", "Off");
+        }
+        case R_SHAPE: {
+            static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
+            return n[options.shape];
+        }
+        case R_VOL:   snprintf(b, sizeof b, "%d", options.volume); return b;
+        default:      return "";
+    }
+}
+
+/* ---------------- lists and files ---------------- */
+
+typedef struct { char name[200]; int dir; } file_t;
+static file_t *files;
+static int     nfiles;
+static char    folder[300];                 /* below the root, without "/" at the end */
+static int     target;                      /* row that gets the file */
+static int     lrow, lopt, lat, ltop;       /* list: of a row, or of option lopt */
+static int     oat, otop;                   /* options */
+static int     question;
+static int     disks_only;                  /* opened with Ctrl+Tab */
+
+static int
+by_name(const void *a, const void *b)
+{
+    const file_t *x = a, *y = b;
+    return x->dir != y->dir ? y->dir - x->dir : strcasecmp(x->name, y->name);
+}
+
+static int
+wanted(const char *n)
+{
+    static const char *const fd[] = { "img", "ima", "vfd", "flp", "imd", "td0", "fdi", "86f", "dsk", NULL };
+    static const char *const cd[] = { "iso", "cue", "bin", "img", "mds", "nrg", NULL };
+    static const char *const hd[] = { "img", "ima", "hdd", "dsk", "bin", NULL };
+    const char *const *l = target == R_MEDIA + 2 ? cd : target >= R_MEDIA ? fd : hd;
+    const char *e = strrchr(n, '.');
+    for (; e && *l; l++) if (!strcasecmp(e + 1, *l)) return 1;
+    return 0;
+}
+
+static void
+read_folder(void)
+{
+    char path[600];
+    DIR *d = opendir(root_path(folder, path, sizeof path));
+    struct dirent *e;
+
+    if (!files) files = malloc(1000 * sizeof *files);
+    nfiles = 0;
+    while (d && (e = readdir(d)) && nfiles < 1000) {
+        if (e->d_name[0] == '.') continue;
+        struct stat st;
+        char        full[900];
+        snprintf(full, sizeof full, "%s/%s", path, e->d_name);
+        int dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
+        if (!dir && !wanted(e->d_name)) continue;
+        snprintf(files[nfiles].name, sizeof files[0].name, "%s", e->d_name);
+        files[nfiles++].dir = dir;
+    }
+    if (d) closedir(d);
+    qsort(files, nfiles, sizeof *files, by_name);
+    lat = ltop = 0;
+}
+
+static void push(int s) { if (depth < 7) screen[++depth] = s; message[0] = 0; }
+static int  top(void)   { return depth ? screen[depth] : NONE; }
+
+static void
+open_files(int r)
+{
+    target = r;
+    strcpy(folder, r == R_MEDIA + 2 ? "cd" : r >= R_MEDIA ? "fdd" : "hdd");
+    read_folder();
+    push(FILES);
+}
+
+static void
+open_list(int r, int o)
+{
+    lrow = r;
+    lopt = o;
+    lat  = o >= 0 ? opt_get(o) : set_get(r);
+    ltop = 0;
+    push(LIST);
+}
+
+static int         lcount(void)     { return lopt >= 0 ? opt_count(lopt) : set_count(lrow); }
+static const char *lname(int i)     { return lopt >= 0 ? word(opt_name(lopt, i), -1) : word(set_name(lrow, i), lrow); }
+
+/* ---------------- opening and closing ---------------- */
+
+static void
+close_all(void)
+{
+    depth = 0;
+    options_save();
+    core_pause(0);
+}
+
+static void
+open_menu(int s)
+{
+    core_pause(1);
+    depth      = 0;
+    message[0] = 0;
+    disks_only = s == FILES;
+    if (s == FILES) open_files(R_MEDIA);
+    else {
+        in_rows = 0;
+        set_begin();
+        build_rows();
+        push(SETUP);
+    }
+}
+
+static void
+apply(void)
+{
+    if (set_problem()) {
+        snprintf(message, sizeof message, "%s", T("Keine Grafikkarte passt zu diesem Board.", "No video card fits this board."));
+        return;
+    }
+    depth = 0;
+    options_save();
+    set_apply();
+    core_pause(0);
+}
+
+static void
+leave_setup(void)
+{
+    if (set_changed()) { question = 0; push(ASK); }
+    else close_all();
+}
+
+static void
+action(int a)
+{
+    switch (a) {
+        case A_APPLY:   if (set_changed()) apply(); else close_all(); break;
+        case A_CAD:     close_all(); core_reset(0); break;
+        case A_RESET:   core_reset(1); close_all(); break;
+        case A_RESTART: core_save(); options_save(); menu_action(ACT_RESTART_PI); break;
+        case A_OFF:     core_save(); options_save(); menu_action(ACT_POWER_OFF); break;
+        case A_CLOSE:   leave_setup(); break;
+        case A_HELP:    push(HELP); break;
+    }
+}
+
+static int
+wrap(int v, int n) { return n < 1 ? 0 : v < 0 ? n - 1 : v >= n ? 0 : v; }
+
+static void
+change(int r, int d)
+{
+    if (r < SET_COUNT) { set_choose(r, wrap(set_get(r) + d, set_count(r))); build_rows(); }
+    else switch (r) {
+        case R_LANG:  options.language ^= 1; break;
+        case R_KEYS:  options.hotkeys ^= 1; break;
+        case R_SPEED: options.speed ^= 1; break;
+        case R_OUT:
+            options.sound = wrap(options.sound + d, SND_COUNT);
+            snprintf(message, sizeof message, "%s", T("Der Ausgang gilt nach \"Pi neu starten\".", "The output is used after \"Restart Pi\"."));
+            break;
+        case R_SHAPE: options.shape = wrap(options.shape + d, SHAPE_COUNT); break;
+        case R_VOL:   options.volume += d; if (options.volume < 0) options.volume = 0; if (options.volume > 10) options.volume = 10; break;
+    }
+    for (int i = 0; i < nrows; i++) if (rows[i] == r) at = i;
+}
+
+static void
+choose_file(void)
+{
+    char path[900];
+
+    if (lat == 0) path[0] = 0;                              /* empty */
+    else {
+        file_t *f = &files[lat - 1];
+        size_t  n = strlen(folder);
+        if (f->dir) {
+            snprintf(folder + n, sizeof folder - n, "/%s", f->name);
+            read_folder();
+            return;
+        }
+        snprintf(path, sizeof path, "%s/%s/%s", pidos_root(), folder, f->name);
+    }
+    if (target < R_MEDIA) {
+        for (int i = 0; path[0] && i < SET_DISKS; i++)
+            if (i != target - R_DISK && !strcmp(set_disk(i), path)) {
+                snprintf(message, sizeof message, "%s", T("Diese Platte ist schon eingebaut.", "This disk is in use already."));
+                return;
+            }
+        set_disk_choose(target - R_DISK, path);
+    } else if (!media_insert(target - R_MEDIA, path)) {
+        snprintf(message, sizeof message, "%s", T("Das Image läßt sich nicht einlegen.", "This image can not be used."));
+        return;
+    }
+    if (disks_only) close_all();
+    else depth--;
+}
+
+/* ---------------- keys ---------------- */
+
+enum { K_UP = 0x148, K_DOWN = 0x150, K_LEFT = 0x14B, K_RIGHT = 0x14D, K_PGUP = 0x149, K_PGDN = 0x151,
+       K_HOME = 0x147, K_END = 0x14F, K_ENTER = 0x1C, K_ESC = 0x01, K_TAB = 0x0F, K_BACK = 0x0E, K_F11 = 0x57, K_F12 = 0x58 };
+
+static int
+move(int v, int n, int k)
+{
+    switch (k) {
+        case K_UP:   return wrap(v - 1, n);
+        case K_DOWN: return wrap(v + 1, n);
+        case K_PGUP: return v < 15 ? 0 : v - 15;
+        case K_PGDN: return v + 15 >= n ? n - 1 : v + 15;
+        case K_HOME: return 0;
+        case K_END:  return n - 1;
+    }
+    return v;
+}
+
+/* a letter jumps to the next entry that starts with it */
+static char
+letter(unsigned k)
+{
+    static const char l1[] = "1234567890", l2[] = "QWERTZUIOP", l3[] = "ASDFGHJKL", l4[] = "YXCVBNM";
+    if (k >= 0x02 && k <= 0x0B) return l1[k - 0x02];
+    if (k >= 0x10 && k <= 0x19) return l2[k - 0x10];
+    if (k >= 0x1E && k <= 0x26) return l3[k - 0x1E];
+    if (k >= 0x2C && k <= 0x32) return l4[k - 0x2C];
+    return 0;
+}
+
+static void
+key(unsigned k)
+{
+    int n;
+
+    if (top() != SETUP) message[0] = 0;
+    switch (top()) {
+        case SETUP:
+            if (k == K_ESC) { if (in_rows) in_rows = 0; else leave_setup(); break; }
+            if (!in_rows) {
+                area = move(area, A_END, k);
+                at   = 0;
+                build_rows();
+                if (area < AREAS) { if (k == K_RIGHT || k == K_ENTER) in_rows = 1; }
+                else if (k == K_ENTER) action(area);
+                break;
+            }
+            at = move(at, nrows, k);
+            n  = rows[at];
+            if (k == K_TAB || k == K_BACK) in_rows = 0;
+            else if (n >= R_OPTS && n < R_MEDIA) {
+                if (k == K_ENTER || k == K_RIGHT) { opt_open(n - R_OPTS); oat = otop = 0; push(OPTS); }
+            } else if ((n >= R_DISK && n < R_OPTS) || (n >= R_MEDIA && n < R_LANG)) {
+                if (k == K_ENTER || k == K_RIGHT) open_files(n);
+            } else if (k == K_LEFT) change(n, -1);
+            else if (k == K_RIGHT) change(n, 1);
+            else if (k == K_ENTER) { if (n < SET_COUNT && set_count(n) > 2) open_list(n, -1); else change(n, 1); }
+            break;
+        case LIST:
+            n = lcount();
+            if (k == K_ESC || k == K_BACK) { depth--; break; }
+            if (k == K_ENTER) {
+                depth--;
+                if (lopt >= 0) opt_choose(lopt, lat);
+                else { set_choose(lrow, lat); n = lrow; build_rows(); for (int i = 0; i < nrows; i++) if (rows[i] == n) at = i; }
+                break;
+            }
+            lat = move(lat, n, k);
+            if (letter(k))
+                for (int i = 1; i <= n; i++) {
+                    const char *s = lname((lat + i) % n);
+                    if (*s == '[' && strchr(s, ']')) s = strchr(s, ']') + 2;        /* [chipset] name */
+                    if (strncasecmp(s, (char[]) { letter(k), 0 }, 1) == 0) { lat = (lat + i) % n; break; }
+                }
+            break;
+        case OPTS:
+            n = opt_open(rows[at] - R_OPTS);
+            if (k == K_ESC || k == K_BACK) { depth--; break; }
+            oat = move(oat, n, k);
+            if (k == K_LEFT || k == K_RIGHT) opt_choose(oat, wrap(opt_get(oat) + (k == K_RIGHT ? 1 : -1), opt_count(oat)));
+            if (k == K_ENTER) { if (opt_count(oat) > 2) open_list(-1, oat); else opt_choose(oat, wrap(opt_get(oat) + 1, opt_count(oat))); }
+            break;
+        case FILES:
+            n = nfiles + 1;
+            if (k == K_ESC) { if (disks_only) close_all(); else depth--; break; }
+            if (k == K_BACK) {
+                char *s = strrchr(folder, '/');
+                if (s) { *s = 0; read_folder(); }
+                break;
+            }
+            if (disks_only && (k == K_LEFT || k == K_RIGHT || k == K_TAB)) {
+                n = wrap(target - R_MEDIA + (k == K_LEFT ? -1 : 1), 3);
+                depth--;
+                open_files(R_MEDIA + n);
+                break;
+            }
+            if (k == K_ENTER) { choose_file(); break; }
+            lat = move(lat, n, k);
+            if (letter(k))
+                for (int i = 1; i <= nfiles; i++) {
+                    int j = (lat - 1 + i) % nfiles;
+                    if (lat == 0) j = i - 1;
+                    if (strncasecmp(files[j].name, (char[]) { letter(k), 0 }, 1) == 0) { lat = j + 1; break; }
+                }
+            break;
+        case ASK:
+            if (k == K_ESC) { depth--; break; }
+            question = move(question, 3, k);
+            if (k == K_LEFT || k == K_RIGHT) question = wrap(question + (k == K_RIGHT ? 1 : -1), 3);
+            if (k != K_ENTER) break;
+            depth--;
+            if (question == 0) apply();
+            else if (question == 1) close_all();
+            break;
+        case HELP: depth--; break;
+    }
+}
+
+int menu_is_open(void) { return depth > 0; }
+int menu_dirty(void)   { int d = dirty; dirty = 0; return d && depth; }
+
+int
+menu_key(int down, unsigned scan)
+{
+    static int           ctrl, gui;
+    static unsigned char eaten[512];
+
+    scan &= 0x1FF;
+    if (scan == 0x1D || scan == 0x11D) ctrl = down;
+    if (scan == 0x15B || scan == 0x15C) gui = down;
+    if (!down) {
+        int e = eaten[scan];
+        eaten[scan] = 0;
+        return e;                               /* the PC gets the release of every key it has seen */
+    }
+    int want = (scan == K_F11 && ctrl) || (scan == K_ESC && (gui || (ctrl && options.hotkeys))) ? SETUP
+             : (scan == K_F12 && ctrl) || (scan == K_TAB && (gui || (ctrl && options.hotkeys))) ? FILES : NONE;
+    if (want) {
+        if (!eaten[scan]) {
+            if (!depth) open_menu(want);
+            else if (screen[1] == FILES || want == SETUP) { if (screen[1] == SETUP && !set_changed()) close_all(); else if (screen[1] == FILES) close_all(); }
+        }
+    } else if (!depth) return 0;
+    else if (scan != 0x1D && scan != 0x11D && scan != 0x15B && scan != 0x15C) key(scan);
+    else return 0;
+    eaten[scan] = 1;
+    dirty = 1;
+    return 1;
+}
+
+/* ---------------- the pictures ---------------- */
+
+static void
+scroll(int *t, int cur, int n, int h)
+{
+    if (cur < *t) *t = cur;
+    if (cur >= *t + h) *t = cur - h + 1;
+    if (*t > n - h) *t = n > h ? n - h : 0;
+    if (*t < 0) *t = 0;
+}
+
+static void
+bar(int x, int y, int w, const char *s, int sel, uint32_t c)
+{
+    if (sel) box(x - 4, y - 1, w * 8 + 8, 18, WHITE);
+    print(x, y, s, sel ? BLUE : c, w);
+}
+
+static void
+draw_setup(void)
+{
+    static const char *const de[] = { "PC", "Bild", "Ton", "Laufwerke", "Menü", "Übernehmen", "Strg+Alt+Entf", "PC-Neustart",
+                                      "Pi neu starten", "Ausschalten", "Schließen", "Hilfe" };
+    static const char *const en[] = { "PC", "Picture", "Sound", "Drives", "Menu", "Apply", "Ctrl+Alt+Del", "Reset PC",
+                                      "Restart Pi", "Power off", "Close", "Help" };
+    int  x, y;
+    char info[100];
+
+    window(74, 25, &x, &y);
+    print(x, y, T("PiDOS Einstellungen", "PiDOS settings"), WHITE, 40);
+    print(x + 8 * (74 - width(PIDOS_VERSION)), y, PIDOS_VERSION, LIGHT, 10);
+    box(x, y + 20, 74 * 8, 2, ORANGE);
+    for (int i = 0; i < A_END; i++) {
+        int yy = y + 32 + (i + (i >= AREAS)) * 20;
+        if (i == area && in_rows) box(x - 4, yy - 1, 16 * 8, 18, LIGHT);
+        bar(x, yy, 15, T(de, en)[i], i == area && !in_rows, i == area && in_rows ? BLUE : i < AREAS ? WHITE : LIGHT);
+    }
+    box(x + 17 * 8 - 6, y + 28, 1, 20 * 16, LIGHT);
+    for (int i = 0; i < nrows; i++) {
+        int yy = y + 32 + i * 20, sel = in_rows && i == at, r = rows[i];
+        const char *v = row_value(r);
+        if (sel) box(x + 17 * 8, yy - 1, 57 * 8 + 4, 18, WHITE);
+        print(x + 18 * 8, yy, row_label(r), sel ? BLUE : LIGHT, 19);
+        int vx = x + 38 * 8;
+        uint32_t c = sel ? BLUE : WHITE;
+        if (r >= R_OPTS && r < R_MEDIA) continue;
+        print(vx, yy, "<", c, 1);
+        int n = print(vx + 16, yy, v, c, 31);
+        print(vx + 24 + n * 8, yy, ">", c, 1);
+    }
+    if (area >= AREAS) {
+        static const char *const hd[] = { "Änderungen speichern und den PC damit neu starten.", "Drei Tasten für den PC.", "Der PC startet neu, wie mit dem Reset-Knopf.",
+                                          "Alles speichern und den Raspberry Pi neu starten.", "Alles speichern und ausschalten.", "Zurück zum PC.", "Tasten und Ordner." };
+        static const char *const he[] = { "Save the changes and restart the PC with them.", "Three keys for the PC.", "Restarts the PC, like its reset button.",
+                                          "Save everything and restart the Raspberry Pi.", "Save everything and switch off.", "Back to the PC.", "Keys and folders." };
+        print(x + 18 * 8, y + 32, T(hd, he)[area - AREAS], LIGHT, 56);
+    }
+    menu_info(info, sizeof info);
+    print(x + 18 * 8, y + 21 * 16, info, LIGHT, 56);
+    box(x, y + 23 * 16 - 6, 74 * 8, 2, LIGHT);
+    print(x, y + 23 * 16 + 4, message[0] ? message : in_rows ? T("<> Wert   Enter Liste   Esc zurück", "<> value   Enter list   Esc back")
+                                                   : T("Pfeile Auswahl   Enter öffnen   Esc schließen", "Arrows select   Enter open   Esc close"), message[0] ? ORANGE : LIGHT, 74);
+    if (set_changed()) print(x + 61 * 8, y + 23 * 16 + 4, T("* geändert", "* changed"), ORANGE, 13);
+}
+
+static void
+draw_list(void)
+{
+    int x, y, n = lcount();
+    window(64, 22, &x, &y);
+    print(x, y, lopt >= 0 ? opt_label(lopt) : row_label(lrow), WHITE, 50);
+    char c[24];
+    snprintf(c, sizeof c, "%d / %d", lat + 1, n);
+    print(x + (64 - (int) strlen(c)) * 8, y, c, LIGHT, 20);
+    box(x, y + 20, 64 * 8, 2, ORANGE);
+    scroll(&ltop, lat, n, 17);
+    for (int i = ltop; i < n && i < ltop + 17; i++) bar(x, y + 32 + (i - ltop) * 18, 64, lname(i), i == lat, WHITE);
+    print(x, y + 21 * 16 + 4, T("Enter wählen   Buchstabe springen   Esc zurück", "Enter choose   letter jumps   Esc back"), LIGHT, 64);
+}
+
+static void
+draw_opts(void)
+{
+    int x, y, n = opt_open(rows[at] - R_OPTS);
+    window(70, 22, &x, &y);
+    print(x, y, opt_title(), WHITE, 70);
+    box(x, y + 20, 70 * 8, 2, ORANGE);
+    scroll(&otop, oat, n, 17);
+    for (int i = otop; i < n && i < otop + 17; i++) {
+        int yy = y + 32 + (i - otop) * 18, sel = i == oat;
+        if (sel) box(x - 4, yy - 1, 70 * 8 + 8, 18, WHITE);
+        print(x, yy, opt_label(i), sel ? BLUE : LIGHT, 34);
+        print(x + 36 * 8, yy, "<", sel ? BLUE : WHITE, 1);
+        int w = print(x + 38 * 8, yy, word(opt_name(i, opt_get(i)), -1), sel ? BLUE : WHITE, 29);
+        print(x + (39 + w) * 8, yy, ">", sel ? BLUE : WHITE, 1);
+    }
+    print(x, y + 21 * 16 + 4, T("<> Wert   Enter Liste   Esc zurück", "<> value   Enter list   Esc back"), LIGHT, 70);
+}
+
+static void
+draw_files(void)
+{
+    int x, y, n = nfiles + 1;
+    window(60, 24, &x, &y);
+    if (disks_only) {
+        static const char *const d[] = { " A: ", " B: ", " CD " };
+        for (int i = 0; i < 3; i++) {
+            if (i == target - R_MEDIA) box(x + i * 48 - 2, y - 1, 36, 18, WHITE);
+            print(x + i * 48, y, d[i], i == target - R_MEDIA ? BLUE : LIGHT, 4);
+        }
+    } else print(x, y, row_label(target)[0] == ' ' ? row_label(target) + 2 : row_label(target), WHITE, 30);
+    print(x + (60 - width(folder)) * 8, y, folder, LIGHT, 40);
+    print(x, y + 28, base(target >= R_MEDIA ? media_path(target - R_MEDIA) : set_disk(target - R_DISK)), WHITE, 60);
+    box(x, y + 48, 60 * 8, 2, ORANGE);
+    scroll(&ltop, lat, n, 17);
+    for (int i = ltop; i < n && i < ltop + 17; i++) {
+        char b[220];
+        if (i == 0) snprintf(b, sizeof b, "%s", T("< leer / auswerfen >", "< empty / eject >"));
+        else snprintf(b, sizeof b, files[i - 1].dir ? "[%s]" : "%s", files[i - 1].name);
+        bar(x, y + 58 + (i - ltop) * 18, 60, b, i == lat, i ? WHITE : LIGHT);
+    }
+    if (!nfiles) print(x, y + 100, T("Hier liegen keine passenden Dateien.", "No files that fit in here."), LIGHT, 60);
+    print(x, y + 23 * 16 + 4, message[0] ? message : disks_only ? T("<> Laufwerk  Enter einlegen  Rück hoch  Esc schließen", "<> drive  Enter insert  Backspace up  Esc close")
+                                                 : T("Enter wählen   Rück hoch   Esc zurück", "Enter choose   Backspace up   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+}
+
+static void
+draw_ask(void)
+{
+    int x, y;
+    window(46, 8, &x, &y);
+    print(x, y, T("Änderungen übernehmen?", "Apply the changes?"), WHITE, 46);
+    box(x, y + 20, 46 * 8, 2, ORANGE);
+    bar(x, y + 36, 46, T("Ja, der PC startet damit neu", "Yes, restart the PC with them"), question == 0, WHITE);
+    bar(x, y + 56, 46, T("Nein, verwerfen", "No, forget them"), question == 1, WHITE);
+    bar(x, y + 76, 46, T("Zurück zum Menü", "Back to the menu"), question == 2, WHITE);
+}
+
+static void
+draw_help(void)
+{
+    static const char *const de[] = {
+        "Strg+Esc, Himbeere+Esc, Strg+F11     Einstellungen", "Strg+Tab, Himbeere+Tab, Strg+F12     Disketten und CDs", "",
+        "Braucht ein Programm Strg+Esc oder Strg+Tab selbst", "(Windows, Doom), im Menü unter \"Menü\" abschalten.", "",
+        "Auf dem Laufwerk PIDOS der Karte:", "fdd   Disketten       hdd   Festplatten       cd   CDs",
+        "roms  ROM-Paket von 86Box: Ordner machines, video, sound ...", "      Nur was dort liegt, steht in den Listen.", "",
+        "Im DOS: C:\\BENCH enthält Benchmarks, PDBENCH misst PC und Pi." };
+    static const char *const en[] = {
+        "Ctrl+Esc, Raspberry+Esc, Ctrl+F11    settings", "Ctrl+Tab, Raspberry+Tab, Ctrl+F12    floppies and CDs", "",
+        "If a program needs Ctrl+Esc or Ctrl+Tab itself", "(Windows, Doom), switch them off under \"Menu\".", "",
+        "On the drive PIDOS of the card:", "fdd   floppies        hdd   hard disks        cd   CDs",
+        "roms  ROM set of 86Box: folders machines, video, sound ...", "      Only what is there is offered in the lists.", "",
+        "In DOS: C:\\BENCH has benchmarks, PDBENCH measures PC and Pi." };
+    int x, y;
+    window(64, 16, &x, &y);
+    print(x, y, T("Hilfe", "Help"), WHITE, 20);
+    box(x, y + 20, 64 * 8, 2, ORANGE);
+    for (unsigned i = 0; i < sizeof de / sizeof *de; i++) print(x, y + 34 + i * 18, T(de, en)[i], WHITE, 64);
+}
+
+void
+menu_draw(uint32_t *pixels)
+{
+    px = pixels;
+    box(0, 0, MENU_W, MENU_H_, GREY);
+    for (int i = 1; i <= depth; i++)
+        switch (screen[i]) {
+            case SETUP: draw_setup(); break;
+            case LIST:  draw_list(); break;
+            case OPTS:  draw_opts(); break;
+            case FILES: draw_files(); break;
+            case ASK:   draw_ask(); break;
+            case HELP:  draw_help(); break;
+        }
+}

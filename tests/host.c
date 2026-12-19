@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "pidos.h"
+#include "menu.h"
 static const char *s_root;
 static uint32_t    pic[2048 * 2048];
 static unsigned    pic_w, pic_h, pics;
@@ -28,23 +29,28 @@ void pidos_audio(void *s, const void *b, int n, int g)
 { for (int i = 0; i < n * 2; i++) { double v = fabs(((const short *) b)[i] / 32768.0); if (v > loud) loud = v; } }
 void pidos_picture(const uint32_t *p, unsigned pitch, unsigned w, unsigned h)
 { for (unsigned y = 0; y < h; y++) memcpy(pic + y * w, p + y * pitch, w * 4); pic_w = w; pic_h = h; pics++; }
+static void key_to_pc(int d, unsigned k) { if (!menu_key(d, k)) keyboard_input(d, k); }
+void menu_action(int a) { printf("[action %d]\n", a); }
+void menu_info(char *t, unsigned n) { snprintf(t, n, "Raspberry Pi 400   1800 MHz   48 C   PC %d %%", pidos_core_speed()); }
 static void *run(void *x) { pidos_core_run(); return 0; }
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
     s_root = argv[1];
     if (!pidos_core_init()) { printf("init failed\n"); return 1; }
+    options_load();
     pthread_t t; pthread_create(&t, 0, run, 0);
     for (int i = 2; i < argc; i++) {
         char *s = argv[i];
         if (!strncmp(s, "shot:", 5)) {
+            if (menu_is_open()) { menu_draw(pic); pic_w = MENU_W; pic_h = MENU_H_; }
             FILE *f = fopen(s + 5, "wb"); fprintf(f, "P6 %u %u 255\n", pic_w, pic_h);
             for (unsigned n = 0; n < pic_w * pic_h; n++) { fputc(pic[n] >> 16, f); fputc(pic[n] >> 8, f); fputc(pic[n], f); }
             fclose(f); printf("%s: %ux%u, %u pictures\n", s + 5, pic_w, pic_h, pics);
         } else if (!strncmp(s, "key:", 4)) {
             unsigned k[8], n = 0; for (char *p = strtok(s + 4, ","); p && n < 8; p = strtok(0, ",")) k[n++] = strtoul(p, 0, 16);
-            for (unsigned j = 0; j < n; j++) { keyboard_input(1, k[j]); usleep(40000); }
-            while (n) { keyboard_input(0, k[--n]); usleep(40000); }
+            for (unsigned j = 0; j < n; j++) { key_to_pc(1, k[j]); usleep(40000); }
+            while (n) { key_to_pc(0, k[--n]); usleep(40000); }
         } else if (!strcmp(s, "speed")) printf("speed %d %%, loudest sample %.3f\n", pidos_core_speed(), loud);
         else usleep(atof(s) * 1e6);
     }

@@ -67,7 +67,7 @@ extern "C" void pidos_audio (void *p, const void *pBuffer, int nFrames, int)
 }
 
 CAudio::CAudio (void)
-:	m_pSound (nullptr), m_nRate (48000), m_bUSB (false), m_bUSBFailed (false)
+:	m_pSound (nullptr), m_nRate (48000), m_nVolume (8), m_bUSB (false), m_bUSBFailed (false)
 {
 }
 
@@ -197,7 +197,7 @@ void CAudio::Update (void)
 		for (unsigned i = 0; i < BLOCK; i++)
 			for (unsigned c = 0; c < 2; c++)
 			{
-				s32 v = Mix[i][c];
+				s32 v = Mix[i][c] * (int) (m_nVolume * m_nVolume) / 64;
 				Out[i][c] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 			}
 		if (m_pSound->Write (Out, sizeof Out) != (int) sizeof Out) break;

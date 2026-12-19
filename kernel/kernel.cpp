@@ -5,6 +5,9 @@
 #include "storage.h"
 #include "threads.h"
 #include "../core/pidos.h"
+#include "../core/menu.h"
+#include <circle/bcm2835.h>
+#include <circle/memio.h>
 #include <circle/alloc.h>
 #include <circle/machineinfo.h>
 #include <circle/memory.h>
@@ -15,7 +18,7 @@
 #include <fatfs/ff.h>
 
 static const char From[] = "kernel";
-#define STARTING "PiDOS " PIDOS_VERSION " startet ..."
+#define STARTING "PiDOS " PIDOS_VERSION " startet, bitte warten ..."
 CKernel *CKernel::s_pThis = nullptr;
 void FilesSync (void);
 
@@ -125,6 +128,8 @@ extern "C" void *pidos_alloc (size_t n, int)
 
 extern "C" void pidos_free (void *p, size_t) { if (p) free (((void **) p)[-1]); }
 
+static volatile bool s_bRunning;
+
 // ---------------- keyboard and mouse ----------------
 
 // USB usage -> scan code set 1, 0x100: with E0
@@ -219,12 +224,22 @@ void CKernel::UpdateInput (void)
 			m_Logger.Write (From, LogNotice, "mouse found");
 		}
 	}
+	static unsigned nRepeat, nRepeatAt;
 	while (s_nKeyOut != s_nKeyIn)
 	{
 		TKey K = s_Keys[s_nKeyOut];
 		DataMemBarrier ();
 		s_nKeyOut = (s_nKeyOut + 1) % 128;
-		keyboard_input (K.bDown, K.nScan);
+		if (!s_bRunning) continue;
+		if (!menu_key (K.bDown, K.nScan)) keyboard_input (K.bDown, K.nScan);
+		if (K.bDown) { nRepeat = K.nScan; nRepeatAt = CTimer::GetClockTicks () + 400000; }
+		else if (K.nScan == nRepeat) nRepeat = 0;
+	}
+	// the PC repeats its keys itself, the menu needs help
+	if (nRepeat >= 0x147 && menu_is_open () && (int) (CTimer::GetClockTicks () - nRepeatAt) >= 0)
+	{
+		nRepeatAt = CTimer::GetClockTicks () + 40000;
+		menu_key (1, nRepeat);
 	}
 	if (s_bMouse)
 	{
@@ -233,7 +248,7 @@ void CKernel::UpdateInput (void)
 		s_nMouseX = s_nMouseY = s_nMouseZ = 0;
 		s_bMouse = false;
 		LeaveCritical ();
-		pidos_mouse (x, y, z, b);
+		if (s_bRunning && !menu_is_open ()) pidos_mouse (x, y, z, b);
 	}
 }
 
@@ -241,7 +256,44 @@ void CKernel::UpdateInput (void)
 
 void CKernel::Run (unsigned nCore) { ThreadsRun (nCore); }
 
-static volatile bool s_bRunning;
+void CKernel::Info (char *pText, unsigned nSize)
+{
+	CString Text;
+	Text.Format ("%s   %u MHz   %u C   PC %d %%", CMachineInfo::Get ()->GetMachineName (),
+		     m_CPUThrottle.GetClockRate () / 1000000, m_CPUThrottle.GetTemperature (), pidos_core_speed ());
+	strncpy (pText, Text, nSize - 1);
+	pText[nSize - 1] = 0;
+}
+
+void CKernel::RestartPi (void)
+{
+	FilesSync ();
+	m_LogBuffer.Flush ();
+	StorageClose ();
+	reboot ();
+}
+
+// Like Linux: a watchdog reset into the firmware's halt partition (63).
+void CKernel::PowerOff (void)
+{
+	FilesSync ();
+	m_LogBuffer.Flush ();
+	StorageClose ();
+	m_ActLED.Off ();
+	PeripheralEntry ();
+	write32 (ARM_PM_RSTS, (read32 (ARM_PM_RSTS) & ARM_PM_RSTS_PART_CLEAR) | ARM_PM_PASSWD | 0x555);
+	write32 (ARM_PM_WDOG, ARM_PM_PASSWD | 10);
+	write32 (ARM_PM_RSTC, (read32 (ARM_PM_RSTC) & ARM_PM_RSTC_CLEAR) | ARM_PM_PASSWD | ARM_PM_RSTC_REBOOT);
+	for (;;) asm volatile ("wfi");
+}
+
+extern "C" void menu_info (char *pText, unsigned nSize) { CKernel::Get ()->Info (pText, nSize); }
+extern "C" void menu_action (int nAction)
+{
+	if (nAction == ACT_RESTART_PI) CKernel::Get ()->RestartPi ();
+	else CKernel::Get ()->PowerOff ();
+}
+
 
 void CKernel::StartPC (void *)
 {
@@ -270,19 +322,16 @@ void CKernel::MainLoop (void)
 	ShowLog (STARTING);
 	m_bUSB = strcmp (m_Options.GetAppOptionString ("usb", "on"), "off") != 0;	// off: for QEMU
 	if (m_bUSB && !m_USBHCI.Initialize ()) m_Logger.Write (From, LogError, "USB does not start");
-	if (strcmp (m_Options.GetSoundDevice (), "none") != 0)
-	{
-		m_Logger.Write (From, LogNotice, "starting sound");
-		ShowLog (STARTING);
-		const char *p = m_Options.GetSoundDevice ();
-		m_Audio.Start (&m_Interrupt, strcmp (p, "usb") == 0 ? CAudio::USB
-					   : strcmp (p, "sndpwm") == 0 ? CAudio::Jack : CAudio::HDMI);
-	}
-
 	m_Logger.Write (From, LogNotice, "starting the PC");
 	m_LogBuffer.Flush ();
 	ShowLog (STARTING);
 	ThreadsStart ();
+	options_load ();			// sys/pidos.ini
+	if (strcmp (m_Options.GetSoundDevice (), "none") != 0)
+	{
+		static const unsigned Where[SND_COUNT] = { CAudio::HDMI, CAudio::USB, CAudio::Jack, CAudio::Off };
+		m_Audio.Start (&m_Interrupt, Where[options.sound]);
+	}
 	ThreadsStartPC (StartPC);
 	if (!CMultiCoreSupport::Initialize ())
 	{
@@ -291,11 +340,22 @@ void CKernel::MainLoop (void)
 	}
 
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
+	bool bMenu = false;
 	for (;;)
 	{
 		UpdateInput ();
+		m_Audio.SetVolume (options.volume);
+		m_Display.SetShape (options.shape);
 		m_Audio.Update ();
-		if (!s_bMessage && !s_bFatal) m_Display.Update ();
+		if (menu_is_open ())
+		{
+			static u32 Pixels[MENU_W * MENU_H_];
+			if (menu_dirty () || !bMenu) { menu_draw (Pixels); m_Display.Show (Pixels, MENU_W, MENU_H_); }
+			bMenu = true;
+		}
+		else if (bMenu) { bMenu = false; m_Display.Redraw (); }
+		else if (!s_bMessage && !s_bFatal) m_Display.Update ();
+		if (s_bOff) { m_Timer.MsDelay (500); PowerOff (); }
 		if (s_bMessage)
 		{
 			Message (s_Title, s_Text);
@@ -306,6 +366,12 @@ void CKernel::MainLoop (void)
 		{
 			nLast += HZ;
 			m_CPUThrottle.Update ();
+			if (!bMenu)
+			{
+				CString Speed;
+				if (options.speed && s_bRunning) Speed.Format ("Pi %3d%%", pidos_core_speed ());
+				m_Display.SetCorner (Speed);
+			}
 			if (++nSeconds % 2 == 0) FilesSync ();
 			if (m_Display.m_nShown == 0 && !s_bFatal && nSeconds >= 2) ShowLog (STARTING);
 			if (nSeconds == 5 || nSeconds == 20 || nSeconds % 60 == 0)

@@ -3,6 +3,8 @@
 //
 #include "display.h"
 #include "../core/pidos.h"
+#include "../core/menu.h"
+#include <circle/bcmpropertytags.h>
 #include <arm_neon.h>
 #include <circle/alloc.h>
 #include <circle/font.h>
@@ -35,10 +37,29 @@ extern "C" void pidos_picture (const u32 *pPixels, unsigned nPitch, unsigned w, 
 	s_nWrite = __atomic_exchange_n (&s_nReady, s_nWrite | 4, __ATOMIC_ACQ_REL) & 3;
 }
 
+// form of the panel: the monitor's own resolution, else its size in cm
+static bool GetPanel (unsigned *pWidth, unsigned *pHeight)
+{
+	CBcmPropertyTags Tags;
+	TPropertyTagEDIDBlock EDID;
+	EDID.nBlockNumber = EDID_FIRST_BLOCK;
+	if (   !Tags.GetTag (PROPTAG_GET_EDID_BLOCK, &EDID, sizeof EDID, 4)
+	    || EDID.nStatus != EDID_STATUS_SUCCESS) return false;
+	const u8 *b = EDID.Block;
+	if (b[0] != 0 || b[1] != 0xFF || b[7] != 0) return false;
+	unsigned w = b[56] | (b[58] & 0xF0) << 4, h = b[59] | (b[61] & 0xF0) << 4;
+	if ((b[54] | b[55]) == 0 || w == 0 || h == 0) { w = b[21]; h = b[22]; }
+	if (w == 0 || h == 0 || w > 4 * h || h > 4 * w) return false;
+	*pWidth = w;
+	*pHeight = h;
+	return true;
+}
+
 CDisplayPC::CDisplayPC (void)
 :	m_nShown (0), m_nMaxUs (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
-	m_nPicWidth (0), m_nPicHeight (0), m_nPage (0), m_nPages (0)
+	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nPage (0), m_nPages (0)
 {
+	m_Corner[0] = 0;
 }
 
 bool CDisplayPC::Initialize (void)
@@ -72,12 +93,36 @@ bool CDisplayPC::Initialize (void)
 		m_pFrameBuffer = nullptr;
 	}
 	if (!bOK) return false;
-	memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
-	m_nPicHeight = m_nHeight;
-	m_nPicWidth = m_nHeight * 4 / 3 & ~3u;
-	if (m_nPicWidth > m_nWidth) { m_nPicWidth = m_nWidth & ~3u; m_nPicHeight = m_nPicWidth * 3 / 4; }
-	CLogger::Get ()->Write ("display", LogNotice, "monitor %ux%u, screen %ux%u x %u, picture %ux%u", w, h, m_nWidth, m_nHeight, m_nPages, m_nPicWidth, m_nPicHeight);
+	GetPanel (&m_nPanelWidth, &m_nPanelHeight);
+	CLogger::Get ()->Write ("display", LogNotice, "signal %ux%u, panel %ux%u, screen %ux%u x %u", w, h,
+				m_nPanelWidth, m_nPanelHeight, m_nWidth, m_nHeight, m_nPages);
+	SetShape (SHAPE_AUTO);
 	return true;
+}
+
+static unsigned s_nMapW;
+
+// The PC always made a 4:3 picture. Many 4:3 and 5:4 monitors get a 16:9 signal
+// and squeeze it on their glass (or the other way round): so count in the form
+// of the glass, not in pixels.
+void CDisplayPC::SetShape (unsigned nShape)
+{
+	static const u8 Forms[SHAPE_COUNT][2] = { { 0, 0 }, { 4, 3 }, { 5, 4 }, { 16, 10 }, { 16, 9 } };
+	if (nShape == m_nShape || nShape >= SHAPE_COUNT) return;
+	m_nShape = nShape;
+	unsigned pw = Forms[nShape][0], ph = Forms[nShape][1];
+	if (!pw) { pw = m_nPanelWidth; ph = m_nPanelHeight; }
+	if (!pw) { pw = m_nWidth; ph = m_nHeight; }
+	m_nPicWidth = m_nWidth;
+	m_nPicHeight = m_nHeight;
+	if (3 * pw > 4 * ph) m_nPicWidth = m_nWidth * 4 * ph / (3 * pw);	// wider than 4:3: black on the sides
+	else m_nPicHeight = m_nHeight * 3 * pw / (4 * ph);			// 5:4: black above and below
+	if (m_nPicWidth + 8 > m_nWidth) m_nPicWidth = m_nWidth;			// nearly 4:3: fill it
+	if (m_nPicHeight + 8 > m_nHeight) m_nPicHeight = m_nHeight;
+	m_nPicWidth &= ~3u;
+	s_nMapW = 0;
+	memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
+	CLogger::Get ()->Write ("display", LogNotice, "form %u:%u, picture %ux%u", pw, ph, m_nPicWidth, m_nPicHeight);
 }
 
 // one line of the PC, stretched; soft edges only where pixels meet
@@ -123,7 +168,6 @@ static void Place (unsigned i, unsigned nIn, unsigned nOut, unsigned *pLeft, uns
 
 void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h)
 {
-	static unsigned s_nMapW;
 	if (w != s_nMapW)
 	{
 		for (unsigned x = 0; x < m_nPicWidth; x++)
@@ -150,9 +194,48 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 		if (m && Have[l2 & 1] != (int) l2) { ScaleLine (s_Line[l2 & 1], pPixels + l2 * nPitch, m_nPicWidth); Have[l2 & 1] = l2; }
 		MixLines ((u32 *) pDest, s_Line[l & 1], s_Line[l2 & 1], m, m_nPicWidth);
 	}
+	DrawCorner ((u8 *) (uintptr) m_pFrameBuffer->GetBuffer () + (size_t) m_nPage * m_nHeight * nPitchOut);
 	DataSyncBarrier ();
 	m_pFrameBuffer->SetVirtualOffset (0, m_nPage * m_nHeight);
 }
+
+extern "C" const u8 pidos_font[256 * 16];
+
+// beside the picture on a wide monitor, else over its corner
+void CDisplayPC::DrawCorner (u8 *pPage)
+{
+	const unsigned nChars = 8, z = m_nHeight >= 900 ? 2 : 1, w = nChars * 8 * z, h = 18 * z;
+	unsigned nPitch = m_pFrameBuffer->GetPitch (), x0 = (m_nWidth - w - 8 * z) & ~3u, y0 = 8 * z;
+	bool bBeside = (m_nWidth - m_nPicWidth) / 2 >= w + 8 * z;
+	if (!m_Corner[0] && !bBeside) return;
+	unsigned nLen = strlen (m_Corner);
+	for (unsigned y = 0; y < h; y++)
+	{
+		u32 *p = (u32 *) (pPage + (y0 + y) * nPitch) + x0;
+		unsigned r = y / z;
+		for (unsigned x = 0; x < w; x++)
+		{
+			unsigned c = x / z / 8, b = x / z % 8;
+			bool bOn = c < nLen && r >= 1 && r < 17 && pidos_font[(u8) m_Corner[c] * 16 + r - 1] & 0x80 >> b;
+			p[x] = bOn ? 0xFFC040 : 0;
+		}
+	}
+}
+
+void CDisplayPC::SetCorner (const char *pText)
+{
+	if (strcmp (m_Corner, pText) == 0) return;
+	strncpy (m_Corner, pText, sizeof m_Corner - 1);
+	Redraw ();
+}
+
+void CDisplayPC::Redraw (void)
+{
+	const TPicture *p = s_Picture[s_nRead];
+	if (m_nShown && p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h);
+}
+
+void CDisplayPC::Show (const u32 *pPixels, unsigned w, unsigned h) { Draw (pPixels, w, w, h); }
 
 void CDisplayPC::Update (void)
 {

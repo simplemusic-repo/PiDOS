@@ -12,7 +12,11 @@ class CDisplayPC
 public:
 	CDisplayPC (void);
 	bool Initialize (void);
+	void SetShape (unsigned nShape);	// SHAPE_ of menu.h: form of the monitor
 	void Update (void);			// core 0: shows a new picture if there is one
+	void Show (const u32 *pPixels, unsigned w, unsigned h);	// at once, instead of the PC
+	void Redraw (void);			// the last picture of the PC again
+	void SetCorner (const char *pText);	// small text at the top right, "" for none
 	void Text (const char *pTitle, const char *pText);	// full screen message
 
 	unsigned GetWidth (void) const { return m_nWidth; }
@@ -22,9 +26,14 @@ public:
 private:
 	void Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h);
 
+	void DrawCorner (u8 *pPage);
+
 	CBcmFrameBuffer *m_pFrameBuffer;
+	char m_Corner[16];
 	unsigned m_nWidth, m_nHeight;		// of the screen
 	unsigned m_nPicWidth, m_nPicHeight;	// the 4:3 picture in it
+	unsigned m_nPanelWidth, m_nPanelHeight;	// form of the glass, 0: not known
+	unsigned m_nShape;
 	unsigned m_nPage, m_nPages;
 };
 

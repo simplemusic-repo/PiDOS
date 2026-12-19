@@ -2,10 +2,11 @@
 # Called by scripts/build-kernel.sh in the build folder (ROOT, BOX, PREFIX).
 B	= $(BOX)/src
 SRCS	= $(shell cat $(ROOT)/core/sources.txt)
-OWN	= m_pidos core plat stubs stubs_pi glue
+OWN	= m_pidos core plat stubs stubs_pi glue settings menu font8x16
 GEN	= machine_table vid_table sound
 OBJS	= $(addsuffix .o,$(SRCS)) $(OWN:%=own_%.o) $(GEN:%=gen_%.o)
-ENTRY	= pidos_core_init pidos_core_run pidos_core_speed pidos_mouse keyboard_input
+ENTRY	= pidos_core_init pidos_core_run pidos_core_speed pidos_mouse keyboard_input \
+	  menu_key menu_is_open menu_draw menu_dirty options options_load pidos_font
 
 INCLUDE	= -I$(ROOT)/core/include -Iinclude -I$(B)/include -I$(B)/cpu -I$(B)/cpu/softfloat3e -I$(B)/codegen \
 	  -I$(B)/cdrom -I$(B)/utils -I$(ROOT)/core -I$(B)/machine -I$(B)/sound -I$(B)/video
@@ -34,7 +35,7 @@ $(filter %.cc.o,$(OBJS)): %.cc.o: $(B)/%.cc
 $(filter %.cpp.o,$(OBJS)): %.cpp.o: $(B)/%.cpp
 	@mkdir -p $(dir $@)
 	$(PREFIX)g++ $(CXX11) -w $(FLAGS) -c $< -o $@
-own_%.o: $(ROOT)/core/%.c $(ROOT)/core/pidos.h
-	$(PREFIX)gcc -std=gnu11 -Wall $(FLAGS) -fno-common -c $< -o $@
+own_%.o: $(ROOT)/core/%.c $(wildcard $(ROOT)/core/*.h) $(ROOT)/VERSION
+	$(PREFIX)gcc -std=gnu11 -Wall $(FLAGS) -fno-common -DPIDOS_VERSION=\"$(VERSION)\" -c $< -o $@
 gen_%.o: gen/done
 	$(PREFIX)gcc -std=gnu11 -w $(FLAGS) -c gen/$*.c -o $@

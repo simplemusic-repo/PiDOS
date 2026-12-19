@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.02). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.03). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -17,10 +17,24 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 - eigener Benchmark: `PDBENCH`
 - Das Bild wird auf 4:3 skaliert, der Rest der Karte beim ersten Start eingerichtet
 
+## Tasten
+
+| Taste | Wirkung |
+|---|---|
+| **Strg+Esc**, Himbeere+Esc oder Strg+F11 | Einstellungen |
+| **Strg+Tab**, Himbeere+Tab oder Strg+F12 | Disketten und CDs wechseln |
+
+Strg+Esc und Strg+Tab lassen sich im Menü abschalten, wenn ein Programm sie selbst braucht.
+
+## Echte Boards und Karten
+
+Das [ROM-Paket von 86Box](https://github.com/86Box/roms/releases) in den Ordner `roms`
+der Karte entpacken. Dann stehen fast 300 Boards vom 386DX bis zum Super Socket 7 und
+viele Grafik- und Soundkarten im Menü, jeweils mit ihren eigenen Einstellungen.
+
 ## Geplant
 
-Menü auf dem Bildschirm (Deutsch/Englisch), Ordner als Festplatte, echte Boards mit
-den ROMs von 86Box, zwei Turbo-Modi, Voodoo.
+Ordner als Festplatte, zwei Turbo-Modi, mehr Tempo.
 
 ## Die Karte
 
@@ -34,9 +48,7 @@ Nach dem ersten Start hat die Karte ein Laufwerk **PIDOS**:
 | `roms` | ROM-Paket von 86Box, auf Wunsch |
 | `sys` | leere Datei `log.txt` anlegen, dann schreibt PiDOS ein Protokoll |
 
-`pidos.cfg` beschreibt den PC, im Format von 86Box. Wohin der Ton geht, steht in
-`cmdline.txt` auf dem kleinen Laufwerk: `sounddev=sndhdmi`, `usb`, `sndpwm` (Klinke)
-oder `none`.
+`pidos.cfg` beschreibt den PC, im Format von 86Box. Das Menü schreibt diese Datei.
 
 ## Bauen
 
@@ -46,7 +58,7 @@ Unter Linux (x86_64) mit git, curl, make, gcc, python3, mtools, parted und nasm:
 scripts/setup.sh            # Compiler, Circle, 86Box, SeaBIOS, Firmware
 scripts/build-kernel.sh
 scripts/make-freedos.py FD14LITE.img work/freedos/freedos.img   # auf Wunsch
-scripts/make-image.sh       # work/out/PiDOSv0.02.img
+scripts/make-image.sh       # work/out/PiDOSv0.03.img
 ```
 
 `FD14LITE.img` ist das LiteUSB-Image von [FreeDOS 1.4](https://www.freedos.org/download/).

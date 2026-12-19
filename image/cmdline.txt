@@ -1,1 +1,1 @@
-socmaxtemp=78 usbspeed=full sounddev=sndhdmi
+socmaxtemp=78 usbspeed=full

@@ -6,7 +6,7 @@ set -euo pipefail
 NAME=PiDOS${VERSION}
 OUT=$WORK/out; IMG=$OUT/$NAME.img; FW=$WORK/firmware
 mkdir -p "$OUT"; rm -f "$IMG" "$OUT/$NAME.zip"
-truncate -s 180M "$IMG"
+truncate -s 260M "$IMG"
 parted -s "$IMG" mklabel msdos mkpart primary fat32 1MiB 100% set 1 boot on
 P="$IMG@@1M"
 mformat -i "$P" -F -v PIDOSBOOT ::
