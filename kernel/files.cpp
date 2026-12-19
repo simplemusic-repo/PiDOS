@@ -63,6 +63,7 @@ const char *pidos_root (void) { return "SD:"; }
 
 int pidos_open (const char *pPath, int bWrite, int bCreate, int bTruncate)
 {
+	if (!pPath[0]) return -1;
 	CGuard Guard;
 	for (int i = 0; i < FILES; i++)
 	{
@@ -139,6 +140,7 @@ int pidos_sync (int fd) { CGuard Guard; return f_sync (&s_pFile[fd]->File) == FR
 
 int pidos_stat (const char *pPath, s64 *pSize, int *pDir, u32 *pTime)
 {
+	if (!pPath[0]) return 0;			// no name is no file, not the root (as on Linux)
 	CGuard Guard;
 	CString Name;
 	Path (pPath, &Name);
@@ -182,6 +184,7 @@ int pidos_rename (const char *pFrom, const char *pTo)
 
 void *pidos_opendir (const char *p)
 {
+	if (!p[0]) return nullptr;
 	CGuard Guard;
 	CString n;
 	DIR *pDir = (DIR *) malloc (sizeof (DIR));
