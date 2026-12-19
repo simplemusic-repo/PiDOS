@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""make-freedos.py FD14LITE.img out.img [folder] -- a hard disk with FreeDOS, ready to start,
+"""make-freedos.py FD14LITE.img out.img [bench [duke]] -- a hard disk with FreeDOS, ready to start,
    made from the FreeDOS 1.4 "LiteUSB" image. Needs mtools and nasm.
-   The contents of the folder go to C:\\BENCH."""
+   bench: unpacked DOSBench, goes to C:\\BENCH; its Doom shareware to C:\\DOOM.
+   duke: unpacked DN3DSW13.SHR of the Duke Nukem 3D shareware, goes to C:\\DUKE3D."""
 import os, struct, subprocess, sys, tempfile, zipfile
 src, out = sys.argv[1], sys.argv[2]
 here = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'freedos')
@@ -58,5 +59,13 @@ if os.path.exists(os.path.join(doom, 'DOOM1.WAD')):         # the shareware epis
     run('mmd', '-i', img, '::/DOOM')
     run('mcopy', '-i', img, *[os.path.join(doom, n) for n in ('DOOM.EXE', 'DOOM1.WAD', 'SETUP.EXE', 'HELPME.TXT', 'ORDER.FRM')],
         os.path.join(here, 'default.cfg'), '::/DOOM/')
+    run('mcopy', '-i', img, os.path.join(here, 'doom.bat'), '::/DOOM.BAT')
+duke = sys.argv[4] if len(sys.argv) > 4 else ''
+if duke:                                                    # unpacked DN3DSW13.SHR, set up for the Sound Blaster
+    run('mmd', '-i', img, '::/DUKE3D')
+    run('mcopy', '-i', img, *[os.path.join(duke, n) for n in sorted(os.listdir(duke))], '::/DUKE3D/')
+    run('mcopy', '-i', img, os.path.join(here, 'duke.bat'), '::/DUKE.BAT')
+    cfg = os.path.join(here, 'duke3d.cfg')
+    if os.path.exists(cfg): run('mcopy', '-i', img, cfg, '::/DUKE3D/DUKE3D.CFG')
 run('mdir', '-i', img, '::/')
 print(f'{out}: {total * 512 // 1024 // 1024} MB, geometry {SPT} {HEADS} {CYLS}')

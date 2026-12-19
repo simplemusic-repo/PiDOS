@@ -4,8 +4,10 @@
 //
 #include "audio.h"
 #include "../core/pidos.h"
+#include "../core/menu.h"
 #include <circle/devicenameservice.h>
 #include <circle/logger.h>
+#include <circle/machineinfo.h>
 #include <circle/string.h>
 #include <circle/synchronize.h>
 #include <circle/util.h>
@@ -28,7 +30,7 @@ struct TSource
 	unsigned nRate;
 	volatile unsigned nIn, nOut;	// only the writer moves nIn, only the reader nOut
 	u32 nPhase;			// 16 bits of fraction
-	bool bRunning;
+	bool bRunning, bHeard;
 	s16 Data[QUEUE][2];
 };
 static TSource s_Source[SOURCES];
@@ -41,7 +43,7 @@ extern "C" void *pidos_audio_open (int nRate)
 		S.nRate = nRate;
 		S.nIn = S.nOut = 0;
 		S.nPhase = 0;
-		S.bRunning = false;
+		S.bRunning = S.bHeard = false;
 		DataMemBarrier ();
 		S.bUsed = true;
 		return &S;
@@ -55,6 +57,14 @@ extern "C" void pidos_audio (void *p, const void *pBuffer, int nFrames, int)
 {
 	TSource *S = (TSource *) p;
 	const s16 *s = (const s16 *) pBuffer;
+	if (S && !S->bHeard)
+		for (int i = 0; i < 2 * nFrames; i++)
+			if (s[i] > 500 || s[i] < -500)
+			{
+				S->bHeard = true;
+				pidos_log ("audio: source %d (%u Hz) is heard", (int) (S - s_Source), S->nRate);
+				break;
+			}
 	if (!S || S->nIn - S->nOut + nFrames > QUEUE) return;	// nobody listens
 	unsigned n = S->nIn;
 	for (int i = 0; i < nFrames; i++, n++)
@@ -67,37 +77,98 @@ extern "C" void pidos_audio (void *p, const void *pBuffer, int nFrames, int)
 }
 
 CAudio::CAudio (void)
-:	m_pSound (nullptr), m_nRate (48000), m_nVolume (8), m_bUSB (false), m_bUSBFailed (false)
+:	m_pInterrupt (nullptr), m_pSound (nullptr), m_pBuiltIn {nullptr, nullptr}, m_bFailed {false, false},
+	m_pUSB (nullptr), m_Where (Nothing), m_nOutput (SND_AUTO), m_nRate (48000), m_nVolume (8),
+	m_nTone (0), m_nTonePhase (0), m_bUSBFailed (false)
 {
 }
 
-void CAudio::Start (CInterruptSystem *pInterrupt, unsigned nWhere)
+static bool HasJack (void)
 {
-	if (nWhere == USB) { m_bUSB = true; return; }
-	if (nWhere == Off) return;
-	if (nWhere == Jack) m_pSound = new CPWMSoundBaseDevice (pInterrupt, m_nRate, 1024);
-	else m_pSound = new CHDMISoundBaseDevice (pInterrupt, m_nRate, 384 * 4);
-	m_pSound->SetWriteFormat (SoundFormatSigned16, 2);
-	if (!m_pSound->AllocateQueueFrames (m_nRate / 10) || !m_pSound->Start ())
+	switch (CMachineInfo::Get ()->GetMachineModel ())
 	{
-		CLogger::Get ()->Write (From, LogWarning, "sound does not start");
-		m_pSound = nullptr;	// not deleted: an interrupt may still be on its way
-		return;
+	case MachineModel3B: case MachineModel3BPlus: case MachineModel3APlus: case MachineModel4B: return true;
+	default: return false;
 	}
-	CLogger::Get ()->Write (From, LogNotice, "sound: %s", nWhere == Jack ? "jack" : "HDMI");
+}
+
+bool CAudio::StartBuiltIn (TWhere Where)
+{
+	unsigned n = Where == Jack;
+	if (m_bFailed[n] || (Where == Jack && !HasJack ())) return false;
+	CSoundBaseDevice *&p = m_pBuiltIn[n];
+	if (!p)
+	{
+		if (Where == Jack) p = new CPWMSoundBaseDevice (m_pInterrupt, 48000, 1024);
+		else p = new CHDMISoundBaseDevice (m_pInterrupt, 48000, 384 * 4);
+		p->SetWriteFormat (SoundFormatSigned16, 2);
+		if (!p->AllocateQueueFrames (48000 / 10)) m_bFailed[n] = true;
+	}
+	if (m_bFailed[n] || !p->Start ())
+	{
+		CLogger::Get ()->Write (From, LogWarning, "%s does not start", n ? "jack" : "HDMI sound");
+		m_bFailed[n] = true;	// not deleted: an interrupt may still be on its way
+		return false;
+	}
+	m_pSound = p;
+	m_nRate = 48000;
+	m_Where = Where;
+	CLogger::Get ()->Write (From, LogNotice, "sound: %s", n ? "jack" : "HDMI");
+	return true;
+}
+
+// A USB card goes first if there is one, then HDMI, then the jack. Called often:
+// cards come and go, and the menu can choose another output at any time.
+void CAudio::Choose (unsigned nOutput)
+{
+	if (nOutput != m_nOutput)
+	{
+		m_nOutput = nOutput;
+		m_bUSBFailed = false;
+	}
+	if (m_pUSB && !m_pUSB->IsActive ())	// unplugged, or stopped below
+	{
+		if (m_pSound == m_pUSB) { m_pSound = nullptr; m_Where = Nothing; }
+		delete m_pUSB;
+		m_pUSB = nullptr;
+	}
+	bool bUSB = nOutput == SND_AUTO || nOutput == SND_USB;
+	bool bHDMI = nOutput == SND_AUTO || nOutput == SND_HDMI;
+	bool bJack = nOutput == SND_AUTO || nOutput == SND_JACK;
+	if (   (m_Where == USB && !bUSB) || (m_Where == HDMI && !bHDMI) || (m_Where == Jack && !bJack))
+	{
+		m_pSound->Cancel ();
+		m_pSound = nullptr;
+		m_Where = Nothing;
+	}
+	if (bUSB && m_Where != USB && !m_pUSB && StartUSB ()) return;
+	if (m_Where != Nothing) return;
+	if (bHDMI && StartBuiltIn (HDMI)) return;
+	if (bJack) StartBuiltIn (Jack);
+}
+
+const char *CAudio::State (bool bEnglish)
+{
+	#define T(de, en) (bEnglish ? (en) : (de))
+	switch (m_Where)
+	{
+	case HDMI: return T ("HDMI spielt", "HDMI plays");
+	case Jack: return T ("Klinke spielt", "Headphones play");
+	case USB:  return T ("USB-Soundkarte spielt", "USB sound card plays");
+	default:   break;
+	}
+	if (m_nOutput == SND_OFF) return T ("Ton ist aus", "Sound is off");
+	if (m_bUSBFailed) return T ("USB-Karte startet nicht", "USB card does not start");
+	if (m_nOutput == SND_USB) return T ("keine USB-Soundkarte", "no USB sound card");
+	if (m_nOutput == SND_JACK) return T ("keine Klinke", "no headphones");
+	return T ("Monitor nimmt keinen Ton an", "Monitor takes no sound");
+	#undef T
 }
 
 #if RASPPI >= 4
 
-void CAudio::UpdateUSB (void)
+bool CAudio::StartUSB (void)
 {
-	if (m_pSound)
-	{
-		if (m_pSound->IsActive ()) return;
-		CLogger::Get ()->Write (From, LogNotice, "USB sound card gone");
-		delete m_pSound;
-		m_pSound = nullptr;
-	}
 	CUSBAudioStreamingDevice *pCard = nullptr;
 	for (unsigned i = 1; i <= 8 && !pCard; i++)
 	{
@@ -108,8 +179,8 @@ void CAudio::UpdateUSB (void)
 		if (!p) break;
 		if (p->GetDeviceInfo ().IsOutput) pCard = p;
 	}
-	if (!pCard) { m_bUSBFailed = false; return; }
-	if (m_bUSBFailed) return;
+	if (!pCard) { m_bUSBFailed = false; return false; }
+	if (m_bUSBFailed) return false;
 
 	CUSBAudioStreamingDevice::TDeviceInfo Info = pCard->GetDeviceInfo ();
 	bool b48 = false, b44 = false;
@@ -119,15 +190,15 @@ void CAudio::UpdateUSB (void)
 		if (nMin <= 48000 && 48000 <= nMax) b48 = true;
 		if (nMin <= 44100 && 44100 <= nMax) b44 = true;
 	}
-	m_nRate = b48 || !b44 ? 48000 : 44100;
-	CSoundBaseDevice *pSound = new CUSBSoundBaseDevice (m_nRate);
+	unsigned nRate = b48 || !b44 ? 48000 : 44100;
+	CSoundBaseDevice *pSound = new CUSBSoundBaseDevice (nRate);
 	pSound->SetWriteFormat (SoundFormatSigned16, 2);
-	if (!pSound->AllocateQueueFrames (m_nRate / 10) || !pSound->Start ())
+	if (!pSound->AllocateQueueFrames (nRate / 10) || !pSound->Start ())
 	{
 		CLogger::Get ()->Write (From, LogWarning, "USB sound card does not start");
 		delete pSound;
 		m_bUSBFailed = true;
-		return;
+		return false;
 	}
 	// cards often start muted or very quiet
 	CSoundController *pControl = pSound->GetController ();
@@ -142,20 +213,25 @@ void CAudio::UpdateUSB (void)
 			pControl->SetControl (CSoundController::ControlVolume, Out, All,
 					      V.RangeMax < 0 ? V.RangeMax : V.RangeMin > 0 ? V.RangeMin : 0);
 	}
-	m_pSound = pSound;
+	if (m_pSound) m_pSound->Cancel ();	// HDMI or the jack, played until now
+	m_pSound = m_pUSB = pSound;
+	m_nRate = nRate;
+	m_Where = USB;
 	CLogger::Get ()->Write (From, LogNotice, "USB sound card plays, %u Hz", m_nRate);
+	return true;
 }
 
 #else
 
-void CAudio::UpdateUSB (void) {}
+bool CAudio::StartUSB (void) { return false; }
 
 #endif
 
-void CAudio::Update (void)
+void CAudio::Update (unsigned nOutput)
 {
-	if (m_bUSB) UpdateUSB ();
-	if (!m_pSound) return;
+	if (!m_pInterrupt) return;
+	Choose (nOutput);
+	if (!m_pSound) { m_nTone = 0; return; }
 	while (m_pSound->GetQueueFramesAvail () < m_nRate * 30 / 1000)
 	{
 		static s32 Mix[BLOCK][2];
@@ -193,6 +269,13 @@ void CAudio::Update (void)
 			}
 			DataMemBarrier ();
 			S.nOut = n;
+		}
+		for (unsigned i = 0; i < BLOCK && m_nTone; i++, m_nTone--)	// 440 Hz, a triangle
+		{
+			m_nTonePhase = (m_nTonePhase + (440u << 16) / m_nRate) & 0xFFFF;
+			int v = (int) (m_nTonePhase < 0x8000 ? m_nTonePhase : 0xFFFF - m_nTonePhase) - 0x4000;
+			Mix[i][0] += v / 2;
+			Mix[i][1] += v / 2;
 		}
 		for (unsigned i = 0; i < BLOCK; i++)
 			for (unsigned c = 0; c < 2; c++)

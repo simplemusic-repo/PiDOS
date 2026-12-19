@@ -1,0 +1,5 @@
+@ECHO OFF
+C:
+CD \DOOM
+DOOM.EXE %1 %2 %3 %4
+CD \

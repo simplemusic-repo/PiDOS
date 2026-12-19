@@ -31,6 +31,7 @@ void pidos_picture(const uint32_t *p, unsigned pitch, unsigned w, unsigned h)
 { for (unsigned y = 0; y < h; y++) memcpy(pic + y * w, p + y * pitch, w * 4); pic_w = w; pic_h = h; pics++; }
 static void key_to_pc(int d, unsigned k) { if (!menu_key(d, k)) keyboard_input(d, k); }
 void menu_action(int a) { printf("[action %d]\n", a); }
+const char *menu_sound(void) { return "Monitor nimmt keinen Ton an"; }
 void menu_info(char *t, unsigned n) { snprintf(t, n, "Raspberry Pi 400   1800 MHz   48 C   PC %d %%", pidos_core_speed()); }
 static void *run(void *x) { pidos_core_run(); return 0; }
 int main(int argc, char **argv)

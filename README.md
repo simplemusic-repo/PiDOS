@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.03). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.04). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -58,7 +58,7 @@ Unter Linux (x86_64) mit git, curl, make, gcc, python3, mtools, parted und nasm:
 scripts/setup.sh            # Compiler, Circle, 86Box, SeaBIOS, Firmware
 scripts/build-kernel.sh
 scripts/make-freedos.py FD14LITE.img work/freedos/freedos.img   # auf Wunsch
-scripts/make-image.sh       # work/out/PiDOSv0.03.img
+scripts/make-image.sh       # work/out/PiDOSv0.04.img
 ```
 
 `FD14LITE.img` ist das LiteUSB-Image von [FreeDOS 1.4](https://www.freedos.org/download/).

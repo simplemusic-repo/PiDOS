@@ -1,0 +1,17 @@
+diff --git a/src/video/vid_bochs_vbe.c b/src/video/vid_bochs_vbe.c
+index c6af3a6..fcf6993 100644
+--- a/src/video/vid_bochs_vbe.c
++++ b/src/video/vid_bochs_vbe.c
+@@ -748,9 +748,10 @@ bochs_vbe_pci_write(const int func, const int addr, UNUSED(const int len), const
+             if (dev->pci_conf_status & PCI_COMMAND_MEM) {
+                 mem_mapping_enable(&dev->svga.mapping);
+                 if ((dev->pci_regs[0x13] != 0x00) && (dev->pci_regs[0x13] != 0xff)) {
+-                    mem_mapping_enable(&dev->linear_mapping);
++                    /* The address may have been written while the memory was off. */
++                    mem_mapping_set_addr(&dev->linear_mapping, (uint32_t) dev->pci_regs[0x13] << 24, 0x01000000);
+                     if (dev->pci_regs[0x13] != 0xe0)
+-                        mem_mapping_enable(&dev->linear_mapping_2);
++                        mem_mapping_set_addr(&dev->linear_mapping_2, 0xe0000000, 0x01000000);
+                 }
+                 if (dev->pci_rom_enable && (dev->rom_addr != 0x0000) && (dev->rom_addr < 0xfff8))
+                     mem_mapping_set_addr(&dev->bios_rom.mapping, dev->rom_addr << 16, 0x10000);

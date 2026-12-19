@@ -8,7 +8,7 @@ extern "C" {
 #define MENU_W 640
 #define MENU_H_ 480
 
-enum { SND_HDMI, SND_USB, SND_JACK, SND_OFF, SND_COUNT };
+enum { SND_AUTO, SND_HDMI, SND_USB, SND_JACK, SND_OFF, SND_COUNT };
 enum { SHAPE_AUTO, SHAPE_4_3, SHAPE_5_4, SHAPE_16_10, SHAPE_16_9, SHAPE_COUNT };
 typedef struct {
     int language;               /* 0 German, 1 English */
@@ -28,9 +28,10 @@ void menu_draw(uint32_t *pixels);       /* MENU_W x MENU_H_, 0xRRGGBB */
 int  menu_dirty(void);                  /* something to draw? */
 
 /* the host gives */
-enum { ACT_RESTART_PI, ACT_POWER_OFF };
+enum { ACT_RESTART_PI, ACT_POWER_OFF, ACT_TONE };
 void menu_action(int action);
 void menu_info(char *text, unsigned size);      /* one line about the Pi */
+const char *menu_sound(void);                   /* what plays the sound, or why it does not */
 #ifdef __cplusplus
 }
 #endif

@@ -14,8 +14,9 @@ LIBS	= $(CIRCLEHOME)/addon/fatfs/libfatfs.a \
 include $(CIRCLEHOME)/Rules.mk
 
 INCLUDE	+= -I$(SRC) -I$(CIRCLEHOME)/addon
-CPPFLAGS += -DPIDOS_VERSION=\"$(VERSION)\"
+CPPFLAGS += -DPIDOS_VERSION=\"$(VERSION)\" -DSPLASH_FILE=\"$(SRC)/splash.bin\"
 
 display.o: OPTIMIZE = -O3
+display.o: $(SRC)/splash.bin
 
 -include $(DEPS)

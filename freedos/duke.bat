@@ -1,0 +1,5 @@
+@ECHO OFF
+C:
+CD \DUKE3D
+DUKE3D.EXE %1 %2 %3 %4
+CD \

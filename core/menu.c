@@ -17,7 +17,7 @@
 #endif
 
 extern const unsigned char pidos_font[256 * 16];
-pidos_options options = { 0, 1, 0, SND_HDMI, 8, SHAPE_AUTO };
+pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO };
 
 #define T(de, en) (options.language ? (en) : (de))
 #define BLUE   0x0055AA
@@ -34,7 +34,7 @@ static char *root_path(const char *p, char *buf, size_t n) { snprintf(buf, n, "%
 
 static const struct { const char *name; int *v; int max; } ini[] = {
     { "language", &options.language, 1 }, { "hotkeys", &options.hotkeys, 1 }, { "showspeed", &options.speed, 1 },
-    { "sound", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
+    { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
     { "shape", &options.shape, SHAPE_COUNT - 1 }
 };
 
@@ -131,7 +131,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
-enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE };
+enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE };
 static int  rows[32], nrows;
 static char message[100];
 
@@ -140,7 +140,7 @@ build_rows(void)
 {
     static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_OPTS + SET_MOUSE, -1 };
     static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_SPEED, -1 };
-    static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, -1 };
+    static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
     static const int men[]   = { R_LANG, R_KEYS, -1 };
     static const int *const all[] = { pc, video, sound, drv, men };
@@ -183,6 +183,7 @@ row_label(int r)
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
+        case R_TONE:      return T("Testton", "Test tone");
         case R_VOL:       return T("Lautstärke", "Volume");
         default:          return "";
     }
@@ -215,13 +216,14 @@ row_value(int r)
         case R_KEYS:  return onoff(options.hotkeys);
         case R_SPEED: return onoff(options.speed);
         case R_OUT: {
-            static const char *const n[] = { "HDMI", "USB" };
-            return options.sound < 2 ? n[options.sound] : options.sound == SND_JACK ? T("Klinke", "Headphones") : T("Aus", "Off");
+            static const char *const n[] = { "Auto", "HDMI", "USB" };
+            return options.sound < SND_JACK ? n[options.sound] : options.sound == SND_JACK ? T("Klinke", "Headphones") : T("Aus", "Off");
         }
         case R_SHAPE: {
             static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
             return n[options.shape];
         }
+        case R_TONE:  return menu_sound();
         case R_VOL:   snprintf(b, sizeof b, "%d", options.volume); return b;
         default:      return "";
     }
@@ -378,9 +380,10 @@ change(int r, int d)
         case R_LANG:  options.language ^= 1; break;
         case R_KEYS:  options.hotkeys ^= 1; break;
         case R_SPEED: options.speed ^= 1; break;
-        case R_OUT:
-            options.sound = wrap(options.sound + d, SND_COUNT);
-            snprintf(message, sizeof message, "%s", T("Der Ausgang gilt nach \"Pi neu starten\".", "The output is used after \"Restart Pi\"."));
+        case R_OUT:   options.sound = wrap(options.sound + d, SND_COUNT); break;
+        case R_TONE:
+            menu_action(ACT_TONE);
+            snprintf(message, sizeof message, "%s", T("Jetzt sollte eine Sekunde lang ein Ton zu hören sein.", "You should hear a tone for one second now."));
             break;
         case R_SHAPE: options.shape = wrap(options.shape + d, SHAPE_COUNT); break;
         case R_VOL:   options.volume += d; if (options.volume < 0) options.volume = 0; if (options.volume > 10) options.volume = 10; break;

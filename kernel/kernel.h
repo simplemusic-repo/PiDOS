@@ -35,6 +35,7 @@ public:
 	void ShowLog (const char *pTitle);
 	static void Panic (void);
 	void Info (char *pText, unsigned nSize);
+	CAudio &Audio (void) { return m_Audio; }
 	void RestartPi (void);
 	void PowerOff (void);
 	static CKernel *Get (void) { return s_pThis; }

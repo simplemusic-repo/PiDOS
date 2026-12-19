@@ -13,6 +13,10 @@ public:
 	CDisplayPC (void);
 	bool Initialize (void);
 	void SetShape (unsigned nShape);	// SHAPE_ of menu.h: form of the monitor
+	void Splash (void);			// the start picture, until the PC shows something
+	void Status (const char *pText);	// small line below it
+	void Blink (void);			// its three dots; called by the timer, 100 times a second
+	bool IsSplash (void) const { return m_bSplash; }
 	void Update (void);			// core 0: shows a new picture if there is one
 	void Show (const u32 *pPixels, unsigned w, unsigned h);	// at once, instead of the PC
 	void Redraw (void);			// the last picture of the PC again
@@ -28,6 +32,11 @@ private:
 
 	void DrawCorner (u8 *pPage);
 
+	void FillSplash (unsigned x, unsigned y, unsigned w, unsigned h, u32 nColor);
+
+	volatile bool m_bSplash;
+	unsigned m_nBlink;
+	char m_Status[64];
 	CBcmFrameBuffer *m_pFrameBuffer;
 	char m_Corner[16];
 	unsigned m_nWidth, m_nHeight;		// of the screen

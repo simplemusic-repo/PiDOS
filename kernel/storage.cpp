@@ -53,14 +53,8 @@ static bool CopyFile (const char *pFrom, const char *pTo)
 		if (s_pProgress && f_size (&In) > 0x1000000 && nPercent / 2 != nShown)
 		{
 			nShown = nPercent / 2;
-			char Bar[52 * 2];
-			for (unsigned i = 0; i < 50; i++) Bar[i] = i < nShown ? '#' : '.';
-			Bar[50] = 0;
 			CString Text;
-			Text.Format ("Die SD-Karte wird eingerichtet.\n\n"
-				     "FreeDOS wird kopiert:  %u %%\n\n%s\n\n"
-				     "Danach startet der PC von selbst.\n"
-				     "Bitte nicht ausschalten!", nPercent, Bar);
+			Text.Format ("Erster Start: FreeDOS wird kopiert, %3u %%", nPercent);
 			(*s_pProgress) (Text);
 		}
 	}
@@ -180,12 +174,7 @@ bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress)
 		return true;
 	}
 
-	CString Text;
-	Text.Format ("Die SD-Karte wird eingerichtet.\n\n"
-		     "Datenpartition PIDOS: %u MB\n\n"
-		     "Das dauert nur ein paar Sekunden.\n"
-		     "Bitte nicht ausschalten!", nMB);
-	if (pProgress) (*pProgress) (Text);
+	if (pProgress) (*pProgress) ("Erster Start: Die SD-Karte wird eingerichtet");
 	pLog->Write (From, LogNotice, "first start: exFAT data partition %u MB", nMB);
 
 	static const MKFS_PARM Parm = { FM_EXFAT, 0, 0, 0, 32768 };

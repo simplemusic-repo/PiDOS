@@ -18,7 +18,6 @@
 #include <fatfs/ff.h>
 
 static const char From[] = "kernel";
-#define STARTING "PiDOS " PIDOS_VERSION " startet, bitte warten ..."
 CKernel *CKernel::s_pThis = nullptr;
 void FilesSync (void);
 
@@ -77,7 +76,8 @@ boolean CKernel::Initialize (void)
 		return FALSE;
 	}
 	m_Logger.RegisterPanicHandler (Panic);
-	ShowLog (STARTING);
+	m_Display.Splash ();
+	m_Timer.RegisterPeriodicHandler ([] (void) { s_pThis->m_Display.Blink (); });
 	return TRUE;
 }
 
@@ -288,8 +288,10 @@ void CKernel::PowerOff (void)
 }
 
 extern "C" void menu_info (char *pText, unsigned nSize) { CKernel::Get ()->Info (pText, nSize); }
+extern "C" const char *menu_sound (void) { return CKernel::Get ()->Audio ().State (options.language); }
 extern "C" void menu_action (int nAction)
 {
+	if (nAction == ACT_TONE) { CKernel::Get ()->Audio ().TestTone (); return; }
 	if (nAction == ACT_RESTART_PI) CKernel::Get ()->RestartPi ();
 	else CKernel::Get ()->PowerOff ();
 }
@@ -310,7 +312,7 @@ void CKernel::StartPC (void *)
 
 void CKernel::MainLoop (void)
 {
-	TStorageProgress *pProgress = [] (const char *pText) { s_pThis->Message ("Erster Start", pText); };
+	TStorageProgress *pProgress = [] (const char *pText) { s_pThis->m_Display.Status (pText); };
 	if (!m_EMMC.Initialize () || !StorageInit (&m_EMMC, m_EMMC.GetSize (), pProgress))
 	{
 		Message ("Fehler", "Die SD-Karte läßt sich nicht benutzen.\n\n"
@@ -319,19 +321,14 @@ void CKernel::MainLoop (void)
 	}
 	m_LogBuffer.EnableFile ();
 	m_Logger.Write (From, LogNotice, "starting USB");
-	ShowLog (STARTING);
 	m_bUSB = strcmp (m_Options.GetAppOptionString ("usb", "on"), "off") != 0;	// off: for QEMU
 	if (m_bUSB && !m_USBHCI.Initialize ()) m_Logger.Write (From, LogError, "USB does not start");
 	m_Logger.Write (From, LogNotice, "starting the PC");
 	m_LogBuffer.Flush ();
-	ShowLog (STARTING);
 	ThreadsStart ();
 	options_load ();			// sys/pidos.ini
 	if (strcmp (m_Options.GetSoundDevice (), "none") != 0)
-	{
-		static const unsigned Where[SND_COUNT] = { CAudio::HDMI, CAudio::USB, CAudio::Jack, CAudio::Off };
-		m_Audio.Start (&m_Interrupt, Where[options.sound]);
-	}
+		m_Audio.Init (&m_Interrupt);
 	ThreadsStartPC (StartPC);
 	if (!CMultiCoreSupport::Initialize ())
 	{
@@ -340,18 +337,19 @@ void CKernel::MainLoop (void)
 	}
 
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
-	bool bMenu = false;
+	bool bMenu = false, bSecond = false;
 	for (;;)
 	{
 		UpdateInput ();
 		m_Audio.SetVolume (options.volume);
 		m_Display.SetShape (options.shape);
-		m_Audio.Update ();
+		m_Audio.Update (options.sound);
 		if (menu_is_open ())
 		{
 			static u32 Pixels[MENU_W * MENU_H_];
-			if (menu_dirty () || !bMenu) { menu_draw (Pixels); m_Display.Show (Pixels, MENU_W, MENU_H_); }
+			if (menu_dirty () || !bMenu || bSecond) { menu_draw (Pixels); m_Display.Show (Pixels, MENU_W, MENU_H_); }
 			bMenu = true;
+			bSecond = false;
 		}
 		else if (bMenu) { bMenu = false; m_Display.Redraw (); }
 		else if (!s_bMessage && !s_bFatal) m_Display.Update ();
@@ -365,6 +363,8 @@ void CKernel::MainLoop (void)
 		if (m_Timer.GetTicks () - nLast >= HZ)
 		{
 			nLast += HZ;
+			if (m_Display.IsSplash () && !s_bFatal && nSeconds == 25) ShowLog ("PiDOS " PIDOS_VERSION " - der PC zeigt kein Bild");
+			bSecond = true;
 			m_CPUThrottle.Update ();
 			if (!bMenu)
 			{
@@ -373,7 +373,6 @@ void CKernel::MainLoop (void)
 				m_Display.SetCorner (Speed);
 			}
 			if (++nSeconds % 2 == 0) FilesSync ();
-			if (m_Display.m_nShown == 0 && !s_bFatal && nSeconds >= 2) ShowLog (STARTING);
 			if (nSeconds == 5 || nSeconds == 20 || nSeconds % 60 == 0)
 				m_Logger.Write (From, LogNotice, "PC %d %%, %u pictures, drawing max %u us, %u MHz, %u C",
 						s_bRunning ? pidos_core_speed () : -1, m_Display.m_nShown, m_Display.m_nMaxUs,

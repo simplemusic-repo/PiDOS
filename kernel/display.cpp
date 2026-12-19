@@ -56,10 +56,10 @@ static bool GetPanel (unsigned *pWidth, unsigned *pHeight)
 }
 
 CDisplayPC::CDisplayPC (void)
-:	m_nShown (0), m_nMaxUs (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
+:	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_nBlink (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
 	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nPage (0), m_nPages (0)
 {
-	m_Corner[0] = 0;
+	m_Corner[0] = m_Status[0] = 0;
 }
 
 bool CDisplayPC::Initialize (void)
@@ -123,6 +123,7 @@ void CDisplayPC::SetShape (unsigned nShape)
 	s_nMapW = 0;
 	memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
 	CLogger::Get ()->Write ("display", LogNotice, "form %u:%u, picture %ux%u", pw, ph, m_nPicWidth, m_nPicHeight);
+	if (m_bSplash) Splash ();
 }
 
 // one line of the PC, stretched; soft edges only where pixels meet
@@ -235,7 +236,7 @@ void CDisplayPC::Redraw (void)
 	if (m_nShown && p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h);
 }
 
-void CDisplayPC::Show (const u32 *pPixels, unsigned w, unsigned h) { Draw (pPixels, w, w, h); }
+void CDisplayPC::Show (const u32 *pPixels, unsigned w, unsigned h) { m_bSplash = false; Draw (pPixels, w, w, h); }
 
 void CDisplayPC::Update (void)
 {
@@ -243,16 +244,85 @@ void CDisplayPC::Update (void)
 	s_nRead = __atomic_exchange_n (&s_nReady, s_nRead, __ATOMIC_ACQ_REL) & 3;
 	unsigned t = CTimer::GetClockTicks ();
 	const TPicture *p = s_Picture[s_nRead];
+	if (m_bSplash)				// a PC that is just starting shows nothing yet
+	{
+		size_t i = 0, n = (size_t) p->w * p->h;
+		while (i < n && (p->Pixels[i] & 0xFFFFFF) == 0) i++;
+		if (i == n) return;
+		m_bSplash = false;
+	}
 	if (p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h);
 	t = CTimer::GetClockTicks () - t;
 	if (t > m_nMaxUs) m_nMaxUs = t;
 	m_nShown++;
 }
 
+// ---------------- start picture ----------------
+
+#define SPLASH_W	960
+#define SPLASH_H	720
+asm (".section .rodata\n.balign 4\ns_Splash: .incbin \"" SPLASH_FILE "\"\n.previous");	// scripts/gen-splash.py
+extern "C" const u32 s_Splash[];
+
+void CDisplayPC::Splash (void)
+{
+	static u32 *s_pPixels;
+	if (!s_pPixels)
+	{
+		s_pPixels = (u32 *) malloc (SPLASH_W * SPLASH_H * 4);
+		if (!s_pPixels) return;
+		const u8 *p = (const u8 *) (s_Splash + 256);
+		for (unsigned i = 0; i < SPLASH_W * SPLASH_H; i++) s_pPixels[i] = s_Splash[p[i]];
+	}
+	m_bSplash = false;				// no dots while the page changes
+	for (unsigned i = 0; i < m_nPages; i++) Draw (s_pPixels, SPLASH_W, SPLASH_W, SPLASH_H);
+	m_bSplash = true;
+	if (m_Status[0]) { char Text[sizeof m_Status]; strcpy (Text, m_Status); Status (Text); }
+}
+
+// a rectangle of the start picture, on all pages
+// volatile: this memory takes aligned accesses only, so single pixels
+void CDisplayPC::FillSplash (unsigned x, unsigned y, unsigned w, unsigned h, u32 nColor)
+{
+	unsigned nPitch = m_pFrameBuffer->GetPitch ();
+	unsigned x0 = x * m_nPicWidth / SPLASH_W, x1 = (x + w) * m_nPicWidth / SPLASH_W;
+	unsigned y0 = y * m_nPicHeight / SPLASH_H, y1 = (y + h) * m_nPicHeight / SPLASH_H;
+	u8 *p = (u8 *) (uintptr) m_pFrameBuffer->GetBuffer ()
+	      + (size_t) ((m_nHeight - m_nPicHeight) / 2) * nPitch
+	      + ((m_nWidth - m_nPicWidth) / 2 & ~3u) * 4;
+	for (unsigned n = 0; n < m_nPages; n++, p += (size_t) m_nHeight * nPitch)
+		for (y = y0; y < y1; y++)
+			for (x = x0; x < x1; x++) ((volatile u32 *) (p + y * nPitch))[x] = nColor;
+}
+
+void CDisplayPC::Blink (void)
+{
+	if (!m_bSplash || m_nBlink++ % 35) return;
+	for (unsigned i = 0; i < 3; i++)
+		FillSplash (428 + i * 44, 640, 16, 16, m_nBlink / 35 % 3 == i ? 0xFFC24A : 0x3A4458);
+}
+
+void CDisplayPC::Status (const char *pText)
+{
+	strncpy (m_Status, pText, 60);
+	if (!m_bSplash) return;
+	const unsigned nColumns = 60;			// the whole line, so nothing old stays
+	unsigned n = strlen (m_Status), nFirst = (nColumns - n) / 2;
+	for (unsigned c = 0; c < nColumns; c++)
+	{
+		u8 ucChar = c >= nFirst && c < nFirst + n ? m_Status[c - nFirst] : ' ';
+		for (unsigned r = 0; r < 16; r++)
+			for (unsigned b = 0; b < 8; b++)
+				FillSplash ((SPLASH_W - nColumns * 8) / 2 + c * 8 + b, 680 + r, 1, 1,
+					    pidos_font[ucChar * 16 + r] & 0x80 >> b ? 0xA8B4CC : 0);
+	}
+}
+
 // 80 x 25 characters, Circle's 8x16 font (Latin-1), UTF-8 umlauts
 void CDisplayPC::Text (const char *pTitle, const char *pText)
 {
 	if (!m_pFrameBuffer) return;
+	m_bSplash = false;
 	static u32 Pixels[640 * 400];
 	for (u32 &p : Pixels) p = 0x0000A8;
 	auto Line = [&] (const char *p, unsigned x0, unsigned y, u32 nColor) -> const char *

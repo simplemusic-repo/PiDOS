@@ -11,5 +11,5 @@ LH CTMOUSE
 LH SHSUCDX /QQ /D:CDROM001
 ECHO.
 ECHO  PiDOS mit FreeDOS 1.4
-ECHO  CD DOOM, DOOM: Spiel   BENCH: Benchmarks   PDBENCH: Tempo   Strg+Esc: Menue
+ECHO  DOOM, DUKE: Spiele   BENCH: Benchmarks   PDBENCH: Tempo   Strg+Esc: Menue
 ECHO.
