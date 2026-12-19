@@ -410,7 +410,8 @@ build(disk_t *d, uint32_t *cyl)
     uint8_t *p = s + 446;
     p[1] = 1; p[2] = 1; p[3] = 0;
     p[4] = 6;
-    p[5] = heads - 1; p[6] = 63 | 0xC0; p[7] = 0xFF;
+    uint32_t end = d->sectors / (heads * 63) - 1;
+    p[5] = heads - 1; p[6] = 63 | (end >> 2 & 0xC0); p[7] = end;
     w32(p + 8, START);
     w32(p + 12, len);
     s[510] = 0x55; s[511] = 0xAA;

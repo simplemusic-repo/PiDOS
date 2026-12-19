@@ -1,0 +1,144 @@
+diff --git a/src/codegen/codegen.c b/src/codegen/codegen.c
+index ae12920..cd1ecf1 100644
+--- a/src/codegen/codegen.c
++++ b/src/codegen/codegen.c
+@@ -16,6 +16,8 @@
+ #include "386_common.h"
+ 
+ #include "codegen_accumulate.h"
++
++extern int pidos_turbo;
+ #include "codegen_allocator.h"
+ #include "codegen_backend.h"
+ #include "codegen_ir.h"
+@@ -120,6 +122,16 @@ uint32_t codegen_op_priced_pc;
+ void
+ codegen_timing_set(codegen_timing_t *timing)
+ {
++    /* PiDOS: the turbo has a timing of its own; NULL: choose again. */
++    extern int              pidos_turbo;
++    extern codegen_timing_t codegen_timing_turbo;
++    static codegen_timing_t *rated;
++
++    if (timing)
++        rated = timing;
++    timing = pidos_turbo ? &codegen_timing_turbo : rated;
++    if (!timing)
++        return;
+     codegen_timing_start       = timing->start;
+     codegen_timing_prefix      = timing->prefix;
+     codegen_timing_opcode      = timing->opcode;
+@@ -1698,7 +1710,7 @@ generate_call:
+         if (codegen_timing_jump_cycles)
+             jump_cycles = codegen_timing_jump_cycles();
+         else if (((op_table == x86_dynarec_opcodes) && ((opcode & 0xf0) == 0x70)) || ((op_table == x86_dynarec_opcodes_0f) && ((opcode & 0xf0) == 0x80)))
+-            jump_cycles = timing_bt; /*A Jcc taken: timing_bt more than the timing_bnt charged, as the interpreter (opJ*)*/
++            jump_cycles = pidos_turbo ? 0 : timing_bt; /*A Jcc taken: timing_bt more than the timing_bnt charged, as the interpreter (opJ*)*/
+ 
+         codegen_accumulate_jump(ir, -1, jump_cycles);
+         codegen_accumulate_flush(ir);
+diff --git a/src/cpu/cpu.c b/src/cpu/cpu.c
+index 326383f..a9683d6 100644
+--- a/src/cpu/cpu.c
++++ b/src/cpu/cpu.c
+@@ -427,8 +427,9 @@ static ATOMIC_INT cpu_turbo_button  = 1;  /* state of the turbo button, set by t
+ static void
+ cpu_select_clock(void)
+ {
++    extern uint32_t pidos_clock; /* PiDOS, Turbo 2: instead of the rated speed, 0: none. */
+     const CPU *base  = &cpu_f->cpus[cpu_effective];
+-    uint32_t   speed = base->rspeed / cpu_clock_divider;
++    uint32_t   speed = pidos_clock ? pidos_clock : base->rspeed / cpu_clock_divider;
+ 
+     if ((base->cpu_type < CPU_286) && (!cpu_turbo || !cpu_turbo_pressed) && (speed > CPU_XT_SLOW_SPEED))
+         speed = CPU_XT_SLOW_SPEED;
+@@ -444,8 +445,8 @@ cpu_select_clock(void)
+ 
+ /* Apply a change of the turbo state or the clock divider. Unlike cpu_set(),
+    this leaves the state of the CPU alone. */
+-static void
+-cpu_update_clock(void)
++void
++cpu_update_clock(void) /* PiDOS: also for the turbo. */
+ {
+     if ((cpu_f == NULL) || (cpu_s == NULL))
+         return;
+@@ -457,10 +458,15 @@ cpu_update_clock(void)
+     if (cpu_s->rspeed == old_speed)
+         return;
+ 
++    /* PiDOS: the buses keep their speed, whatever the turbo does. */
++    const uint32_t rated = cpu_f->cpus[cpu_effective].rspeed / cpu_clock_divider;
++    extern uint32_t pidos_clock;
++    const uint32_t core  = pidos_clock ? rated : cpu_s->rspeed;
++
+     if (cpu_s->multi)
+-        cpu_busspeed = cpu_s->rspeed / cpu_s->multi;
++        cpu_busspeed = core / cpu_s->multi;
+     else
+-        cpu_busspeed = cpu_s->rspeed;
++        cpu_busspeed = core;
+ 
+     cpu_update_waitstates();
+ 
+@@ -895,6 +901,10 @@ cpu_set(void)
+     }
+ 
+     cpu_inited = 1;
++    {
++        extern uint32_t pidos_clock;
++        pidos_clock = 0;
++    }
+     cpu_lapic_reset_all();
+     /* Register callbacks after CPU-owned reset so LAPIC sees a coherent owner. */
+     lapic_set_index_source(cpu_lapic_index_source);
+diff --git a/src/sound/snd_source.c b/src/sound/snd_source.c
+index 6d3ef07..2e30f9f 100644
+--- a/src/sound/snd_source.c
++++ b/src/sound/snd_source.c
+@@ -683,6 +683,16 @@ sound_source_get_pos_ptr(void *priv)
+     return (src == NULL) ? NULL : &src->pos;
+ }
+ 
++/* PiDOS: the CPU clock has changed, the sample rates have not. */
++void
++sound_source_speed_changed(void)
++{
++    for (sound_source_t *src = first_sound_source; src != NULL; src = src->next) {
++        if (src->latch)
++            src->latch = (uint64_t) ((double) TIMER_USEC * (1000000.0 / ((src->req_rate > 0.0) ? src->req_rate : (double) src->sample_rate)));
++    }
++}
++
+ /* How far into the current sample period the source's clock is, from 0
+    (the position has just advanced) to 1, for a card that needs sub-sample
+    timing, such as a one-bit output toggled faster than the sample rate. */
+diff --git a/src/sound/sound.c b/src/sound/sound.c
+index 8bde440..46a611e 100644
+--- a/src/sound/sound.c
++++ b/src/sound/sound.c
+@@ -1344,6 +1344,9 @@ sound_in_line_lead_us(void)
+ void
+ sound_speed_changed(void)
+ {
++    extern void sound_source_speed_changed(void);
++
++    sound_source_speed_changed();
+     sound_buf_len = sound_sample_rate / 50;
+ 
+     cd_poll_latch = (uint64_t) ((double) TIMER_USEC * (1000000.0 / (double) FREQ_44100));
+diff --git a/src/video/video.c b/src/video/video.c
+index 234cd36..2f2c01f 100644
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -656,8 +656,9 @@ video_timing_update(video_timing_t *timing)
+ {
+     const video_timings_t *desc = timing->desc;
+ 
++    extern int pidos_turbo; /* PiDOS: video memory does not slow the CPU down. */
+     timing->generation = video_timing_generation;
+-    if (!desc) {
++    if (!desc || pidos_turbo) {
+         timing->read_b = timing->read_w = timing->read_l = 0;
+         timing->write_b = timing->write_w = timing->write_l = 0;
+         return;

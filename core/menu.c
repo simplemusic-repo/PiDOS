@@ -17,7 +17,7 @@
 #endif
 
 extern const unsigned char pidos_font[256 * 16];
-pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0 };
+pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 0, 0 };
 
 #define T(de, en) (options.language ? (en) : (de))
 #define BLUE   0x0055AA
@@ -35,7 +35,8 @@ static char *root_path(const char *p, char *buf, size_t n) { snprintf(buf, n, "%
 static const struct { const char *name; int *v; int max; } ini[] = {
     { "language", &options.language, 1 }, { "hotkeys", &options.hotkeys, 1 }, { "showspeed", &options.speed, 1 },
     { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
-    { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 }
+    { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 },
+    { "turbo", &options.turbo, 2 }
 };
 
 void
@@ -131,14 +132,14 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
-enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER };
+enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO };
 static int  rows[32], nrows;
 static char message[100];
 
 static void
 build_rows(void)
 {
-    static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_OPTS + SET_MOUSE, -1 };
+    static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, R_TURBO, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_OPTS + SET_MOUSE, -1 };
     static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
@@ -183,6 +184,7 @@ row_label(int r)
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
+        case R_TURBO:     return "Turbo";
         case R_BORDER:    return T("Rand", "Border");
         case R_TONE:      return T("Testton", "Test tone");
         case R_VOL:       return T("Lautstärke", "Volume");
@@ -223,6 +225,10 @@ row_value(int r)
         case R_SHAPE: {
             static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
             return n[options.shape];
+        }
+        case R_TURBO: {
+            static const char *const de[] = { "Aus", "1: fester Takt", "2: so schnell es geht" }, *const en[] = { "Off", "1: fixed clock", "2: as fast as it goes" };
+            return T(de, en)[options.turbo];
         }
         case R_BORDER: {
             static const char *const de[] = { "Aus", "Schmal", "Breit" }, *const en[] = { "Off", "Narrow", "Wide" };
@@ -395,6 +401,7 @@ change(int r, int d)
             menu_action(ACT_TONE);
             snprintf(message, sizeof message, "%s", T("Jetzt sollte eine Sekunde lang ein Ton zu hören sein.", "You should hear a tone for one second now."));
             break;
+        case R_TURBO: options.turbo = wrap(options.turbo + d, 3); core_set_turbo(options.turbo); break;
         case R_BORDER: options.border = wrap(options.border + d, 3); break;
         case R_SHAPE: options.shape = wrap(options.shape + d, SHAPE_COUNT); break;
         case R_VOL:   options.volume += d; if (options.volume < 0) options.volume = 0; if (options.volume > 10) options.volume = 10; break;

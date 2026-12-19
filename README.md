@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.05). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.06). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -41,9 +41,23 @@ Start in DOS da, und was DOS speichert, liegt kurz darauf im Ordner. Starten kan
 von so einer Platte nicht, dafür ist Platte 1 da. Wird sie in DOS formatiert, kommen die
 Dateien in einen Ordner daneben (`...-alt1`).
 
+## Turbo
+
+Menü, PC, Turbo:
+
+- **Aus**: Tempo wie beim eingestellten Prozessor
+- **1: fester Takt**: jeder Befehl braucht nur einen Takt, der Grafikspeicher bremst nicht. Der Takt bleibt, wie er eingestellt ist. Ist das dem Pi zu viel, läuft der PC langsamer als in Echtzeit
+- **2: so schnell es geht**: wie 1, und der Takt richtet sich laufend danach, was der Pi schafft (25 bis 400 MHz). Der PC läuft immer in Echtzeit
+
+Musik, Ton und Uhr behalten ihr Tempo. Alte Programme, die mit Warteschleifen arbeiten,
+können mit Turbo zu schnell laufen oder mit "Runtime error 200" abbrechen: dann Aus wählen.
+
+*Pi-Tempo zeigen* (Menü, Bild) blendet drei Zeilen ein: PC = Tempo des PCs (soll 100 %),
+Pi = so viel seiner Zeit braucht der Pi dafür, mit Turbo auch den Takt.
+
 ## Geplant
 
-Zwei Turbo-Modi, mehr Tempo.
+Voodoo, mehr Tempo.
 
 ## Die Karte
 
@@ -70,7 +84,7 @@ Unter Linux (x86_64) mit git, curl, make, gcc, python3, mtools, parted und nasm:
 scripts/setup.sh            # Compiler, Circle, 86Box, SeaBIOS, Firmware
 scripts/build-kernel.sh
 scripts/make-freedos.py FD14LITE.img work/freedos/freedos.img   # auf Wunsch
-scripts/make-image.sh       # work/out/PiDOSv0.05.img
+scripts/make-image.sh       # work/out/PiDOSv0.06.img
 ```
 
 `FD14LITE.img` ist das LiteUSB-Image von [FreeDOS 1.4](https://www.freedos.org/download/).

@@ -259,8 +259,8 @@ void CKernel::Run (unsigned nCore) { ThreadsRun (nCore); }
 void CKernel::Info (char *pText, unsigned nSize)
 {
 	CString Text;
-	Text.Format ("%s   %u MHz   %u C   PC %d %%", CMachineInfo::Get ()->GetMachineName (),
-		     m_CPUThrottle.GetClockRate () / 1000000, m_CPUThrottle.GetTemperature (), pidos_core_speed ());
+	Text.Format ("%s  %u MHz  %u C  PC %d %%  Pi %d %%", CMachineInfo::Get ()->GetMachineName (),
+		     m_CPUThrottle.GetClockRate () / 1000000, m_CPUThrottle.GetTemperature (), pidos_core_speed (), pidos_core_load ());
 	strncpy (pText, Text, nSize - 1);
 	pText[nSize - 1] = 0;
 }
@@ -369,7 +369,11 @@ void CKernel::MainLoop (void)
 			if (!bMenu)
 			{
 				CString Speed;
-				if (options.speed && s_bRunning) Speed.Format ("Pi %3d%%", pidos_core_speed ());
+				if (options.speed && s_bRunning)
+				{
+					Speed.Format ("PC %3d%%\nPi %3d%%", pidos_core_speed (), pidos_core_load ());
+					if (options.turbo) { CString MHz; MHz.Format ("\n%3d MHz", pidos_core_mhz ()); Speed.Append (MHz); }
+				}
 				m_Display.SetCorner (Speed);
 			}
 			if (++nSeconds % 2 == 0) FilesSync ();

@@ -12,6 +12,7 @@
 #include <86box/runctl.h>
 #include <86box/mouse.h>
 #include "pidos.h"
+#include "menu.h"
 
 static void
 blit(int x, int y, int w, int h, monitor_t *monitor)
@@ -26,8 +27,10 @@ blit(int x, int y, int w, int h, monitor_t *monitor)
 int
 pidos_core_init(void)
 {
+    extern int   pidos_turbo;
     static char *argv[] = { "pidos", "-C", "pidos.cfg", NULL };
 
+    pidos_turbo = options.turbo;
     if (!pc_init(3, argv) || !pc_init_roms() || !pc_init_modules())
         return 0;
     video_setblit(blit);
@@ -36,6 +39,8 @@ pidos_core_init(void)
     runctl_thread_starting();
     return 1;
 }
+
+void turbo_pass(void);
 
 static void
 pass(void)
@@ -47,6 +52,7 @@ pass(void)
         last = now;
         pc_speed_tick();
     }
+    turbo_pass();
 }
 
 void pidos_core_run(void)   { runctl_thread_run_loop(pass); }

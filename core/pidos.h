@@ -48,6 +48,8 @@ void keyboard_input(int down, uint16_t scan);
 void pidos_mouse(int dx, int dy, int wheel, int buttons);
 int  pidos_core_init(void);                         /* settings, ROMs, hard reset; 0: no */
 void pidos_core_run(void);                          /* the PC, until it is switched off */
+int  pidos_core_load(void);                         /* percent of the time of one core of the Pi the PC needs */
+int  pidos_core_mhz(void);                          /* clock of the PC now */
 int  pidos_core_speed(void);                        /* percent of real time, -1: not known */
 #ifdef __cplusplus
 }

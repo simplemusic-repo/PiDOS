@@ -56,7 +56,7 @@ static bool GetPanel (unsigned *pWidth, unsigned *pHeight)
 }
 
 CDisplayPC::CDisplayPC (void)
-:	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_nBlink (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
+:	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_nBlink (0), m_nCornerOld (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
 	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nPage (0), m_nPages (0)
 {
 	m_Corner[0] = m_Status[0] = 0;
@@ -190,6 +190,16 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 	u8 *pDest = (u8 *) (uintptr) m_pFrameBuffer->GetBuffer ()
 		  + (size_t) (m_nPage * m_nHeight + (m_nHeight - m_nPicHeight) / 2) * nPitchOut
 		  + ((m_nWidth - m_nPicWidth) / 2 & ~3u) * 4;
+	if (m_nCornerOld)				// the picture does not cover the border
+	{
+		m_nCornerOld--;
+		unsigned z = m_nHeight >= 900 ? 2 : 1, x0 = (m_nWidth - 72 * z) & ~3u;
+		for (unsigned y = 8 * z; y < (8 + 3 * 18) * z; y++)
+		{
+			volatile u32 *p = (u32 *) ((u8 *) (uintptr) m_pFrameBuffer->GetBuffer () + (size_t) (m_nPage * m_nHeight + y) * nPitchOut) + x0;
+			for (unsigned x = 0; x < 64 * z; x++) p[x] = 0;
+		}
+	}
 	int Have[2] = { -1, -1 };
 	for (unsigned y = 0; y < m_nPicHeight; y++, pDest += nPitchOut)
 	{
@@ -210,19 +220,26 @@ extern "C" const u8 pidos_font[256 * 16];
 // beside the picture on a wide monitor, else over its corner
 void CDisplayPC::DrawCorner (u8 *pPage)
 {
-	const unsigned nChars = 8, z = m_nHeight >= 900 ? 2 : 1, w = nChars * 8 * z, h = 18 * z;
+	const unsigned nChars = 8, nLines = 3, z = m_nHeight >= 900 ? 2 : 1, w = nChars * 8 * z, h = nLines * 18 * z;
 	unsigned nPitch = m_pFrameBuffer->GetPitch (), x0 = (m_nWidth - w - 8 * z) & ~3u, y0 = 8 * z;
 	bool bBeside = (m_nWidth - m_nPicWidth) / 2 >= w + 8 * z;
 	if (!m_Corner[0] && !bBeside) return;
-	unsigned nLen = strlen (m_Corner);
+	u8 Text[nLines][nChars] = { { 0 } };
+	unsigned l = 0, c = 0;
+	for (const char *s = m_Corner; *s && l < nLines; s++)
+	{
+		if (*s == '\n') { l++; c = 0; }
+		else if (c < nChars) Text[l][c++] = *s;
+	}
 	for (unsigned y = 0; y < h; y++)
 	{
+		unsigned nLine = y / z / 18, r = y / z % 18;
+		if (!bBeside && nLine > l) break;		// covers no more of the picture than needed
 		u32 *p = (u32 *) (pPage + (y0 + y) * nPitch) + x0;
-		unsigned r = y / z;
 		for (unsigned x = 0; x < w; x++)
 		{
-			unsigned c = x / z / 8, b = x / z % 8;
-			bool bOn = c < nLen && r >= 1 && r < 17 && pidos_font[(u8) m_Corner[c] * 16 + r - 1] & 0x80 >> b;
+			unsigned b = x / z % 8;
+			bool bOn = r >= 1 && r < 17 && pidos_font[Text[nLine][x / z / 8] * 16 + r - 1] & 0x80 >> b;
 			p[x] = bOn ? 0xFFC040 : 0;
 		}
 	}
@@ -232,6 +249,7 @@ void CDisplayPC::SetCorner (const char *pText)
 {
 	if (strcmp (m_Corner, pText) == 0) return;
 	strncpy (m_Corner, pText, sizeof m_Corner - 1);
+	m_nCornerOld = m_nPages;
 	Redraw ();
 }
 

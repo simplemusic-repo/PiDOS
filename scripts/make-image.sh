@@ -5,6 +5,9 @@ set -euo pipefail
 . "$(dirname "$0")/env.sh"
 NAME=PiDOS${VERSION}
 OUT=$WORK/out; IMG=$OUT/$NAME.img; FW=$WORK/firmware
+for k in "$WORK"/build/rpi4/kernel8-rpi4.img; do	# no old kernel under a new name
+	grep -qa "PiDOS $VERSION" "$k" || { echo "$k is not $VERSION: build it first" >&2; exit 1; }
+done
 mkdir -p "$OUT"; rm -f "$IMG" "$OUT/$NAME.zip"
 truncate -s 260M "$IMG"
 parted -s "$IMG" mklabel msdos mkpart primary fat32 1MiB 100% set 1 boot on

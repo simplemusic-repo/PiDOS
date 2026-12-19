@@ -21,7 +21,7 @@ public:
 	void Update (void);			// core 0: shows a new picture if there is one
 	void Show (const u32 *pPixels, unsigned w, unsigned h);	// at once, instead of the PC
 	void Redraw (void);			// the last picture of the PC again
-	void SetCorner (const char *pText);	// small text at the top right, "" for none
+	void SetCorner (const char *pText);	// up to 3 lines of 8 characters at the top right
 	void Text (const char *pTitle, const char *pText);	// full screen message
 
 	unsigned GetWidth (void) const { return m_nWidth; }
@@ -39,7 +39,8 @@ private:
 	unsigned m_nBlink;
 	char m_Status[64];
 	CBcmFrameBuffer *m_pFrameBuffer;
-	char m_Corner[16];
+	char m_Corner[32];
+	unsigned m_nCornerOld;			// pages with an older text in the corner
 	unsigned m_nWidth, m_nHeight;		// of the screen
 	unsigned m_nPicWidth, m_nPicHeight;	// the 4:3 picture in it
 	unsigned m_nPanelWidth, m_nPanelHeight;	// form of the glass, 0: not known

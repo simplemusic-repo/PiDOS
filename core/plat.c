@@ -37,8 +37,8 @@ int          usb_activity;
 int          fixed_size_x = 640;
 int          fixed_size_y = 480;
 volatile int cpu_thread_run = 1;
-char         gl3_shader_file[1][512];
-char         vk_shader_file[512];
+char         gl3_shader_file[20][512];        /* as config.c declares them */
+char         vk_shader_file[20][512];
 joystick_state_t joystick_state[GAMEPORT_MAX][MAX_JOYSTICKS];
 
 /* files */
@@ -148,7 +148,15 @@ int strnicmp(const char *a, const char *b, size_t n)  { return strncasecmp(a, b,
 uint64_t plat_timer_read(void)          { return pidos_micros(); }
 uint64_t plat_get_ns(void)              { return pidos_micros() * 1000; }
 uint32_t plat_get_ticks(void)           { return (uint32_t) (pidos_micros() / 1000); }
-void     plat_delay_ms(uint32_t count)  { pidos_sleep_ms(count); }
+void
+plat_delay_ms(uint32_t count)
+{
+    extern uint64_t pidos_idle;
+    uint64_t        t = pidos_micros();
+
+    pidos_sleep_ms(count);
+    if (is_cpu_thread) pidos_idle += pidos_micros() - t;        /* for turbo.c */
+}
 
 /* memory */
 void *
