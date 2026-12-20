@@ -46,9 +46,18 @@ void CLogBuffer::Flush (void)
 	FIL File;
 	if (f_open (&File, LOG_FILE, FA_WRITE | FA_OPEN_APPEND) != FR_OK) return;
 	UINT nDone;
+	if (f_size (&File) > 16 * 1024 * 1024) { f_close (&File); m_bFile = false; return; }
 	f_write (&File, m_Buffer + m_nWritten, nUsed - m_nWritten, &nDone);
 	f_close (&File);
 	m_nWritten = nUsed;
+
+	if (nUsed < sizeof m_Buffer / 2) return;	// on the card: make room, keep the end for GetTail
+	m_Lock.Acquire ();
+	unsigned nKeep = m_nUsed - nUsed + 8192;
+	memmove (m_Buffer, m_Buffer + m_nUsed - nKeep, nKeep);
+	m_nUsed = nKeep;
+	m_nWritten = 8192;
+	m_Lock.Release ();
 }
 
 void CLogBuffer::GetTail (char *pText, unsigned nSize, unsigned nLines)

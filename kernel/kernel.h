@@ -30,6 +30,7 @@ public:
 	boolean Initialize (void);
 	void MainLoop (void);			// core 0
 	void Run (unsigned nCore) override;	// cores 1..3
+	void IPIHandler (unsigned nCore, unsigned nIPI) override;
 
 	void Message (const char *pTitle, const char *pText);
 	void ShowLog (const char *pTitle);

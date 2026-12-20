@@ -2,6 +2,7 @@
 // kernel.cpp
 //
 #include "kernel.h"
+#include "profile.h"
 #include "storage.h"
 #include "threads.h"
 #include "shot.h"
@@ -404,6 +405,12 @@ void CKernel::StartPC (void *)
 	s_bRunning = false;
 }
 
+void CKernel::IPIHandler (unsigned nCore, unsigned nIPI)
+{
+	if (nIPI == IPI_PROFILE) ProfileSample (nCore);
+	else CMultiCoreSupport::IPIHandler (nCore, nIPI);
+}
+
 void CKernel::MainLoop (void)
 {
 	TStorageProgress *pProgress = [] (const char *pText) { s_pThis->m_Display.Status (pText); };
@@ -431,6 +438,7 @@ void CKernel::MainLoop (void)
 		return;
 	}
 
+	if (m_LogBuffer.HasFile ()) ProfileStart ();
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
 	bool bBluetooth = strcmp (m_Options.GetAppOptionString ("bluetooth", "on"), "off") != 0;
 	bool bWLAN = strcmp (m_Options.GetAppOptionString ("wlan", "on"), "off") != 0;
@@ -485,6 +493,13 @@ void CKernel::MainLoop (void)
 				m_Logger.Write (From, LogNotice, "PC %d %%, %u pictures, drawing max %u us, %u MHz, %u C",
 						s_bRunning ? pidos_core_speed () : -1, m_Display.m_nShown, m_Display.m_nMaxUs,
 						m_CPUThrottle.GetClockRate () / 1000000, m_CPUThrottle.GetTemperature ());
+			if (nSeconds % 10 == 0 && m_LogBuffer.HasFile () && s_bRunning && !menu_is_open ())
+			{
+				char Text[400];
+				pidos_core_perf (Text, sizeof Text);
+				m_Logger.Write ("speed", LogNotice, "%s", Text);
+				ProfileLog (&m_Logger);
+			}
 			m_LogBuffer.Flush ();
 		}
 	}

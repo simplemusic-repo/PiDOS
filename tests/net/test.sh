@@ -13,14 +13,17 @@ ok "empty file" '[[ -f n2 && ! -s n2 ]]'
 ok "umlauts" 'cmp "Über Größe ß.txt" u2'
 ok "overwrite shorter" 's "cd hdd; put null.img big.img; put \"Über Größe ß.txt\" big.img; get big.img b3" >/dev/null; cmp b3 "Über Größe ß.txt"'
 s 'cd hdd; mkdir Disk; cd Disk; put null.img alt.txt' >/dev/null; touch ../busy; s 'cd hdd; get busy.img b6; put null.img busy.img' >/dev/null
-ok "folder that is a disk: new file yes, old one no" 's "cd hdd\\Disk; put big.img neu.img; get neu.img b5; put big.img alt.txt; rm alt.txt; ls" > o2; cmp b5 big.img; [[ $(grep -c 'SHARING\|WRITE_PROTECTED' o2) -ge 2 ]]'
+ok "folder that is a disk: new file yes, old one no" 's "cd hdd\\Disk; put big.img neu.img; get neu.img b5; put big.img alt.txt; rm alt.txt; ls" > o2; cmp b5 big.img; [[ $(grep -cE "SHARING|WRITE_PROTECTED" o2) -ge 2 ]]'
 ok "busy file refused" 's "cd hdd; put null.img busy.img; rm busy.img" | grep -q SHARING; s "cd hdd; get busy.img b4" >/dev/null; cmp b4 busy.img'
 rm ../busy; s "cd hdd; deltree Disk" >/dev/null
 ok "rename" 's "cd hdd; rename big.img Spiele\\klein.img; ls Spiele\\*" | grep -q klein.img'
 ok "folder not empty stays" 's "cd hdd; rmdir Spiele" | grep -q NOT_EMPTY'
 ok "delete" 's "cd hdd; deltree Spiele; rm null.img" >/dev/null; ! s "cd hdd; ls" | grep -q "Spiele\|null.img"'
-ok "root is safe" 's "mkdir Neu; rmdir hdd; put null.img x" >/dev/null; [[ $(s ls | grep -c " D ") = 7 ]]'
-ok "sys is hidden" '! s "cd sys; ls" | grep -q blocks\ of\ size; ! curl -s --noproxy "*" "http://$IP/api/list?dir=sys" | grep -q files'
+ok "root is safe" 's "mkdir Neu; rmdir hdd; put null.img x" >/dev/null; [[ $(s ls | grep -c " D ") = 8 ]]'
+printf 'geheim' > wlan.txt; printf 'zeile\n' > log.txt
+ok "of sys only the log" 's "cd sys; put log.txt; put wlan.txt; get log.txt l2; ls" > o3; cmp log.txt l2; ! s "cd sys; get wlan.txt w2" >/dev/null || ! [[ -e w2 ]]; ! grep -q " wlan.txt  " o3; grep -q " log.txt  " o3'
+ok "web: the log" '[[ $(curl -s --noproxy "*" "http://$IP/api/get?path=sys/log.txt") = zeile ]]; ! curl -s --noproxy "*" "http://$IP/api/get?path=sys/wlan.txt" | grep -q geheim'
+ok "web: sys is hidden" '! curl -s --noproxy "*" "http://$IP/api/list?dir=sys" | grep -q files'
 c() { curl -s --noproxy '*' -m 60 "$@"; }
 ok "web: upload" '[[ $(c -T big.img "http://$IP/api/up?path=cd/a.iso") = ok ]]'
 ok "web: download" 'c "http://$IP/api/get?path=cd/a.iso" -o w; cmp w big.img'

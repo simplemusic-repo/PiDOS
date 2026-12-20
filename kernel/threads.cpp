@@ -136,6 +136,13 @@ void pidos_yield (void)
 
 void pidos_rest (void) { pidos_yield (); s_nWaits[CMultiCoreSupport::ThisCore ()] = 0; }
 
+// wfe: the event stream wakes the core after 40 us at the latest (ThreadsRun)
+void pidos_nap (void)
+{
+	u64 nEnd = pidos_micros () + 20;
+	do { pidos_rest (); asm volatile ("wfe"); } while (pidos_micros () < nEnd);
+}
+
 static inline void GoOn (void) { s_nWaits[CMultiCoreSupport::ThisCore ()] = 0; }
 
 void pidos_sleep_ms (unsigned ms)

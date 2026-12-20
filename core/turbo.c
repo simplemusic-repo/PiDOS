@@ -86,6 +86,8 @@ set_turbo(void *arg)
 /* The Voodoo is too slow and the PC has to wait, as a real one does on its bus. That
    is no load of the PC's core, and its time goes on meanwhile: the game makes fewer
    pictures, but clock and sound stay right. */
+static uint64_t waited;         /* us in all */
+
 void
 pidos_waited(uint64_t *since)
 {
@@ -96,6 +98,7 @@ pidos_waited(uint64_t *since)
     *since = now;
     if (owed < 200 || !cpu_s) return;
     pidos_idle += owed;
+    waited += owed;
     pidos_passed_ns += owed * 1000ll;           /* the pacing has this time behind it */
     runctl_thread_quantum_done(owed);
     tsc += (uint64_t) owed * (cpu_s->rspeed / 1000) / 1000;
@@ -169,4 +172,63 @@ pidos_core_like(void)
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
         if (mhz < t[i].mhz) return t[i].name;
     return "Pentium 200+";
+}
+
+/* ---------------- for the log ---------------- */
+
+/* the names of the programs in the PC's memory, from DOS' list of memory blocks */
+static void
+programs(char *out, size_t max)
+{
+    out[0] = 0;
+    if (!ram || mem_size < 640) return;
+    for (uint32_t first = 0x50; first < 0x1000; first++) {
+        uint32_t seg = first;
+        int      n   = 0;
+        while (seg < 0xA000 && ram[seg * 16] == 'M' && n < 500) { seg += 1 + (ram[seg * 16 + 3] | ram[seg * 16 + 4] << 8); n++; }
+        if (n < 4 || seg >= 0xA000 || ram[seg * 16] != 'Z') continue;
+        for (seg = first; seg < 0xA000; ) {
+            const uint8_t *m = ram + seg * 16;
+            if ((uint32_t) (m[1] | m[2] << 8) == seg + 1 && m[16] == 0xCD && m[17] == 0x20) {      /* a program owns itself */
+                char   name[10];
+                size_t l = 0, have = strlen(out);
+                while (l < 8 && m[8 + l] > 32 && m[8 + l] < 127) { name[l] = m[8 + l]; l++; }
+                name[l] = 0;
+                if (l && have + l + 2 < max) snprintf(out + have, max - have, "%s%s", have ? " " : "", name);
+            }
+            if (*m != 'M') return;
+            seg += 1 + (m[3] | m[4] << 8);
+        }
+        return;
+    }
+}
+
+/* by core 0 every few seconds: how it has run since the last time */
+void
+pidos_core_perf(char *out, size_t max)
+{
+    extern int      pidos_voodoo_stats(uint32_t *frames, uint32_t *tris, uint64_t *pixels, uint32_t *busy);
+    extern uint32_t pidos_compiled;
+    static uint64_t last, idle, pixels, passed;
+    static uint32_t compiled, frames, tris, busy[2];
+    uint64_t        now = pidos_micros(), us = now - last, px = 0;
+    uint32_t        f = 0, t = 0, b[2] = { 0, 0 }, c = pidos_compiled;
+    uint64_t        i = pidos_idle;
+    uint64_t        p = waited;
+    char            dos[64];
+    int             n, card = pidos_voodoo_stats(&f, &t, &px, b);
+
+    if (!us) us = 1;
+    programs(dos, sizeof dos);
+    n = snprintf(out, max, "PC %d %%, Pi %d %%, %d MHz, Turbo %d, idle %d %%, compiled %u/s", runctl_speed(), load, pidos_core_mhz(), pidos_turbo,
+                 (int) ((i - idle) * 100 / us), (unsigned) ((uint64_t) (c - compiled) * 1000000 / us));
+    if (card && n < (int) max)
+        n += snprintf(out + n, max - n, "; Voodoo %u.%u pictures/s, %u triangles/s, %u.%u Mpixel/s, painters %u+%u %%, PC waits %d %%",
+                      (unsigned) ((uint64_t) (f - frames) * 1000000 / us), (unsigned) ((uint64_t) (f - frames) * 10000000 / us % 10),
+                      (unsigned) ((uint64_t) (t - tris) * 500000 / us),                   /* each painter counts them */
+                      (unsigned) ((uint32_t) (px - pixels) / us), (unsigned) ((uint64_t) (uint32_t) (px - pixels) * 10 / us % 10),
+                      (unsigned) ((uint64_t) (b[0] - busy[0]) * 100 / us), (unsigned) ((uint64_t) (b[1] - busy[1]) * 100 / us),
+                      (int) ((p - passed) * 100 / us));
+    if (n < (int) max) snprintf(out + n, max - n, "; DOS: %s", dos);
+    last = now; idle = i; compiled = c; frames = f; tris = t; pixels = px; busy[0] = b[0]; busy[1] = b[1]; passed = p;
 }

@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.13). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.14). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
@@ -59,7 +59,7 @@ Heimnetz:
 - Windows: `\\PIDOS\pidos`, Mac: `smb://pidos.local/pidos`. Benutzername beliebig, Kennwort `pidos`, im Menü änderbar
 - Im Browser unter der Adresse aus dem Menü, zum Hochladen, Herunterladen und Löschen. Diese Seite hat kein Kennwort, also nur im eigenen Netz benutzen
 
-Zu sehen sind `fdd`, `hdd`, `cd`, `roms` und `scr`. Was der PC gerade benutzt, läßt sich lesen, aber
+Zu sehen sind `fdd`, `hdd`, `cd`, `roms`, `scr` und von `sys` nur `log.txt`. Was der PC gerade benutzt, läßt sich lesen, aber
 nicht ändern. In einen Ordner, der als Festplatte eingebaut ist, können neue Dateien hinein. DOS sieht
 sie nach dem nächsten Start des PCs.
 
@@ -114,7 +114,7 @@ Laufwerk PIDOS am PC durch die Datei `data/pidos.cfg` von PIDOSBOOT ersetzen.
 
 ## Geplant
 
-Voodoo, mehr Tempo.
+Mehr Tempo, vor allem für die Voodoo.
 
 ## Die Karte
 
@@ -130,9 +130,16 @@ Nach dem ersten Start hat die Karte ein Laufwerk **PIDOS**:
 | `cd` | CDs (`.iso`, `.cue`) |
 | `roms` | ROM-Paket von 86Box, auf Wunsch |
 | `scr` | Bildschirmfotos |
-| `sys` | leere Datei `log.txt` anlegen, dann schreibt PiDOS ein Protokoll |
+| `sys` | leere Datei `log.txt` anlegen, dann schreibt PiDOS ein Protokoll, siehe *Protokoll* |
 
 `pidos.cfg` beschreibt den PC, im Format von 86Box. Das Menü schreibt diese Datei.
+
+## Protokoll
+
+Liegt beim Start eine Datei `sys/log.txt` auf dem Laufwerk PIDOS (leer genügt), schreibt PiDOS dort
+mit: was beim Start passiert, und im Betrieb alle 10 Sekunden Tempo, Takt, Voodoo, das laufende
+Programm und die Stellen, an denen die Kerne ihre Zeit verbringen. Jeder Start beginnt die Datei neu.
+Sie ist auch über das Netzwerk und im Browser zu holen. `tools/profile.py` zeigt die Namen der Stellen.
 
 ## Bauen
 

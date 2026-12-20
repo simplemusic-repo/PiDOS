@@ -26,6 +26,7 @@ void        pidos_picture(const uint32_t *pixels, unsigned pitch, unsigned w, un
 void       *pidos_malloc(size_t size);
 void        pidos_mfree(void *ptr);
 void        pidos_yield(void);
+void        pidos_nap(void);                        /* about 20 us with nothing to do */
 int         pidos_open(const char *path, int write, int create, int trunc);  /* -1: no */
 int         pidos_close(int fd);
 long        pidos_read(int fd, void *buf, size_t n);
@@ -56,6 +57,7 @@ extern int pidos_folder_mounts;                      /* counts up when folders a
 int  pidos_core_refresh(void);                      /* picture rate of the video card in thousandths of Hz, 0: not known */
 int  pidos_core_mhz(void);                          /* clock of the PC now */
 const char *pidos_core_like(void);                  /* the real processor that is about as fast, "" without turbo */
+void pidos_core_perf(char *text, size_t max);         /* how it runs since the last call, a line for the log */
 int  pidos_core_speed(void);                        /* percent of real time, -1: not known */
 #ifdef __cplusplus
 }

@@ -239,12 +239,16 @@ static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_roo
     }
     const char *r = out + 6;
     int ok = 0;
-    static const char *const roots[5] = { "fdd", "hdd", "cd", "roms", "scr" };
-    for (int k = 0; k < 5; k++) {
+    static const char *const roots[6] = { "fdd", "hdd", "cd", "roms", "scr", "sys" };
+    for (int k = 0; k < 6; k++) {
         const char *a = roots[k];
         int j = 0;
         while (a[j] && (r[j] | 32) == a[j]) j++;
         if (!a[j] && (r[j] == 0 || r[j] == '/')) { ok = 1; for (int q = 0; a[q]; q++) out[6 + q] = a[q]; }
+    }
+    if (ok && !strncmp(r, "sys/", 4)) {                              /* sys holds the WLAN's password too: only the log */
+        static const char log[] = "log.txt";
+        for (int j = 0; j < 8; j++) if ((r[4 + j] >= 'A' && r[4 + j] <= 'Z' ? r[4 + j] | 32 : r[4 + j]) != log[j]) { ok = 0; break; }
     }
     return ok ? 0 : -2;                                             /* -2: at the root, not one of the five */
 }
@@ -988,7 +992,7 @@ static uint32_t dir_entry(uint8_t *d, uint32_t room, int cls, const char *name, 
     return len;
 }
 
-static const char *const root_names[5] = { "fdd", "hdd", "cd", "roms", "scr" };
+static const char *const root_names[6] = { "fdd", "hdd", "cd", "roms", "scr", "sys" };
 
 static uint32_t do_query_directory(ctx_t *x)
 {
@@ -1011,7 +1015,7 @@ static uint32_t do_query_directory(ctx_t *x)
         h->nents = 0;
         if (h->kind == 0) {
             lst_t l = { 0, 0, 0 };
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 6; i++) {
                 char p[16] = "pidos/";
                 strcat(p, root_names[i]);
                 bm_file_t f;
@@ -1020,7 +1024,10 @@ static uint32_t do_query_directory(ctx_t *x)
             h->ents = l.e; h->nents = l.n;
         } else {
             lst_t l = { 0, 0, 0 };
-            bm_fat_list(h->path, list_cb, &l);
+            if (!strcmp(h->path, "pidos/sys")) {
+                bm_file_t f;
+                if (bm_fat_find("pidos/sys/log.txt", &f) == 0) { strcpy(f.name, "log.txt"); list_cb(&f, &l); }
+            } else bm_fat_list(h->path, list_cb, &l);
             h->ents = l.e; h->nents = l.n;
         }
         h->listed = 1;

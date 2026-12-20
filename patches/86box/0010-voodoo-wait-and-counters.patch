@@ -1,0 +1,104 @@
+--- a/src/video/vid_voodoo.c
++++ b/src/video/vid_voodoo.c
+@@ -298,6 +298,12 @@
+     return 0xffff;
+ }
+ 
++/* PiDOS (core/turbo.c, kernel/threads.cpp) */
++extern uint64_t pidos_micros(void);
++extern void     pidos_waited(uint64_t *since);
++extern void     pidos_nap(void);
++static int      pidos_asked, pidos_asked_at;
++
+ static uint32_t
+ voodoo_readl(uint32_t addr, void *priv)
+ {
+@@ -471,6 +477,24 @@
+ 
+                     if (!voodoo->voodoo_busy)
+                         voodoo_wake_fifo_thread(voodoo);
++
++                    /* PiDOS: a program that only asks again and again until the card is done.
++                       Rest a little each time, the PC's time goes on (core/turbo.c). */
++                    if ((busy || swap_count) && voodoo->wr_count == pidos_asked_at) {
++                        if (++pidos_asked > 8) {
++                            static uint64_t since;
++
++                            if (pidos_asked == 9 || pidos_micros() - since > 500)
++                                since = pidos_micros(); /* else the asking itself is waiting, too */
++                            if (!voodoo->voodoo_busy && fifo_entries)
++                                voodoo_wake_fifo_thread_now(voodoo);
++                            pidos_nap();
++                            pidos_waited(&since);
++                        }
++                    } else {
++                        pidos_asked    = 0;
++                        pidos_asked_at = voodoo->wr_count;
++                    }
+                 }
+                 break;
+ 
+@@ -1611,6 +1635,26 @@
+     return voodoo;
+ }
+ 
++/* PiDOS: what the card has done so far, for the log; 0: there is no card */
++static voodoo_t *pidos_card;
++
++int
++pidos_voodoo_stats(uint32_t *frames, uint32_t *tris, uint64_t *pixels, uint32_t *busy)
++{
++    const voodoo_t *v = pidos_card;
++
++    if (!v)
++        return 0;
++    *frames = v->frame_count;
++    *tris   = v->tri_count;
++    *pixels = 0;
++    for (int i = 0; i < 4; i++)
++        *pixels += (uint32_t) v->pixel_count[i];
++    busy[0] = v->render_time[0];
++    busy[1] = v->render_time[1];
++    return 1;
++}
++
+ void *
+ voodoo_init(const device_t *info)
+ {
+@@ -1623,6 +1667,7 @@
+ 
+     voodoo_set->voodoos[0]      = voodoo_card_init(info);
+     voodoo_set->voodoos[0]->set = voodoo_set;
++    pidos_card                  = voodoo_set->voodoos[0];
+ 
+     if (voodoo_set->nr_cards == 2) {
+         voodoo_set->voodoos[1] = voodoo_card_init(info);
+@@ -1773,6 +1818,7 @@
+ voodoo_close(void *priv)
+ {
+     voodoo_set_t *voodoo_set = (voodoo_set_t *) priv;
++    pidos_card = NULL;
+ 
+     if (voodoo_set->nr_cards == 2)
+         voodoo_card_close(voodoo_set->voodoos[1]);
+--- a/src/codegen/codegen_block.c
++++ b/src/codegen/codegen_block.c
+@@ -797,6 +797,9 @@
+ #endif
+ }
+ 
++/* PiDOS: pieces of code compiled so far, for the log */
++uint32_t pidos_compiled;
++
+ void
+ codegen_reset(void)
+ {
+@@ -1505,6 +1508,8 @@
+ void
+ codegen_block_start_recompile(codeblock_t *block)
+ {
++    pidos_compiled++;
++
+     page_t *page = &pages[block->phys >> 12];
+ 
+     if (!page->block)

@@ -29,6 +29,7 @@ void pidos_message(int f, const char *a, const char *b) { printf("[message%s] %s
 void pidos_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); printf("\n"); }
 void pidos_utime(const char *p, uint32_t s) { struct tm m = { .tm_year = (s >> 25) + 80, .tm_mon = (s >> 21 & 15) - 1, .tm_mday = s >> 16 & 31, .tm_hour = s >> 11 & 31, .tm_min = s >> 5 & 63, .tm_sec = (s & 31) * 2 };
   struct utimbuf u; u.actime = u.modtime = timegm(&m); utime(p, &u); }
+void pidos_nap(void) { usleep(20); }
 void pidos_yield(void) { usleep(100); }
 /* SLOWV=us: a slow Pi painting for the Voodoo */
 void pidos_rest(void) { static int us = -1; if (us < 0) us = getenv("SLOWV") ? atoi(getenv("SLOWV")) : 0; if (us) usleep(us); }
@@ -107,7 +108,7 @@ int main(int argc, char **argv)
             int found = 0; uint64_t end = pidos_micros() + atoi(s + 4) * 1000000ull;
             while (!found && pidos_micros() < end) { usleep(200000); found = text_there("Strg+Esc: Menue"); }
             printf("DOS: %s\n", found ? "yes" : "NO"); if (found) usleep(2000000 / times);
-        } else if (!strcmp(s, "save")) core_save(); else if (!strcmp(s, "speed")) printf("speed %d %%, load %d %%, %d MHz (%s), loudest sample %.3f\n", pidos_core_speed(), pidos_core_load(), pidos_core_mhz(), pidos_core_like(), loud);
+        } else if (!strcmp(s, "save")) core_save(); else if (!strcmp(s, "perf")) { char t[400]; pidos_core_perf(t, sizeof t); puts(t); } else if (!strcmp(s, "speed")) printf("speed %d %%, load %d %%, %d MHz (%s), loudest sample %.3f\n", pidos_core_speed(), pidos_core_load(), pidos_core_mhz(), pidos_core_like(), loud);
         else { uint64_t end = pidos_micros() + (uint64_t) (atof(s) * 1e6); while (pidos_micros() < end) usleep(end - pidos_micros() + 1); }
     }
     _exit(0);

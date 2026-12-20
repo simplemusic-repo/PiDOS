@@ -321,7 +321,7 @@ static const char page_html[] =
 "</style></head><body><header><b>PiDOS</b> &nbsp; <span id=\"t0\"></span></header><main>"
 "<div class=\"tabs\" id=\"tabs\"></div><div id=\"path\"></div>"
 "<div id=\"drop\"><span id=\"t1\"></span><input type=\"file\" id=\"fi\" multiple style=\"display:none\"><div class=\"bar\"><div id=\"bar\"></div></div></div>"
-"<div id=\"msg\"></div><p><button id=\"mk\"></button> <small id=\"free\"></small></p>"
+"<div id=\"msg\"></div><p><button id=\"mk\"></button> <small id=\"free\"></small> &nbsp; <small><a href=\"/api/get?path=sys/log.txt\" download=\"log.txt\" style=\"color:#ffd08a\">log.txt</a></small></p>"
 "<table><thead><tr><th id=\"h1\"></th><th id=\"h2\"></th><th></th></tr></thead><tbody id=\"list\"></tbody></table>"
 "</main><script>"
 "var en=false,root='hdd',dir='hdd';"
@@ -374,7 +374,7 @@ uint64_t bm_smb_unix_now(void)
 static int safe_path(const char *in, char *out, int max)
 {
     static const char *const roots[] = { "fdd", "hdd", "cd", "roms", "scr" };
-    int ok = 0;
+    int ok = !strcmp(in, "sys/log.txt");      /* nothing else of sys: the WLAN's password is there */
     for (int r = 0; r < 5; r++) {
         int l = (int)strlen(roots[r]);
         if (!strncmp(in, roots[r], (size_t)l) && (in[l] == 0 || in[l] == '/')) ok = 1;
