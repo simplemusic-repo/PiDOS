@@ -5,11 +5,11 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.17). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.18). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 
-- 486DX2-66 mit 16 MB RAM, Recompiler (JIT) für ARM64
+- 486DX2-66 mit 64 MB RAM (im Menü änderbar), Recompiler (JIT) für ARM64
 - freies BIOS ([SeaBIOS](https://www.seabios.org)): startet ohne weitere ROMs
 - Diskette, Festplatte und CD als Image-Datei
 - USB-Tastatur und USB-Maus (im PC als PS/2)
@@ -32,7 +32,8 @@ Strg+Esc, Strg+Tab und Druck lassen sich im Menü abschalten, wenn ein Programm 
 Menü, Bild, *Voodoo*: An, dann *Übernehmen*. Die Karte (Voodoo 1 oder 2, in ihren Einstellungen
 wählbar) rechnet auf zwei eigenen Kernen des Pi. Reicht deren Tempo nicht, zeigt das Spiel weniger
 Bilder, aber PC und Ton laufen normal weiter. `VDBENCH` in DOS zeigt, ob sie geht und wie schnell.
-DOS-Spiele brauchen ihre eigene 3dfx-Version. Mit EMM386 (Startmenü 2) läuft `VDBENCH` nicht.
+DOS-Spiele brauchen ihre eigene 3dfx-Version. Quake gibt es dafür als
+[QDOS](https://github.com/maraakate/qdos) (braucht 64 MB RAM). Mit EMM386 (Startmenü 2) läuft `VDBENCH` nicht.
 
 ## Bildfrequenz
 

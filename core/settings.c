@@ -506,7 +506,7 @@ static const struct { const char *name, *board, *family; int mhz, mb; const char
     { "486DX2  66 MHz, 16 MB",              "vli486sv2g", "i486dx2",      66, 16, "s3_86c805_vlb",   "sb16", 0, cmos_vli486sv2g },
     { "486DX4  100 MHz, 16 MB",             "vli486sv2g", "idx4",        100, 16, "s3_86c805_vlb",   "sb16", 0, cmos_vli486sv2g },
     { "Pentium 75 MHz, 16 MB",              "pt2000",     "pentium_p54c", 75, 16, "s3_trio64_pci",   "sb16", 0, cmos_pt2000 },
-    { "PiDOS   Turbo 2, 16 MB",              "pidos",      "i486dx2",      66, 16, "bochs_svga",      "sb16", 2, NULL },
+    { "PiDOS   Turbo 2, 64 MB",              "pidos",      "i486dx2",      66, 64, "bochs_svga",      "sb16", 2, NULL },
 };
 
 int         ready_count(void)     { return sizeof ready / sizeof ready[0]; }

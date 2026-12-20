@@ -7,7 +7,7 @@ static const char default_cfg[] =
     "cpu_multi = 2\n"
     "cpu_use_dynarec = 1\n"
     "fpu_type = internal\n"
-    "mem_size = 16384\n"
+    "mem_size = 65536\n"
     "\n"
     "[Video]\n"
     "gfxcard = bochs_svga\n"
