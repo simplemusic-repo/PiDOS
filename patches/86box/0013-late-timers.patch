@@ -1,0 +1,370 @@
+diff --git a/src/device/kbc_at_ctrl.c b/src/device/kbc_at_ctrl.c
+index 98ff2b0..b549c1d 100644
+--- a/src/device/kbc_at_ctrl.c
++++ b/src/device/kbc_at_ctrl.c
+@@ -3140,9 +3140,11 @@ kbc_at_init(const device_t *info)
+     dev->irq[1] = 12;
+ 
+     timer_add(&dev->kbc_poll_timer, kbc_at_poll, dev, 1);
++    timer_may_be_late(&dev->kbc_poll_timer, 500);
+     timer_add(&dev->pulse_cb, pulse_poll, dev, 0);
+ 
+     timer_add(&dev->kbc_dev_poll_timer, kbc_at_dev_poll, dev, 1);
++    timer_may_be_late(&dev->kbc_dev_poll_timer, 500);
+ 
+     timer_add(&dev->kbc_irq_timer, kbc_at_irq, dev, 0);
+ 
+diff --git a/src/include/86box/timer.h b/src/include/86box/timer.h
+index 00828e9..3ba546a 100644
+--- a/src/include/86box/timer.h
++++ b/src/include/86box/timer.h
+@@ -36,6 +36,7 @@ typedef struct pc_timer_t {
+     uint32_t ts_frac;
+     int    flags;  /* The flags are defined above. */
+     int    in_callback;
++    uint32_t late_us; /* PiDOS: how late it may run; in what was padding. */
+     double period; /* This is used for large period timers to count
+                       the microseconds and split the period. */
+ 
+@@ -62,6 +63,25 @@ extern void timer_disable(pc_timer_t *timer);
+ /*Process any pending timers*/
+ extern void timer_process(void);
+ 
++/*PiDOS: a timer whose work nobody sees before the next port access, such as a
++  sample position counting on, the refresh bit of port 61h or a line of the
++  picture, may run up to so many microseconds late. The processor is stopped
++  for the first timer that has to run; whatever is due by then runs with it,
++  in order and with its own time. Port accesses come through
++  timer_catch_up() first, so they find everything as if it had run on time.*/
++extern void timer_may_be_late(pc_timer_t *timer, uint32_t usec);
++/*For the callback of such a timer, which has several periods to catch up with:
++  as long as its next time stamp is before this one, nothing else comes first*/
++extern uint64_t timer_late_limit(void);
++/*timer_advance_u64() without timer_enable()*/
++static __inline void
++timer_advance_only(pc_timer_t *timer, uint64_t delay)
++{
++    timer->ts_integer += ((delay >> 32) & 0x80000000ULL) ? ((delay >> 32) | 0xffffffff00000000ULL) : (delay >> 32);
++    timer->ts_integer += ((uint32_t) (timer->ts_frac + (uint32_t) delay) < timer->ts_frac);
++    timer->ts_frac += (uint32_t) delay;
++}
++
+ /*Reset timer system*/
+ extern void timer_close(void);
+ extern void timer_init(void);
+@@ -186,6 +206,15 @@ timer_get_remaining_u64(pc_timer_t *timer)
+     return 0;
+ }
+ 
++extern pc_timer_t *timer_head;
++
++static __inline void
++timer_catch_up(void)
++{
++    if (timer_head && TIMER_LESS_THAN_VAL(timer_head, (uint64_t) tsc) && !timer_cb_active)
++        timer_process();
++}
++
+ /*Set timer callback function*/
+ static __inline void
+ timer_set_callback(pc_timer_t *timer, void (*callback)(void *priv))
+diff --git a/src/io.c b/src/io.c
+index 083f482..20c839c 100644
+--- a/src/io.c
++++ b/src/io.c
+@@ -513,6 +513,8 @@ inb(uint16_t port)
+     io_t   *p;
+ #endif
+ 
++    timer_catch_up();
++
+     io_port = port;
+     io_cycle = 1;
+     io_cycle_smi = 0;
+@@ -550,6 +552,8 @@ outb(uint16_t port, uint8_t val)
+     uint8_t qfound = 0;
+ #endif
+ 
++    timer_catch_up();
++
+     cpu_pc98_io_wait(port, 1);
+     io_port = port;
+     io_cycle = 1;
+@@ -617,6 +621,8 @@ inw(uint16_t port)
+ #endif
+     uint8_t  ret8[2];
+ 
++    timer_catch_up();
++
+     cpu_pc98_io_wait(port, 2);
+     io_port = port;
+     io_cycle = 1;
+@@ -715,6 +721,8 @@ outw(uint16_t port, uint16_t val)
+     uint8_t qfound = 0;
+ #endif
+ 
++    timer_catch_up();
++
+     cpu_pc98_io_wait(port, 2);
+     io_port = port;
+     io_cycle = 1;
+@@ -800,6 +808,8 @@ inl(uint16_t port)
+     uint8_t  qfound = 0;
+ #endif
+ 
++    timer_catch_up();
++
+     cpu_pc98_io_wait(port, 4);
+     io_port = port;
+     io_cycle = 1;
+@@ -924,6 +934,8 @@ outl(uint16_t port, uint32_t val)
+     uint8_t qfound = 0;
+ #endif
+ 
++    timer_catch_up();
++
+     cpu_pc98_io_wait(port, 4);
+     io_port = port;
+     io_cycle = 1;
+diff --git a/src/pit_fast.c b/src/pit_fast.c
+index 856ad15..eb85ea6 100644
+--- a/src/pit_fast.c
++++ b/src/pit_fast.c
+@@ -130,6 +130,9 @@ pitf_ctr_set_out_func(void *data, int counter_id, void (*func)(int new_out, int
+     ctrf_t *ctr = &pit->counters[counter_id];
+ 
+     ctr->out_func = func;
++    /*All it does is turn bit 4 of port 61h over*/
++    if (func == pit_refresh_timer_at)
++        timer_may_be_late(&ctr->timer, 1000);
+ }
+ 
+ void
+@@ -348,6 +351,20 @@ pitf_over(ctrf_t *ctr, void *priv)
+                 timer_advance_u64(&ctr->timer, (uint64_t) (0xffff * ctr->pit_const));
+             break;
+         case 2: /*Rate generator*/
++            /*PiDOS: the refresh, all periods up to now in one go*/
++            if (ctr->using_timer && ctr->timer.late_us && (ctr->out_func == pit_refresh_timer_at)) {
++                const uint64_t limit = timer_late_limit();
++
++                do {
++                    ctr->count += l;
++                    timer_advance_only(&ctr->timer, (uint64_t) (l * ctr->pit_const));
++                    pit_refresh_timer_at(0, ctr->out, pit);
++                    pit_refresh_timer_at(1, 0, pit);
++                } while (limit && ((int64_t) (ctr->timer.ts_integer - limit) < 0));
++                ctr->out = 1;
++                timer_enable(&ctr->timer);
++                break;
++            }
+             ctr->count += l;
+             if (ctr->using_timer)
+                 timer_advance_u64(&ctr->timer, (uint64_t) (l * ctr->pit_const));
+diff --git a/src/sound/snd_source.c b/src/sound/snd_source.c
+index 2e30f9f..0a07fed 100644
+--- a/src/sound/snd_source.c
++++ b/src/sound/snd_source.c
+@@ -363,6 +363,16 @@ sound_source_gain_factor(const int gain)
+     return pow(10.0, (double) gain / 20.0);
+ }
+ 
++static void __attribute__((optimize("O3")))
++sound_source_clip(int16_t *__restrict out, const int32_t *__restrict in, const int n)
++{
++    for (int c = 0; c < n; c++) {
++        const int32_t v = (in[c] > 32767) ? 32767 : in[c];
++
++        out[c] = (int16_t) ((v < -32768) ? -32768 : v);
++    }
++}
++
+ static void
+ sound_source_block(sound_source_t *src, const int frames)
+ {
+@@ -379,6 +389,13 @@ sound_source_block(sound_source_t *src, const int frames)
+     if ((src->cls != 0) && (frames == src->buffer_size))
+         sound_source_class_tap(src);
+ 
++    /* PiDOS: without a gain there is nothing to calculate with doubles */
++    if (src->gain == 0) {
++        sound_source_clip(src->buf16, src->buf, frames * 2);
++        sound_source_give_buffer(src, src->buf16, frames);
++        return;
++    }
++
+     const int    gained = (src->gain != 0);
+     const double factor = gained ? sound_source_gain_factor(src->gain) : 1.0;
+ 
+@@ -433,9 +450,16 @@ sound_source_poll(void *priv)
+ {
+     sound_source_t *src = (sound_source_t *) priv;
+ 
+-    timer_advance_u64(&src->timer, src->latch);
++    /* PiDOS: all the samples up to now in one go (timer_may_be_late()) */
++    const uint64_t limit = timer_late_limit();
+ 
++    timer_advance_only(&src->timer, src->latch);
+     src->pos++;
++    while ((src->pos < src->buffer_size) && ((int64_t) (src->timer.ts_integer - limit) < 0) && limit) {
++        timer_advance_only(&src->timer, src->latch);
++        src->pos++;
++    }
++    timer_enable(&src->timer);
+ 
+     if (src->pos == src->buffer_size) {
+         sound_source_block(src, src->buffer_size);
+@@ -535,6 +559,7 @@ sound_source_init(const device_t *info)
+     src->latch              = (uint64_t) ((double) TIMER_USEC * (1000000.0 / (double) src->sample_rate));
+ 
+     timer_add(&src->timer, sound_source_poll, src, 1);
++    timer_may_be_late(&src->timer, 1000);
+ 
+     sound_source_alloc_buffers(src);
+     sound_source_do_init(src);
+@@ -634,6 +659,7 @@ sound_source_add_unmerged(const int sample_rate, const int frames,
+     sound_source_identify(src);
+ 
+     timer_add(&src->timer, sound_source_poll, src, 1);
++    timer_may_be_late(&src->timer, 1000);
+ 
+     return src;
+ }
+diff --git a/src/timer.c b/src/timer.c
+index 21b0b42..246bcc1 100644
+--- a/src/timer.c
++++ b/src/timer.c
+@@ -21,8 +21,51 @@ pc_timer_t *timer_head = NULL;
+ /* Are we initialized? */
+ int timer_inited = 0;
+ 
++/* timer_process() is running, and sets the target at its end. */
++static int timer_processing = 0;
++
+ static void timer_advance_ex(pc_timer_t *timer, int start);
+ 
++/* When the processor has to stop for the timers: the list is in the order they
++   are due, and a late one counts with the last moment it may run. */
++static void
++timer_new_target(void)
++{
++    uint64_t target = timer_head->ts_integer;
++
++    if (timer_head->late_us) {
++        target += (timer_head->late_us * TIMER_USEC) >> 32;
++        for (const pc_timer_t *timer = timer_head->next; timer; timer = timer->next) {
++            uint64_t last;
++
++            if ((int64_t) (timer->ts_integer - target) >= 0)
++                break;
++            last = timer->ts_integer + (timer->late_us ? ((timer->late_us * TIMER_USEC) >> 32) : 0);
++            if ((int64_t) (last - target) < 0)
++                target = last;
++        }
++    }
++    timer_target = target;
++}
++
++uint64_t
++timer_late_limit(void)
++{
++    const pc_timer_t *timer = timer_head;
++
++    if (!timer_processing)
++        return 0;
++    while (timer && timer->late_us && ((int64_t) (timer->ts_integer - (uint64_t) tsc) <= 0))
++        timer = timer->next;
++    return (timer && ((int64_t) (timer->ts_integer - (uint64_t) tsc) <= 0)) ? timer->ts_integer : ((uint64_t) tsc + 1);
++}
++
++void
++timer_may_be_late(pc_timer_t *timer, uint32_t usec)
++{
++    timer->late_us = usec;
++}
++
+ void
+ timer_enable(pc_timer_t *timer)
+ {
+@@ -40,7 +83,7 @@ timer_enable(pc_timer_t *timer)
+     if (!timer_head) {
+         timer_head = timer;
+         timer->next = timer->prev = NULL;
+-        timer_target = timer_head->ts_integer;
++        timer_new_target();
+         return;
+     }
+ 
+@@ -57,10 +100,10 @@ timer_enable(pc_timer_t *timer)
+             timer_node->prev = timer;
+             if (timer->prev)
+                 timer->prev->next = timer;
+-            else {
++            else
+                 timer_head = timer;
+-                timer_target = timer_head->ts_integer;
+-            }
++            if (!timer_processing && ((int64_t) (timer->ts_integer - timer_target) < 0))
++                timer_new_target();
+             return;
+         }
+ 
+@@ -71,6 +114,8 @@ timer_enable(pc_timer_t *timer)
+         if (!timer_node->next) {
+             timer_node->next = timer;
+             timer->prev = timer_node;
++            if (!timer_processing && ((int64_t) (timer->ts_integer - timer_target) < 0))
++                timer_new_target();
+             return;
+         }
+ 
+@@ -115,9 +160,12 @@ timer_remove_head(void)
+ void
+ timer_process(void)
+ {
++    const int was_processing = timer_processing;
++
+     if (!timer_head)
+         return;
+ 
++    timer_processing = 1;
+     while (1) {
+         pc_timer_t *timer = timer_head;
+ 
+@@ -148,7 +196,8 @@ timer_process(void)
+         }
+     }
+ 
+-    timer_target = timer_head->ts_integer;
++    timer_processing = was_processing;
++    timer_new_target();
+ }
+ 
+ void
+@@ -288,7 +337,6 @@ timer_set_new_tsc(uint64_t new_tsc)
+     }
+ 
+     timer = timer_head;
+-    timer_target = new_tsc + (int64_t)(timer_get_ts_int(timer_head) - (uint64_t)tsc);
+ 
+     while (timer) {
+         int64_t offset_from_current_tsc = (int64_t)(timer_get_ts_int(timer) - (uint64_t)tsc);
+@@ -298,4 +346,5 @@ timer_set_new_tsc(uint64_t new_tsc)
+     }
+ 
+     tsc = new_tsc;
++    timer_new_target();
+ }
+diff --git a/src/video/vid_svga.c b/src/video/vid_svga.c
+index 812cc5d..e8462ce 100644
+--- a/src/video/vid_svga.c
++++ b/src/video/vid_svga.c
+@@ -2113,6 +2113,8 @@ svga_init(const device_t *info, svga_t *svga, void *priv, int memsize,
+     svga_debug_add();
+ 
+     timer_add(&svga->timer, svga_poll, svga, 1);
++    /* PiDOS: some eight lines; a port access still finds the beam in place */
++    timer_may_be_late(&svga->timer, 250);
+ 
+     if (svga->monitor == video_primary_monitor)
+         svga_pri = svga;

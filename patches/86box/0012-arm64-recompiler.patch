@@ -1,0 +1,1786 @@
+diff --git a/src/codegen/codegen.c b/src/codegen/codegen.c
+index b9ebf85..dcc1dc4 100644
+--- a/src/codegen/codegen.c
++++ b/src/codegen/codegen.c
+@@ -1282,6 +1282,51 @@ codegen_op_ends_block(const OpFn *op_table, uint8_t opcode, uint32_t fetchdat)
+     return 0;
+ }
+ 
++#if defined(CODEGEN_BACKEND_HAS_BLOCK_LINK) && (defined(__aarch64__) || defined(_M_ARM64))
++/*Instructions whose compiled code may change, without a C function, what the
++  short way from block to block takes as settled: the TF, IF, a segment
++  register, CR0, the x87 control word*/
++static int
++codegen_changes_link_state(const OpFn *op_table, uint8_t opcode, uint32_t fetchdat)
++{
++    const uint8_t reg = (fetchdat >> 3) & 7;
++    const int     mem = (fetchdat & 0xc0) != 0xc0;
++
++    if ((op_table == x86_dynarec_opcodes) || (op_table == x86_dynarec_opcodes_REPE) || (op_table == x86_dynarec_opcodes_REPNE)) {
++        switch (opcode) {
++            case 0x07: case 0x17: case 0x1f:                       /*POP sreg*/
++            case 0x8e:                                             /*MOV sreg*/
++            case 0x9a: case 0xca: case 0xcb: case 0xea:            /*far CALL, RETF, JMP*/
++            case 0x9d:                                             /*POPF*/
++            case 0xc4: case 0xc5:                                  /*LES, LDS*/
++            case 0xcc: case 0xcd: case 0xce: case 0xcf:            /*INT, IRET*/
++            case 0xf1: case 0xf4: case 0xfa: case 0xfb:            /*HLT, CLI, STI*/
++                return 1;
++            case 0xff:
++                return (reg == 3) || (reg == 5);
++            default:
++                return 0;
++        }
++    }
++    if (op_table == x86_dynarec_opcodes_0f) {
++        switch (opcode) {
++            case 0xa1: case 0xa9:                                  /*POP FS, GS*/
++            case 0xb2: case 0xb4: case 0xb5:                       /*LSS, LFS, LGS*/
++                return 1;
++            default:
++                return (opcode < 0x10) || ((opcode & 0xf0) == 0x20) || ((opcode & 0xf0) == 0x30) || (opcode == 0xaa);
++        }
++    }
++    if ((op_table == x86_dynarec_opcodes_d9_a16) || (op_table == x86_dynarec_opcodes_d9_a32))
++        return mem && ((reg == 4) || (reg == 5));                  /*FLDENV, FLDCW*/
++    if ((op_table == x86_dynarec_opcodes_db_a16) || (op_table == x86_dynarec_opcodes_db_a32))
++        return !mem && (reg == 4);                                 /*FNINIT*/
++    if ((op_table == x86_dynarec_opcodes_dd_a16) || (op_table == x86_dynarec_opcodes_dd_a32))
++        return mem && ((reg == 4) || (reg == 6));                  /*FRSTOR, FNSAVE*/
++    return 0;
++}
++#endif
++
+ void
+ codegen_generate_call(uint8_t opcode, OpFn op, uint32_t fetchdat, uint32_t new_pc, uint32_t old_pc)
+ {
+@@ -1630,6 +1675,10 @@ generate_call:
+     codegen_instructions[block->ins].op_32     = last_op_32;
+     codegen_instructions[block->ins].TOP       = cpu_state.TOP;
+     codegen_instructions[block->ins].first_uop = ir->wr_pos;
++#if defined(CODEGEN_BACKEND_HAS_BLOCK_LINK) && (defined(__aarch64__) || defined(_M_ARM64))
++    if (codegen_changes_link_state(op_table, opcode, fetchdat))
++        uop_STORE_PTR_IMM_8(ir, &cpu_state.link_key, 0);
++#endif
+     /*The interpreter reads from the second page before this instruction does
+       anything; what it reads later, the handlers' marks walk for. A LOCK
+       reads on to the opcode it applies to (14 bytes past it at most), and
+diff --git a/src/codegen/codegen_backend_arm64.c b/src/codegen/codegen_backend_arm64.c
+index abb04c9..ff5e370 100644
+--- a/src/codegen/codegen_backend_arm64.c
++++ b/src/codegen/codegen_backend_arm64.c
+@@ -81,14 +81,21 @@ static void *codegen_ss_charged[EXIT_CHARGED_SS];
+ codegen_link_slot_t codegen_link_slots[BLOCK_SIZE][CODEGEN_LINK_SLOTS];
+ #    endif
+ #    ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++int codegen_link_entry_offset;
+ static void *codegen_link_rout;
+ /*The block epilogue that returns X0 as it is*/
+ static void *codegen_link_miss_rout;
+ /*Exits emitted so far for the block being compiled; each gets its own slot*/
+ static int link_site;
+-/*The routine's branch to the set lookup, and where that comes back to*/
++/*The routine's branch to the set lookup*/
+ static uint32_t *link_set_branch;
+-static uint8_t  *link_set_return;
++/*The short way (build_link_fast_routine), and its branch to the long one*/
++static void     *codegen_link_fast_rout;
++/*The same for an exit that always goes to one address*/
++static void     *codegen_link_direct_rout;
++static uint32_t *link_slow_branch;
++/*Where the long way goes on a hit*/
++static void     *codegen_link_hit_rout;
+ #    endif
+ 
+ host_reg_def_t codegen_host_reg_list[CODEGEN_HOST_REGS] = {
+@@ -1948,6 +1955,172 @@ _Static_assert(offsetof(x86seg, seg) == offsetof(x86seg, access) + 2 && !(offset
+ _Static_assert(T_FLAG == (1 << 8) && I_FLAG == (1 << 9) && CODEBLOCK_BYTE_MASK == (1 << 5), "flag bits tested by number");
+ _Static_assert(BLOCK_SIZE <= 0x10000, "block numbers and codeblock_hash entries are compared as 16 bits");
+ 
++#        define CPU_OFFSET(field) rep_state_offset(&cpu_state.field)
++
++/*Every call of a C function from compiled code comes through here: a BL with
++  X16 = the function. The function may raise an event, move a timer or load a
++  segment, so the next change of block takes the long way; and it may read
++  the TSC, which the short way leaves behind: it is brought to what the long
++  way would have left at the last change of block.*/
++static void
++build_link_call_routine(codeblock_t *block)
++{
++    uint8_t  *start_data;
++    void     *rout;
++    uint32_t *sync;
++
++    codegen_alloc(block, 256);
++    start_data = block_write_data;
++    rout       = &block_write_data[block_pos];
++    host_arm64_LDRB_IMM_W(block, REG_X17, REG_CPUSTATE, CPU_OFFSET(link_key));
++    sync = host_arm64_CBNZ_SHORT_(block, REG_X17);
++    host_arm64_BR(block, REG_X16);
++
++    host_arm64_short_branch_set_offset(sync, &block_write_data[block_pos]);
++    host_arm64_STP_PREIDX_X(block, REG_X0, REG_X1, REG_XSP, -16);
++    host_arm64_STRB_IMM(block, REG_WZR, REG_CPUSTATE, CPU_OFFSET(link_key));
++    host_arm64_MOVX_IMM(block, REG_X17, (uint64_t) &cycles_old);
++    host_arm64_LDR_IMM_W(block, REG_W0, REG_X17, 0);
++    host_arm64_LDR_IMM_W(block, REG_W1, REG_CPUSTATE, CPU_OFFSET(link_cycles));
++    host_arm64_STR_IMM_W(block, REG_W1, REG_X17, 0);
++    host_arm64_SUB_REG(block, REG_W0, REG_W0, REG_W1, 0);
++    host_arm64_MOVX_IMM(block, REG_X17, (uint64_t) &tsc);
++    host_arm64_LDR_IMM_X(block, REG_X1, REG_X17, 0);
++    host_arm64_ADDX_REG_UXTW(block, REG_X1, REG_X1, REG_W0);
++    host_arm64_STR_IMM_Q(block, REG_X1, REG_X17, 0);
++    host_arm64_MOVX_IMM(block, REG_X17, (uint64_t) &tsc_old);
++    host_arm64_STR_IMM_Q(block, REG_X1, REG_X17, 0);
++    host_arm64_LDP_POSTIDX_X(block, REG_X0, REG_X1, REG_XSP, 16);
++    host_arm64_BR(block, REG_X16);
++    if (block_write_data != start_data)
++        fatal("build_link_call_routine - routine does not fit in one allocator block\n");
++    codegen_link_call_rout = rout;
++}
++
++/*The short way from one block to the next, with X0 = the exit's slot: the
++  long way (build_link_routine) has found the slot in order in this epoch
++  (codegen_link_slot_t.key), and no C function has run since it was last
++  taken, so no event, segment, mode or translation can have changed. Left to
++  look at are pc, the target block, the next timer (cpu_state.link_limit),
++  its dirty bits and TOP. The TSC is left where it is: tsc, tsc_old and
++  cycles_old stay as at the last long way, and the difference in cycles is
++  added there, by the C loop or by build_link_call_routine().
++
++  The long way took 95 instructions, and every few instructions of a program
++  end a block: a quarter of all that Quake executed.*/
++static void
++build_link_fast_routine(codeblock_t *block)
++{
++    uint8_t  *start_data;
++    uint32_t *slow[5];
++    uint32_t *same;
++    uint32_t *keep[2];
++    uint32_t *second;
++    uint8_t  *second_done;
++    uint8_t  *found;
++    int       offset;
++
++    codegen_alloc(block, 400);
++    start_data = block_write_data;
++
++    codegen_link_fast_rout = &block_write_data[block_pos];
++    host_arm64_LDR_IMM_W(block, REG_W2, REG_CPUSTATE, CPU_OFFSET(pc));
++    host_arm64_LDR_IMM_W(block, REG_W3, REG_CPUSTATE, CPU_OFFSET(seg_cs.base));
++    host_arm64_LDP_IMM_X(block, REG_X5, REG_X15, REG_X0, LINK_SLOT(exit_pc));
++    host_arm64_LDR_IMM_X(block, REG_X6, REG_X0, LINK_SLOT(key));
++    host_arm64_LDR_IMM_X(block, REG_X7, REG_CPUSTATE, CPU_OFFSET(link_key));
++    host_arm64_ORRX_REG(block, REG_X4, REG_X2, REG_X3, 32);
++    host_arm64_CMPX_REG(block, REG_X5, REG_X4);
++    host_arm64_CCMPX_REG_EQ(block, REG_X6, REG_X7, 0);
++    slow[0] = host_arm64_BNE_SHORT_(block);
++    found   = &block_write_data[block_pos];
++    /*W8 = gen (with status and npxc above it)*/
++    host_arm64_LDP_IMM_X(block, REG_X16, REG_X8, REG_X0, LINK_SLOT(block));
++    host_arm64_LDP_IMM_X(block, REG_X10, REG_X13, REG_X0, LINK_SLOT(page_mask));
++    host_arm64_LDR_IMM_W(block, REG_W14, REG_CPUSTATE, CPU_OFFSET(_cycles));
++    host_arm64_LDR_IMM_W(block, REG_W11, REG_CPUSTATE, CPU_OFFSET(link_limit));
++    host_arm64_LDR_IMM_W(block, REG_W4, REG_X16, offsetof(codeblock_t, link_gen));
++    host_arm64_LDR_IMM_X(block, REG_X13, REG_X13, 0);
++    host_arm64_LDRH_IMM(block, REG_W9, REG_X0, LINK_SLOT(top_mask));
++    host_arm64_LDR_IMM_W(block, REG_W12, REG_CPUSTATE, CPU_OFFSET(TOP));
++    host_arm64_CMP_REG(block, REG_W14, REG_W11);
++    slow[1] = host_arm64_BLE_SHORT_(block);
++    host_arm64_CMP_REG(block, REG_W4, REG_W8);
++    slow[2] = host_arm64_BNE_SHORT_(block);
++    host_arm64_LDR_IMM_X(block, REG_X3, REG_X0, LINK_SLOT(page_mask2));
++    host_arm64_TSTX_REG(block, REG_X13, REG_X10);
++    slow[3] = host_arm64_BNE_SHORT_(block);
++    /*TOP may have bits set above the three that count*/
++    host_arm64_EOR_REG_LSR(block, REG_W10, REG_W12, REG_W9, 8);
++    host_arm64_AND_REG(block, REG_W10, REG_W10, REG_W9, 0);
++    host_arm64_TST_IMM(block, REG_W10, 7);
++    slow[4] = host_arm64_BNE_SHORT_(block);
++    second  = host_arm64_CBNZ_SHORT_(block, REG_X3);
++    second_done = &block_write_data[block_pos];
++    host_arm64_STR_IMM_W(block, REG_W14, REG_CPUSTATE, CPU_OFFSET(link_cycles));
++    host_arm64_BR(block, REG_X15);
++
++    /*The block reaches into a second chunk, of this page or the next*/
++    host_arm64_short_branch_set_offset(second, &block_write_data[block_pos]);
++    host_arm64_LDR_IMM_X(block, REG_X4, REG_X0, LINK_SLOT(dirty_mask2));
++    host_arm64_LDR_IMM_X(block, REG_X4, REG_X4, 0);
++    host_arm64_TSTX_REG(block, REG_X4, REG_X3);
++    host_arm64_short_branch_set_offset(host_arm64_BEQ_SHORT_(block), second_done);
++    for (int c = 0; c < 5; c++)
++        host_arm64_short_branch_set_offset(slow[c], &block_write_data[block_pos]);
++    link_slow_branch = host_arm64_B_(block);
++
++    /*Always the same pc, and CS is the block's own, or the key is gone*/
++    codegen_link_direct_rout = &block_write_data[block_pos];
++    host_arm64_LDR_IMM_X(block, REG_X6, REG_X0, LINK_SLOT(key));
++    host_arm64_LDR_IMM_X(block, REG_X7, REG_CPUSTATE, CPU_OFFSET(link_key));
++    host_arm64_LDR_IMM_X(block, REG_X15, REG_X0, LINK_SLOT(entry));
++    host_arm64_CMPX_REG(block, REG_X6, REG_X7);
++    host_arm64_short_branch_set_offset(host_arm64_BEQ_SHORT_(block), found);
++    host_arm64_B(block, link_slow_branch);
++
++    /*The long way's hit, everything in order: X1 = the slot, X11 = tsc,
++      W14 = cycles, X15 = the entry, X16 = the target block. From here on
++      the short way may be taken, until cycles reach link_limit*/
++    link_adrp    = host_arm64_ADRP_in_range((uintptr_t) &timer_target) && host_arm64_ADRP_in_range((uintptr_t) &codegen_link_epoch);
++    link_pool_nr = 0;
++
++    codegen_link_hit_rout = &block_write_data[block_pos];
++    offset = link_addr(block, REG_X7, &timer_target);
++    host_arm64_LDR_IMM_X(block, REG_X7, REG_X7, offset);
++    offset = link_addr(block, REG_X3, &codegen_link_epoch);
++    host_arm64_LDR_IMM_W(block, REG_W3, REG_X3, offset);
++    host_arm64_LDR_IMM_W(block, REG_W4, REG_X1, LINK_SLOT(state));
++    host_arm64_LDR_IMM_X(block, REG_X5, REG_X1, LINK_SLOT(key));
++    host_arm64_SUBX_REG(block, REG_X7, REG_X7, REG_X11);
++    host_arm64_SUBX_REG(block, REG_X7, REG_X14, REG_X7);
++    host_arm64_CMPX_IMM(block, REG_X7, 0);
++    host_arm64_CSEL_GT(block, REG_W7, REG_W7, REG_WZR);
++    host_arm64_ORRX_REG(block, REG_X6, REG_X3, REG_X4, 32);
++    host_arm64_STR_IMM_W(block, REG_W7, REG_CPUSTATE, CPU_OFFSET(link_limit));
++    host_arm64_STR_IMM_W(block, REG_W14, REG_CPUSTATE, CPU_OFFSET(link_cycles));
++    host_arm64_STR_IMM_Q(block, REG_X6, REG_CPUSTATE, CPU_OFFSET(link_key));
++    host_arm64_CMPX_REG(block, REG_X5, REG_X6);
++    same = host_arm64_BEQ_SHORT_(block);
++    /*Not for a target with more to look at: the entry check's dirty words, runs
++      still to count*/
++    host_arm64_LDR_IMM_X(block, REG_X5, REG_X16, offsetof(codeblock_t, chk_dirty));
++    keep[0] = host_arm64_CBNZ_SHORT_(block, REG_X5);
++    host_arm64_LDRH_IMM(block, REG_W5, REG_X16, offsetof(codeblock_t, used));
++    host_arm64_CMP_IMM(block, REG_W5, 1);
++    keep[1] = host_arm64_BNE_SHORT_(block);
++    host_arm64_STR_IMM_Q(block, REG_X6, REG_X1, LINK_SLOT(key));
++    host_arm64_short_branch_set_offset(same, &block_write_data[block_pos]);
++    for (int c = 0; c < 2; c++)
++        host_arm64_short_branch_set_offset(keep[c], &block_write_data[block_pos]);
++    host_arm64_BR(block, REG_X15);
++
++    if (link_pool_nr)
++        link_pool_emit();
++    if (block_write_data != start_data)
++        fatal("build_link_fast_routine - routine does not fit in one allocator block\n");
++}
++
+ /*Entered by a branch from the end of a block, with X0 = the block's slot
+   pair and X29 = &cpu_state. Repeats what exec386_dynarec() and
+   exec386_dynarec_dyn() do between that block and the next one, assuming
+@@ -2013,6 +2186,7 @@ build_link_routine(codeblock_t *block)
+     link_pool_nr = 0;
+ 
+     codegen_link_rout = &block_write_data[block_pos];
++    host_arm64_branch_set_offset(link_slow_branch, codegen_link_rout);
+ 
+     /*X1 = the exit's slot, whose exit_pc and exit_cs must match cpu_state.pc
+       and the CS base and whose entry must be set; X15 = its entry;
+@@ -2025,7 +2199,6 @@ build_link_routine(codeblock_t *block)
+     host_arm64_MOVX_REG(block, REG_X1, REG_X0, 0);
+     host_arm64_CMPX_REG(block, REG_X5, REG_X4);
+     key_miss        = host_arm64_BNE_SHORT_(block);
+-    link_set_return = &block_write_data[block_pos];
+     link_bases_load(block);
+     miss[nr_miss++] = host_arm64_CBZ_SHORT_(block, REG_X15);
+ 
+@@ -2208,7 +2381,7 @@ build_link_routine(codeblock_t *block)
+     host_arm64_LDRH_IMM(block, REG_W4, REG_X16, offsetof(codeblock_t, used));
+     host_arm64_CMP_IMM(block, REG_W4, 1);
+     used_set = host_arm64_BNE_SHORT_(block);
+-    host_arm64_BR(block, REG_X15);
++    host_arm64_B(block, codegen_link_hit_rout);
+ 
+     /*Miss: the block's own epilogue, X0 still the slots. codegen_exit_rout
+       past its X0 = 0 is that epilogue.*/
+@@ -2241,7 +2414,7 @@ build_link_routine(codeblock_t *block)
+     host_arm64_LDRB_IMM_W(block, REG_W4, REG_X16, offsetof(codeblock_t, runs_left));
+     host_arm64_MOV_REG_LSR(block, REG_W4, REG_W4, 1);
+     host_arm64_STRB_IMM(block, REG_W4, REG_X16, offsetof(codeblock_t, runs_left));
+-    host_arm64_BR(block, REG_X15);
++    host_arm64_B(block, codegen_link_hit_rout);
+ 
+     /*get_phys() cache miss: it would store the full address in
+       get_phys_virt, and translate through readlookup2[] with paging on or
+@@ -2317,8 +2490,10 @@ build_link_routine(codeblock_t *block)
+ }
+ 
+ _Static_assert(offsetof(codegen_link_slot_t, set) == 86 && offsetof(codegen_link_slot_t, page_mask) == 88
+-                   && sizeof(codegen_link_slot_t) == 104 && sizeof(codegen_link_set_t) == 320,
+-               "the set lookup copies a slot as the words below, and finds a set as 320 * its number");
++                   && offsetof(codegen_link_slot_t, key) == 104
++                   && offsetof(codegen_link_slot_t, page_mask2) == 120
++                   && sizeof(codegen_link_slot_t) == 136 && sizeof(codegen_link_set_t) == 448,
++               "the set lookup copies a slot as the words below, and finds a set as 448 * its number");
+ #        define LINK_SET_E(n) ((int) offsetof(codegen_link_set_t, e[n]))
+ 
+ /*Entered from the link routine when the slot's key does not match, with X0 =
+@@ -2357,7 +2532,8 @@ build_link_set_routine(codeblock_t *block)
+     host_arm64_LDRH_IMM(block, REG_W3, REG_X0, LINK_SLOT(set));
+     no_set = host_arm64_CBZ_SHORT_(block, REG_W3);
+     link_addr_exact(block, REG_X5, codegen_link_sets);
+-    host_arm64_ADD_REG(block, REG_W3, REG_W3, REG_W3, 2);
++    host_arm64_MOV_REG(block, REG_W6, REG_W3, 3);
++    host_arm64_SUB_REG(block, REG_W3, REG_W6, REG_W3, 0);
+     host_arm64_MOV_REG(block, REG_W3, REG_W3, 6);
+     host_arm64_ADDX_REG_UXTW(block, REG_X5, REG_X5, REG_W3);
+ 
+@@ -2418,8 +2594,16 @@ build_link_set_routine(codeblock_t *block)
+     host_arm64_STP_IMM_X(block, REG_X14, REG_X16, REG_X10, 64);
+     host_arm64_STR_IMM_Q(block, REG_X17, REG_X10, 80);
+     host_arm64_STP_IMM_X(block, REG_X1, REG_X4, REG_X10, 88);
+-    host_arm64_MOVX_REG(block, REG_X1, REG_X0, 0);
+-    host_arm64_B(block, link_set_return);
++    host_arm64_LDP_IMM_X(block, REG_X3, REG_X5, REG_X10, 104);
++    host_arm64_LDP_IMM_X(block, REG_X6, REG_X7, REG_X0, 104);
++    host_arm64_STP_IMM_X(block, REG_X3, REG_X5, REG_X0, 104);
++    host_arm64_STP_IMM_X(block, REG_X6, REG_X7, REG_X10, 104);
++    host_arm64_LDP_IMM_X(block, REG_X3, REG_X5, REG_X10, 120);
++    host_arm64_LDP_IMM_X(block, REG_X6, REG_X7, REG_X0, 120);
++    host_arm64_STP_IMM_X(block, REG_X3, REG_X5, REG_X0, 120);
++    host_arm64_STP_IMM_X(block, REG_X6, REG_X7, REG_X10, 120);
++    /*The slot holds the key now: from the start, the short way first*/
++    host_arm64_B(block, codegen_link_fast_rout);
+ 
+     miss_dest = &block_write_data[block_pos];
+     host_arm64_B(block, codegen_link_miss_rout);
+@@ -2493,6 +2677,11 @@ codegen_backend_init(void)
+     block->head_mem_block = codegen_allocator_allocate(NULL, block_current);
+     block->data           = codeblock_allocator_get_ptr(block->head_mem_block);
+     block_write_data      = block->data;
++    codegen_link_call_rout = NULL;
++#    ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++    /*First of all: the calls in the routines below go through it*/
++    build_link_call_routine(block);
++#    endif
+     build_loadstore_routines(block);
+ 
+     codegen_fp_round = &block_write_data[block_pos];
+@@ -2563,6 +2752,7 @@ codegen_backend_init(void)
+     }
+ 
+ #    ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++    build_link_fast_routine(block);
+     build_link_routine(block);
+     build_link_set_routine(block);
+ #    endif
+@@ -2662,6 +2852,7 @@ void
+ codegen_backend_prologue(codeblock_t *block)
+ {
+     block_pos = BLOCK_START;
++    codegen_cold_start();
+ 
+     /*Entry code*/
+ 
+@@ -2675,6 +2866,7 @@ codegen_backend_prologue(codeblock_t *block)
+     host_arm64_MOVX_IMM(block, REG_CPUSTATE, (uint64_t) &cpu_state);
+ 
+ #    ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++    codegen_link_entry_offset = block_pos - BLOCK_START;
+     link_site = 0;
+ #    endif
+ #    ifdef CODEGEN_BACKEND_HAS_ENTRY_CHECK
+@@ -2698,11 +2890,13 @@ codegen_backend_prologue(codeblock_t *block)
+ void
+ codegen_link_exit(codeblock_t *block)
+ {
+-    codegen_link_slot_t *slot = &codegen_link_slots[get_block_nr(block)][link_site++ % CODEGEN_LINK_SLOTS];
++    /*The last slot is shared by what is left*/
++    const int            site = (link_site < CODEGEN_LINK_SLOTS) ? link_site++ : (CODEGEN_LINK_SLOTS - 1);
++    codegen_link_slot_t *slot = &codegen_link_slots[get_block_nr(block)][site];
+ 
+     codegen_alloc(block, 20);
+     host_arm64_MOVX_IMM(block, REG_X0, (uint64_t) (uintptr_t) slot);
+-    host_arm64_B(block, codegen_link_rout);
++    host_arm64_B(block, (codegen_pc_is_const && (site < (CODEGEN_LINK_SLOTS - 1))) ? codegen_link_direct_rout : codegen_link_fast_rout);
+ }
+ #    endif
+ 
+@@ -2712,7 +2906,7 @@ codegen_backend_epilogue(codeblock_t *block)
+ #    ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
+     if (codegen_block_link) {
+         codegen_link_exit(block);
+-        codegen_lazy_stubs_emit(block);
++        codegen_cold_stubs(block);
+         codegen_allocator_written(block_write_data, block_pos);
+         codegen_allocator_clean_blocks(block->head_mem_block);
+         return;
+@@ -2726,7 +2920,7 @@ codegen_backend_epilogue(codeblock_t *block)
+     host_arm64_LDP_POSTIDX_X(block, REG_X29, REG_X30, REG_XSP, 16);
+     host_arm64_RET(block, REG_X30);
+ 
+-    codegen_lazy_stubs_emit(block);
++    codegen_cold_stubs(block);
+     codegen_allocator_written(block_write_data, block_pos);
+     codegen_allocator_clean_blocks(block->head_mem_block);
+ }
+diff --git a/src/codegen/codegen_backend_arm64.h b/src/codegen/codegen_backend_arm64.h
+index d105699..61947a5 100644
+--- a/src/codegen/codegen_backend_arm64.h
++++ b/src/codegen/codegen_backend_arm64.h
+@@ -62,6 +62,18 @@ void codegen_lazy_stubs_emit(codeblock_t *block);
+    back before those branches (CMP_IMM_JZ_DEST, FCMP_JWITHIN_DEST), and makes
+    the no-wait FERR# call unconditionally. */
+ #define CODEGEN_BACKEND_HAS_COLD_REGION
++/* PiDOS: the cold regions and the lazy stubs go to allocator blocks of their
++   own, so that the code that runs lies close together: a tenth fewer misses
++   in an instruction cache of 48 KB (Quake, simulated). */
++#define CODEGEN_BACKEND_HAS_COLD_OUTLINE
++void  codegen_cold_start(void);
++void *codegen_cold_enter(codeblock_t *block, void *branch);
++int   codegen_cold_active(void);
++void  codegen_cold_side(codeblock_t *block, uint32_t *branch);
++void  codegen_cold_leave(codeblock_t *block, int rejoin);
++void  codegen_cold_stubs(codeblock_t *block);
++uint32_t *codegen_cold_site(codeblock_t *block, uint32_t *branch, uint8_t **base);
++void  codegen_cold_site_set(uint32_t *cond, void *dest, uint8_t *base, int *veneers);
+ 
+ /* Blocks jump straight to their successor when nothing between them needs
+    the C loop (codegen_link.h). The option below adds work to every loop
+diff --git a/src/codegen/codegen_backend_arm64_ops.c b/src/codegen/codegen_backend_arm64_ops.c
+index 27ebaf9..a2ffcf4 100644
+--- a/src/codegen/codegen_backend_arm64_ops.c
++++ b/src/codegen/codegen_backend_arm64_ops.c
+@@ -341,10 +341,13 @@ imm_is_movn16(uint32_t imm_data)
+ 
+ static void codegen_allocate_new_block(codeblock_t *block);
+ 
++/*How far the allocator block being written may be filled*/
++static int code_max = BLOCK_MAX;
++
+ static inline void
+ codegen_addlong(codeblock_t *block, uint32_t val)
+ {
+-    if (block_pos >= (BLOCK_MAX - 4))
++    if (block_pos >= (code_max - 4))
+         codegen_allocate_new_block(block);
+     *(uint32_t *) &block_write_data[block_pos] = val;
+     block_pos += 4;
+@@ -369,10 +372,188 @@ codegen_allocate_new_block(codeblock_t *block)
+     block_write_data = new_ptr;
+ }
+ 
++/*The other write position: of the cold code while the hot code is written and
++  the other way round. NULL: the block has no cold code yet*/
++static uint8_t *other_write_data;
++static int      other_pos;
++/*The cold code is being written*/
++static int      cold_now;
++/*The end of a block of cold code is kept for veneers: a B for each single-word
++  branch to a stub that turns out to lie out of its reach (codegen_cold_site)*/
++#define COLD_VENEERS 30
++#define COLD_MAX     (BLOCK_MAX - (COLD_VENEERS * 4))
++static uint8_t *cold_base;
++static int      cold_sites;
++
++void
++codegen_cold_start(void)
++{
++    other_write_data = NULL;
++    cold_now         = 0;
++    code_max         = BLOCK_MAX;
++    cold_base        = NULL;
++}
++
++static void
++cold_swap(void)
++{
++    uint8_t  *data = block_write_data;
++    const int pos  = block_pos;
++
++    block_write_data = other_write_data;
++    block_pos        = other_pos;
++    other_write_data = data;
++    other_pos        = pos;
++    cold_now ^= 1;
++    code_max = cold_now ? COLD_MAX : BLOCK_MAX;
++}
++
++int
++codegen_cold_active(void)
++{
++    return cold_now;
++}
++
++static void
++cold_first(codeblock_t *block)
++{
++    if (!other_write_data) {
++        other_write_data = codeblock_allocator_get_ptr(codegen_allocator_allocate(block->head_mem_block, get_block_nr(block)));
++        other_pos        = 0;
++    }
++}
++
++/*branch: the B of a template that has just been written and is to lead to a
++  stub. If a block of cold code is in reach, the stub or a veneer in there
++  will be too, and the branch takes one word. Returns it, with *base = that
++  block, or NULL if the template has to stay*/
++uint32_t *
++codegen_cold_site(codeblock_t *block, uint32_t *branch, uint8_t **base)
++{
++    uint32_t *cond = branch - 1;
++    uint8_t  *here;
++
++    if (cold_now || ((uint8_t *) branch != &block_write_data[block_pos - 4]))
++        return NULL;
++    if (((*cond & 0xff000010u) != OPCODE_BCOND) && ((*cond & 0xfe000000u) != OPCODE_CBZ))
++        return NULL;
++    cold_first(block);
++    here = other_write_data;
++    if (here != cold_base) {
++        cold_base  = here;
++        cold_sites = 0;
++    }
++    if ((cold_sites >= COLD_VENEERS) || !codegen_allocator_can_branch_imm19((uint8_t *) cond, here) || !codegen_allocator_can_branch_imm19((uint8_t *) cond, here + BLOCK_MAX))
++        return NULL;
++    *base = here;
++    cold_sites++;
++    *cond = ((*cond & 0xff000010u) == OPCODE_BCOND) ? (OPCODE_BCOND | ((*cond & 0xf) ^ 1)) : ((*cond ^ (1u << 24)) & ~0x00ffffe0u);
++    block_pos -= 4;
++    return cond;
++}
++
++/*veneers: how many the block at base has so far*/
++void
++codegen_cold_site_set(uint32_t *cond, void *dest, uint8_t *base, int *veneers)
++{
++    if (!codegen_allocator_can_branch_imm19((uint8_t *) cond, dest)) {
++        uint32_t *veneer = (uint32_t *) (base + COLD_MAX + (*veneers)++ * 4);
++
++        *veneer = OPCODE_B | OFFSET26((int) ((uintptr_t) dest - (uintptr_t) veneer));
++        codegen_allocator_written(base, BLOCK_MAX);
++        dest = veneer;
++    }
++    *cond |= OFFSET19((int) ((uintptr_t) dest - (uintptr_t) cond));
++}
++
++/*branch: the B of the template (B.cond over it) that has just been written and
++  leads over the region. The condition now leads to the region, and the hot code
++  goes on right behind it*/
++void *
++codegen_cold_enter(codeblock_t *block, void *branch)
++{
++    uint32_t *opcode = (uint32_t *) branch;
++    uint8_t  *dest;
++
++    cold_first(block);
++    /*Room for the branch to it, so that dest is where the region starts*/
++    if (other_pos >= (COLD_MAX - 16)) {
++        cold_swap();
++        codegen_allocate_new_block(block);
++        cold_swap();
++    }
++    dest = &other_write_data[other_pos];
++    if (codegen_allocator_can_branch_imm19((uint8_t *) (opcode - 1), dest)) {
++        opcode[-1] = (opcode[-1] & ~0x00ffffe0u) | OFFSET19((int) ((uintptr_t) dest - (uintptr_t) (opcode - 1)));
++        block_pos -= 4;
++    } else {
++        opcode[-1] ^= 1;
++        opcode[0]  = OPCODE_B | OFFSET26((int) ((uintptr_t) dest - (uintptr_t) opcode));
++    }
++    cold_swap();
++    return dest;
++}
++
++/*The way off the hot code for what is written next, until codegen_cold_leave:
++  branch is a B.cond (host_arm64_BEQ_SHORT_ and the like) some instructions
++  back, with everything of the way that does not take it written already*/
++void
++codegen_cold_side(codeblock_t *block, uint32_t *branch)
++{
++    uint8_t *dest;
++
++    cold_first(block);
++    if (other_pos >= (COLD_MAX - 16)) {
++        cold_swap();
++        codegen_allocate_new_block(block);
++        cold_swap();
++    }
++    dest = &other_write_data[other_pos];
++    if (codegen_allocator_can_branch_imm19((uint8_t *) branch, dest))
++        *branch |= OFFSET19((int) ((uintptr_t) dest - (uintptr_t) branch));
++    else {
++        /*Out of its reach, which is 1 MB: over a B in the hot code*/
++        codegen_alloc(block, 12);
++        if (!codegen_allocator_can_branch_imm19((uint8_t *) branch, &block_write_data[block_pos + 4]))
++            fatal("codegen_cold_side - branch out of range\n");
++        *(uint32_t *) &block_write_data[block_pos] = OPCODE_B | OFFSET26(8);
++        *branch |= OFFSET19((int) ((uintptr_t) &block_write_data[block_pos + 4] - (uintptr_t) branch));
++        *(uint32_t *) &block_write_data[block_pos + 4] = OPCODE_B | OFFSET26((int) ((uintptr_t) dest - (uintptr_t) &block_write_data[block_pos + 4]));
++        block_pos += 8;
++    }
++    cold_swap();
++}
++
++/*rejoin: the region goes on where the hot code does*/
++void
++codegen_cold_leave(codeblock_t *block, int rejoin)
++{
++    if (rejoin) {
++        codegen_alloc(block, 4);
++        *(uint32_t *) &block_write_data[block_pos] = OPCODE_B | OFFSET26((int) ((uintptr_t) &other_write_data[other_pos] - (uintptr_t) &block_write_data[block_pos]));
++        block_pos += 4;
++    }
++    cold_swap();
++}
++
++/*The lazy stubs at the block's end: with the cold code, if there is any*/
++void
++codegen_cold_stubs(codeblock_t *block)
++{
++    if (other_write_data) {
++        cold_swap();
++        codegen_lazy_stubs_emit(block);
++        codegen_allocator_written(block_write_data, block_pos);
++        cold_swap();
++        other_write_data = NULL;
++    } else
++        codegen_lazy_stubs_emit(block);
++}
++
+ void
+ codegen_alloc(codeblock_t *block, int size)
+ {
+-    if (block_pos >= (BLOCK_MAX - size))
++    if (block_pos >= (code_max - size))
+         codegen_allocate_new_block(block);
+ }
+ 
+@@ -687,6 +868,17 @@ host_arm64_CBZ_(codeblock_t *block, int reg)
+     return (uint32_t *) &block_write_data[block_pos - 4];
+ }
+ 
++/*The second word of a branch that turned out to need one: given back if
++  nothing has been written behind it*/
++static void
++branch_free(uint32_t *opcode, const void *dest)
++{
++    if (((uint8_t *) opcode == &block_write_data[block_pos - 4]) && (dest != (const void *) (opcode + 1)))
++        block_pos -= 4;
++    else
++        *opcode = OPCODE_NOP;
++}
++
+ void
+ host_arm64_branch_set_offset(uint32_t *opcode, void *dest)
+ {
+@@ -712,7 +904,7 @@ host_arm64_branch_set_offset(uint32_t *opcode, void *dest)
+             int      offset19 = (int) ((uintptr_t) dest - (uintptr_t) cond_opcode);
+ 
+             *cond_opcode = OPCODE_BCOND | (cond & 0xfu) | OFFSET19(offset19);
+-            *opcode      = OPCODE_NOP;
++            branch_free(opcode, dest);
+             return;
+         } else {
+             void *veneer = codegen_allocator_veneer(cond_src, dest);
+@@ -722,7 +914,7 @@ host_arm64_branch_set_offset(uint32_t *opcode, void *dest)
+                 int      offset19 = (int) ((uintptr_t) veneer - (uintptr_t) cond_opcode);
+ 
+                 *cond_opcode = OPCODE_BCOND | (cond & 0xfu) | OFFSET19(offset19);
+-                *opcode      = OPCODE_NOP;
++                branch_free(opcode, dest);
+                 return;
+             }
+         }
+@@ -741,7 +933,7 @@ host_arm64_branch_set_offset(uint32_t *opcode, void *dest)
+             int      offset14 = (int) ((uintptr_t) dest - (uintptr_t) cond_opcode);
+ 
+             *cond_opcode = (flipped & ~0x0007ffe0u) | OFFSET14(offset14);
+-            *opcode      = OPCODE_NOP;
++            branch_free(opcode, dest);
+             return;
+         }
+     }
+@@ -757,7 +949,7 @@ host_arm64_branch_set_offset(uint32_t *opcode, void *dest)
+             int      offset19 = (int) ((uintptr_t) dest - (uintptr_t) cond_opcode);
+ 
+             *cond_opcode = (flipped & ~0x00ffffe0u) | OFFSET19(offset19);
+-            *opcode      = OPCODE_NOP;
++            branch_free(opcode, dest);
+             return;
+         }
+     }
+@@ -1054,6 +1246,25 @@ host_arm64_CCMN_IMM_CS(codeblock_t *block, int src_n_reg, uint32_t imm_data, int
+     codegen_addlong(block, OPCODE_CCMN_IMM | (imm_data << 16) | CSEL_COND(COND_CS) | Rn(src_n_reg) | nzcv);
+ }
+ /*64-bit CCMP: the flags of src_n_reg compared with src_m_reg when EQ holds, else nzcv*/
++void
++host_arm64_CCMP_REG_EQ(codeblock_t *block, int src_n_reg, int src_m_reg, int nzcv)
++{
++    codegen_addlong(block, OPCODE_CCMP_REG | CSEL_COND(COND_EQ) | Rn(src_n_reg) | Rm(src_m_reg) | nzcv);
++}
++
++void
++host_arm64_CCMNX_IMM_EQ(codeblock_t *block, int src_n_reg, uint32_t imm_data, int nzcv)
++{
++    codegen_addlong(block, OPCODE_CCMN_IMM | (1u << 31) | (imm_data << 16) | CSEL_COND(COND_EQ) | Rn(src_n_reg) | nzcv);
++}
++
++/*EOR Wd, Wn, Wm, LSR #shift*/
++void
++host_arm64_EOR_REG_LSR(codeblock_t *block, int dst_reg, int src_n_reg, int src_m_reg, int shift)
++{
++    codegen_addlong(block, 0x4a400000 | (shift << 10) | Rd(dst_reg) | Rn(src_n_reg) | Rm(src_m_reg));
++}
++
+ void
+ host_arm64_CCMPX_REG_EQ(codeblock_t *block, int src_n_reg, int src_m_reg, int nzcv)
+ {
+@@ -2130,6 +2341,29 @@ host_arm64_ZIP2_V2S(codeblock_t *block, int dst_reg, int src_n_reg, int src_m_re
+ }
+ 
+ 
++/*Entered with a BL and X16 = the C function; NULL until it is built*/
++void *codegen_link_call_rout;
++
++/*codegen_ops_jit_wrappers.h*/
++extern int  jit_CF_SET(void);
++extern int  jit_NF_SET(void);
++extern int  jit_PF_SET(void);
++extern int  jit_VF_SET(void);
++extern int  jit_ZF_SET(void);
++extern void jit_flags_rebuild(void);
++extern int  codegen_flags_is_rebuild_zpna(const void *p);
++extern int  codegen_flags_is_rebuild_c(const void *p);
++
++/*Functions that only work on the flags*/
++static int
++codegen_call_is_pure(const void *func)
++{
++    return (func == (const void *) jit_CF_SET) || (func == (const void *) jit_NF_SET)
++        || (func == (const void *) jit_PF_SET) || (func == (const void *) jit_VF_SET)
++        || (func == (const void *) jit_ZF_SET) || (func == (const void *) jit_flags_rebuild)
++        || codegen_flags_is_rebuild_zpna(func) || codegen_flags_is_rebuild_c(func);
++}
++
+ void
+ host_arm64_call(codeblock_t *block, void *dst_addr)
+ {
+@@ -2148,7 +2382,12 @@ host_arm64_call(codeblock_t *block, void *dst_addr)
+     }
+ 
+     host_arm64_MOVX_IMM(block, REG_X16, (uint64_t) dst_addr);
+-    host_arm64_BLR(block, REG_X16);
++    /*A C function may change anything the short way from block to block takes
++      as settled, and may read the TSC (build_link_call_routine)*/
++    if (codegen_link_call_rout && !codegen_call_is_pure(dst_addr))
++        host_arm64_call(block, codegen_link_call_rout);
++    else
++        host_arm64_BLR(block, REG_X16);
+ }
+ 
+ void
+diff --git a/src/codegen/codegen_backend_arm64_ops.h b/src/codegen/codegen_backend_arm64_ops.h
+index 6e4c4e9..f3679a7 100644
+--- a/src/codegen/codegen_backend_arm64_ops.h
++++ b/src/codegen/codegen_backend_arm64_ops.h
+@@ -98,6 +98,9 @@ void host_arm64_CMPX_REG(codeblock_t *block, int src_n_reg, int src_m_reg);
+ 
+ void host_arm64_CCMP_REG_CS(codeblock_t *block, int src_n_reg, int src_m_reg, int nzcv);
+ void host_arm64_CCMN_IMM_CS(codeblock_t *block, int src_n_reg, uint32_t imm_data, int nzcv);
++extern void *codegen_link_call_rout;
++void host_arm64_EOR_REG_LSR(codeblock_t *block, int dst_reg, int src_n_reg, int src_m_reg, int shift);
++void host_arm64_CCMNX_IMM_EQ(codeblock_t *block, int src_n_reg, uint32_t imm_data, int nzcv);
+ void host_arm64_CCMPX_REG_EQ(codeblock_t *block, int src_n_reg, int src_m_reg, int nzcv);
+ #define host_arm64_CMP_REG(block, src_n_reg, src_m_reg) host_arm64_CMP_REG_LSL(block, src_n_reg, src_m_reg, 0)
+ void host_arm64_CMP_REG_LSL(codeblock_t *block, int src_n_reg, int src_m_reg, int shift);
+diff --git a/src/codegen/codegen_backend_arm64_uops.c b/src/codegen/codegen_backend_arm64_uops.c
+index 43ae81d..d9efbbb 100644
+--- a/src/codegen/codegen_backend_arm64_uops.c
++++ b/src/codegen/codegen_backend_arm64_uops.c
+@@ -238,13 +238,14 @@ typedef struct lazy_stub_t {
+     void                      *route;
+     int                        add;
+     void                      *addr;
++    uint8_t                   *base; /*codegen_cold_site(), else NULL*/
+ } lazy_stub_t;
+ 
+ static lazy_stub_t lazy_stubs[CODEGEN_LAZY_SITES_MAX];
+ static int         nr_lazy_stubs;
+ 
+ static void
+-codegen_lazy_exit(uop_t *uop, uint32_t *patch, void *route)
++codegen_lazy_exit(codeblock_t *block, uop_t *uop, uint32_t *patch, void *route)
+ {
+     lazy_stub_t *stub;
+ 
+@@ -252,7 +253,12 @@ codegen_lazy_exit(uop_t *uop, uint32_t *patch, void *route)
+     if (nr_lazy_stubs == CODEGEN_LAZY_SITES_MAX)
+         fatal("codegen_lazy_exit - out of stubs\n");
+     stub        = &lazy_stubs[nr_lazy_stubs++];
+-    stub->patch = patch;
++    stub->base  = NULL;
++    stub->patch = codegen_cold_site(block, patch, &stub->base);
++    if (!stub->patch) {
++        stub->base  = NULL;
++        stub->patch = patch;
++    }
+     stub->list  = codegen_lazy_site;
+     stub->route = route;
+     stub->add   = uop->imm_data2;
+@@ -295,6 +301,9 @@ codegen_lazy_stubs_emit(codeblock_t *block)
+       stub equal to it takes its code*/
+     int16_t first[1 << LAZY_STUB_HASH_BITS];
+     int16_t next[CODEGEN_LAZY_SITES_MAX];
++    /*Sites of one block of cold code come one after the other*/
++    uint8_t *base    = NULL;
++    int      veneers = 0;
+ 
+     for (int h = 0; h < (1 << LAZY_STUB_HASH_BITS); h++)
+         first[h] = -1;
+@@ -324,7 +333,14 @@ codegen_lazy_stubs_emit(codeblock_t *block)
+                 codegen_exit_arm(block, stub->add, stub->route);
+             }
+         }
+-        host_arm64_branch_set_offset(stub->patch, stub->addr);
++        if (stub->base) {
++            if (stub->base != base) {
++                base    = stub->base;
++                veneers = 0;
++            }
++            codegen_cold_site_set(stub->patch, stub->addr, base, &veneers);
++        } else
++            host_arm64_branch_set_offset(stub->patch, stub->addr);
+     }
+     nr_lazy_stubs = 0;
+ }
+@@ -337,7 +353,7 @@ codegen_exit_CBNZ(codeblock_t *block, uop_t *uop, int reg, void *route)
+     uint32_t *skip;
+ 
+     if (codegen_lazy_site && codegen_lazy_site->nr) {
+-        codegen_lazy_exit(uop, host_arm64_CBNZ_(block, reg), route);
++        codegen_lazy_exit(block, uop, host_arm64_CBNZ_(block, reg), route);
+         return;
+     }
+     if (dest) {
+@@ -358,7 +374,7 @@ codegen_exit_BEQ(codeblock_t *block, uop_t *uop)
+     uint32_t *skip;
+ 
+     if (codegen_lazy_site && codegen_lazy_site->nr) {
+-        codegen_lazy_exit(uop, host_arm64_BEQ_(block), uop->p);
++        codegen_lazy_exit(block, uop, host_arm64_BEQ_(block), uop->p);
+         return;
+     }
+     if (dest) {
+@@ -384,7 +400,7 @@ codegen_exit_Bcond(codeblock_t *block, uop_t *uop, uint32_t *(*branch)(codeblock
+     void     *arm;
+ 
+     if (codegen_lazy_site && codegen_lazy_site->nr) {
+-        codegen_lazy_exit(uop, branch(block), uop->p);
++        codegen_lazy_exit(block, uop, branch(block), uop->p);
+         return;
+     }
+     if (dest) {
+@@ -1508,6 +1524,121 @@ codegen_LOAD_SEG(codeblock_t *block, uop_t *uop)
+     return 0;
+ }
+ 
++/*PiDOS: the accesses whose page is in the lookup table are made in the block,
++  six instructions instead of a call of the routine with its fifteen; the
++  routine is called from the cold code for anything else.
++  In - W0 = address. X1 (loads) or X3 (stores) = the page's host address*/
++static uint32_t *
++codegen_mem_lookup(codeblock_t *block, const uintptr_t *table, int size, int reg)
++{
++    const int table_reg = (reg == REG_X1) ? REG_X2 : REG_X4;
++
++    /*The access and codegen_cold_side()'s way over a B with it*/
++    codegen_alloc(block, 72);
++    host_arm64_MOV_REG_LSR(block, REG_W16, REG_W0, 12);
++    if (!((uintptr_t) table & 0xfff) && host_arm64_ADRP_in_range((uintptr_t) table - 0x1000) && host_arm64_ADRP_in_range((uintptr_t) table + 0x1000)) {
++        host_arm64_ADRP(block, table_reg, (uintptr_t) table);
++    } else
++        host_arm64_MOVX_IMM(block, table_reg, (uint64_t) table);
++    host_arm64_LDRX_REG_LSL3(block, reg, table_reg, REG_X16);
++    if (size > 1) {
++        host_arm64_TST_IMM(block, REG_W0, size - 1);
++        host_arm64_CCMNX_IMM_EQ(block, reg, 1, 4);
++    } else
++        host_arm64_CMNX_IMM(block, reg, 1);
++    return host_arm64_BEQ_SHORT_(block);
++}
++
++/*What a load leaves in its register, from W0 or V_TEMP (the routine), or from
++  memory at X1 + X0*/
++static void
++codegen_mem_load_result(codeblock_t *block, int dest_reg, int dest_size, int single, int from_memory)
++{
++    if (from_memory) {
++        if (REG_IS_B(dest_size) || REG_IS_BH(dest_size))
++            host_arm64_LDRB_REG(block, REG_W0, REG_X1, REG_X0);
++        else if (REG_IS_W(dest_size))
++            host_arm64_LDRH_REG(block, REG_W0, REG_X1, REG_X0);
++        else if (REG_IS_L(dest_size)) {
++            host_arm64_LDR_REG(block, dest_reg, REG_X1, REG_X0);
++            return;
++        } else if (single)
++            host_arm64_LDR_REG_F32(block, REG_V_TEMP, REG_X1, REG_X0);
++        else {
++            host_arm64_LDR_REG_F64(block, dest_reg, REG_X1, REG_X0);
++            return;
++        }
++    }
++    if (REG_IS_B(dest_size))
++        host_arm64_BFI(block, dest_reg, REG_X0, 0, 8);
++    else if (REG_IS_BH(dest_size))
++        host_arm64_BFI(block, dest_reg, REG_X0, 8, 8);
++    else if (REG_IS_W(dest_size))
++        host_arm64_BFI(block, dest_reg, REG_X0, 0, 16);
++    else if (REG_IS_L(dest_size))
++        host_arm64_MOV_REG(block, dest_reg, REG_X0, 0);
++    else if (single)
++        host_arm64_FCVT_D_S(block, dest_reg, REG_V_TEMP);
++    else
++        host_arm64_FMOV_D_D(block, dest_reg, REG_V_TEMP);
++}
++
++static void
++codegen_mem_load(codeblock_t *block, uop_t *uop, void *rout, int size, int dest_reg, int dest_size, int single)
++{
++    uint32_t *miss;
++
++    if (codegen_cold_active()) {
++        host_arm64_call(block, rout);
++        codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++        codegen_mem_load_result(block, dest_reg, dest_size, single, 0);
++        return;
++    }
++    miss = codegen_mem_lookup(block, readlookup2, size, REG_X1);
++    codegen_mem_load_result(block, dest_reg, dest_size, single, 1);
++    codegen_cold_side(block, miss);
++    host_arm64_call(block, rout);
++    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++    codegen_mem_load_result(block, dest_reg, dest_size, single, 0);
++    codegen_cold_leave(block, 1);
++}
++
++/*src_reg: the data, in W1 or V_TEMP already for a byte that is not the
++  register's lowest and for a single; fp: it is a SIMD register*/
++static void
++codegen_mem_store(codeblock_t *block, uop_t *uop, void *rout, int size, int src_reg, int fp)
++{
++    uint32_t *miss = NULL;
++
++    if (!codegen_cold_active()) {
++        miss = codegen_mem_lookup(block, writelookup2, size, REG_X3);
++        if (fp && (size == 4))
++            host_arm64_STR_REG_F32(block, src_reg, REG_X3, REG_X0);
++        else if (fp)
++            host_arm64_STR_REG_F64(block, src_reg, REG_X3, REG_X0);
++        else if (size == 1)
++            host_arm64_STRB_REG(block, src_reg, REG_X3, REG_X0);
++        else if (size == 2)
++            host_arm64_STRH_REG(block, src_reg, REG_X3, REG_X0);
++        else
++            host_arm64_STR_REG(block, src_reg, REG_X3, REG_X0);
++        codegen_cold_side(block, miss);
++    }
++    if (fp) {
++        if (src_reg != REG_V_TEMP)
++            host_arm64_FMOV_D_D(block, REG_V_TEMP, src_reg);
++    } else if (size == 1)
++        host_arm64_AND_IMM(block, REG_W1, src_reg, 0xff);
++    else if (size == 2)
++        host_arm64_AND_IMM(block, REG_W1, src_reg, 0xffff);
++    else if (src_reg != REG_W1)
++        host_arm64_MOV_REG(block, REG_W1, src_reg, 0);
++    host_arm64_call(block, rout);
++    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++    if (miss)
++        codegen_cold_leave(block, 1);
++}
++
+ static int
+ codegen_MEM_LOAD_ABS(codeblock_t *block, uop_t *uop)
+ {
+@@ -1516,24 +1647,14 @@ codegen_MEM_LOAD_ABS(codeblock_t *block, uop_t *uop)
+     int dest_size = IREG_GET_SIZE(uop->dest_reg_a_real);
+ 
+     host_arm64_ADD_IMM(block, REG_X0, seg_reg, uop->imm_data);
+-    if (REG_IS_B(dest_size) || REG_IS_BH(dest_size)) {
+-        host_arm64_call(block, codegen_mem_load_byte);
+-    } else if (REG_IS_W(dest_size)) {
+-        host_arm64_call(block, codegen_mem_load_word);
+-    } else if (REG_IS_L(dest_size)) {
+-        host_arm64_call(block, codegen_mem_load_long);
+-    } else
++    if (REG_IS_B(dest_size) || REG_IS_BH(dest_size))
++        codegen_mem_load(block, uop, codegen_mem_load_byte, 1, dest_reg, dest_size, 0);
++    else if (REG_IS_W(dest_size))
++        codegen_mem_load(block, uop, codegen_mem_load_word, 2, dest_reg, dest_size, 0);
++    else if (REG_IS_L(dest_size))
++        codegen_mem_load(block, uop, codegen_mem_load_long, 4, dest_reg, dest_size, 0);
++    else
+         fatal("MEM_LOAD_ABS - %02x\n", uop->dest_reg_a_real);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
+-    if (REG_IS_B(dest_size)) {
+-        host_arm64_BFI(block, dest_reg, REG_X0, 0, 8);
+-    } else if (REG_IS_BH(dest_size)) {
+-        host_arm64_BFI(block, dest_reg, REG_X0, 8, 8);
+-    } else if (REG_IS_W(dest_size)) {
+-        host_arm64_BFI(block, dest_reg, REG_X0, 0, 16);
+-    } else if (REG_IS_L(dest_size)) {
+-        host_arm64_MOV_REG(block, dest_reg, REG_X0, 0);
+-    }
+ 
+     return 0;
+ }
+@@ -1549,16 +1670,11 @@ codegen_MEM_LOAD_REG_EA(codeblock_t *block, uop_t *uop)
+     if (uop->is_a16)
+         host_arm64_AND_IMM(block, REG_X0, REG_X0, 0xffff);
+     if (REG_IS_W(dest_size))
+-        host_arm64_call(block, codegen_mem_load_word_ea);
++        codegen_mem_load(block, uop, codegen_mem_load_word_ea, 2, dest_reg, dest_size, 0);
+     else if (REG_IS_L(dest_size))
+-        host_arm64_call(block, codegen_mem_load_long_ea);
++        codegen_mem_load(block, uop, codegen_mem_load_long_ea, 4, dest_reg, dest_size, 0);
+     else
+         fatal("MEM_LOAD_REG_EA - %02x\n", uop->dest_reg_a_real);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
+-    if (REG_IS_W(dest_size))
+-        host_arm64_BFI(block, dest_reg, REG_X0, 0, 16);
+-    else
+-        host_arm64_MOV_REG(block, dest_reg, REG_X0, 0);
+ 
+     return 0;
+ }
+@@ -1575,28 +1691,16 @@ codegen_MEM_LOAD_REG(codeblock_t *block, uop_t *uop)
+         host_arm64_ADD_IMM(block, REG_X0, REG_X0, uop->imm_data);
+     if (uop->is_a16)
+         host_arm64_AND_IMM(block, REG_X0, REG_X0, 0xffff);
+-    if (REG_IS_B(dest_size) || REG_IS_BH(dest_size)) {
+-        host_arm64_call(block, codegen_mem_load_byte);
+-    } else if (REG_IS_W(dest_size)) {
+-        host_arm64_call(block, codegen_mem_load_word);
+-    } else if (REG_IS_L(dest_size)) {
+-        host_arm64_call(block, codegen_mem_load_long);
+-    } else if (REG_IS_Q(dest_size)) {
+-        host_arm64_call(block, codegen_mem_load_quad);
+-    } else
++    if (REG_IS_B(dest_size) || REG_IS_BH(dest_size))
++        codegen_mem_load(block, uop, codegen_mem_load_byte, 1, dest_reg, dest_size, 0);
++    else if (REG_IS_W(dest_size))
++        codegen_mem_load(block, uop, codegen_mem_load_word, 2, dest_reg, dest_size, 0);
++    else if (REG_IS_L(dest_size))
++        codegen_mem_load(block, uop, codegen_mem_load_long, 4, dest_reg, dest_size, 0);
++    else if (REG_IS_Q(dest_size))
++        codegen_mem_load(block, uop, codegen_mem_load_quad, 8, dest_reg, dest_size, 0);
++    else
+         fatal("MEM_LOAD_REG - %02x\n", uop->dest_reg_a_real);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
+-    if (REG_IS_B(dest_size)) {
+-        host_arm64_BFI(block, dest_reg, REG_X0, 0, 8);
+-    } else if (REG_IS_BH(dest_size)) {
+-        host_arm64_BFI(block, dest_reg, REG_X0, 8, 8);
+-    } else if (REG_IS_W(dest_size)) {
+-        host_arm64_BFI(block, dest_reg, REG_X0, 0, 16);
+-    } else if (REG_IS_L(dest_size)) {
+-        host_arm64_MOV_REG(block, dest_reg, REG_X0, 0);
+-    } else if (REG_IS_Q(dest_size)) {
+-        host_arm64_FMOV_D_D(block, dest_reg, REG_V_TEMP);
+-    }
+ 
+     return 0;
+ }
+@@ -1614,9 +1718,7 @@ codegen_MEM_LOAD_DOUBLE(codeblock_t *block, uop_t *uop)
+     host_arm64_ADD_REG(block, REG_X0, seg_reg, addr_reg, 0);
+     if (uop->imm_data)
+         host_arm64_ADD_IMM(block, REG_X0, REG_X0, uop->imm_data);
+-    host_arm64_call(block, codegen_mem_load_double);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
+-    host_arm64_FMOV_D_D(block, dest_reg, REG_V_TEMP);
++    codegen_mem_load(block, uop, codegen_mem_load_double, 8, dest_reg, dest_size, 0);
+ 
+     return 0;
+ }
+@@ -1634,9 +1736,7 @@ codegen_MEM_LOAD_SINGLE(codeblock_t *block, uop_t *uop)
+     host_arm64_ADD_REG(block, REG_X0, seg_reg, addr_reg, 0);
+     if (uop->imm_data)
+         host_arm64_ADD_IMM(block, REG_X0, REG_X0, uop->imm_data);
+-    host_arm64_call(block, codegen_mem_load_single);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
+-    host_arm64_FCVT_D_S(block, dest_reg, REG_V_TEMP);
++    codegen_mem_load(block, uop, codegen_mem_load_single, 4, dest_reg, dest_size, 1);
+ 
+     return 0;
+ }
+@@ -1649,21 +1749,17 @@ codegen_MEM_STORE_ABS(codeblock_t *block, uop_t *uop)
+     int src_size = IREG_GET_SIZE(uop->src_reg_b_real);
+ 
+     host_arm64_ADD_IMM(block, REG_W0, seg_reg, uop->imm_data);
+-    if (REG_IS_B(src_size)) {
+-        host_arm64_AND_IMM(block, REG_W1, src_reg, 0xff);
+-        host_arm64_call(block, codegen_mem_store_byte);
+-    } else if (REG_IS_BH(src_size)) {
++    if (REG_IS_B(src_size))
++        codegen_mem_store(block, uop, codegen_mem_store_byte, 1, src_reg, 0);
++    else if (REG_IS_BH(src_size)) {
+         host_arm64_UBFX(block, REG_W1, src_reg, 8, 8);
+-        host_arm64_call(block, codegen_mem_store_byte);
+-    } else if (REG_IS_W(src_size)) {
+-        host_arm64_AND_IMM(block, REG_W1, src_reg, 0xffff);
+-        host_arm64_call(block, codegen_mem_store_word);
+-    } else if (REG_IS_L(src_size)) {
+-        host_arm64_MOV_REG(block, REG_W1, src_reg, 0);
+-        host_arm64_call(block, codegen_mem_store_long);
+-    } else
++        codegen_mem_store(block, uop, codegen_mem_store_byte, 1, REG_W1, 0);
++    } else if (REG_IS_W(src_size))
++        codegen_mem_store(block, uop, codegen_mem_store_word, 2, src_reg, 0);
++    else if (REG_IS_L(src_size))
++        codegen_mem_store(block, uop, codegen_mem_store_long, 4, src_reg, 0);
++    else
+         fatal("MEM_STORE_ABS - %02x\n", uop->dest_reg_a_real);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
+ 
+     return 0;
+ }
+@@ -1678,24 +1774,19 @@ codegen_MEM_STORE_REG(codeblock_t *block, uop_t *uop)
+     host_arm64_ADD_REG(block, REG_W0, seg_reg, addr_reg, 0);
+     if (uop->imm_data)
+         host_arm64_ADD_IMM(block, REG_X0, REG_X0, uop->imm_data);
+-    if (REG_IS_B(src_size)) {
+-        host_arm64_AND_IMM(block, REG_W1, src_reg, 0xff);
+-        host_arm64_call(block, codegen_mem_store_byte);
+-    } else if (REG_IS_BH(src_size)) {
++    if (REG_IS_B(src_size))
++        codegen_mem_store(block, uop, codegen_mem_store_byte, 1, src_reg, 0);
++    else if (REG_IS_BH(src_size)) {
+         host_arm64_UBFX(block, REG_W1, src_reg, 8, 8);
+-        host_arm64_call(block, codegen_mem_store_byte);
+-    } else if (REG_IS_W(src_size)) {
+-        host_arm64_AND_IMM(block, REG_W1, src_reg, 0xffff);
+-        host_arm64_call(block, codegen_mem_store_word);
+-    } else if (REG_IS_L(src_size)) {
+-        host_arm64_MOV_REG(block, REG_W1, src_reg, 0);
+-        host_arm64_call(block, codegen_mem_store_long);
+-    } else if (REG_IS_Q(src_size)) {
+-        host_arm64_FMOV_D_D(block, REG_V_TEMP, src_reg);
+-        host_arm64_call(block, codegen_mem_store_quad);
+-    } else
++        codegen_mem_store(block, uop, codegen_mem_store_byte, 1, REG_W1, 0);
++    } else if (REG_IS_W(src_size))
++        codegen_mem_store(block, uop, codegen_mem_store_word, 2, src_reg, 0);
++    else if (REG_IS_L(src_size))
++        codegen_mem_store(block, uop, codegen_mem_store_long, 4, src_reg, 0);
++    else if (REG_IS_Q(src_size))
++        codegen_mem_store(block, uop, codegen_mem_store_quad, 8, src_reg, 1);
++    else
+         fatal("MEM_STORE_REG - %02x\n", uop->src_reg_c_real);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
+ 
+     return 0;
+ }
+@@ -1707,9 +1798,9 @@ codegen_MEM_STORE_IMM_8(codeblock_t *block, uop_t *uop)
+     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
+ 
+     host_arm64_ADD_REG(block, REG_W0, seg_reg, addr_reg, 0);
+-    host_arm64_mov_imm(block, REG_W1, uop->imm_data);
+-    host_arm64_call(block, codegen_mem_store_byte);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++    if (uop->imm_data)
++        host_arm64_mov_imm(block, REG_W1, uop->imm_data);
++    codegen_mem_store(block, uop, codegen_mem_store_byte, 1, uop->imm_data ? REG_W1 : REG_WZR, 0);
+ 
+     return 0;
+ }
+@@ -1720,9 +1811,9 @@ codegen_MEM_STORE_IMM_16(codeblock_t *block, uop_t *uop)
+     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
+ 
+     host_arm64_ADD_REG(block, REG_W0, seg_reg, addr_reg, 0);
+-    host_arm64_mov_imm(block, REG_W1, uop->imm_data);
+-    host_arm64_call(block, codegen_mem_store_word);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++    if (uop->imm_data)
++        host_arm64_mov_imm(block, REG_W1, uop->imm_data);
++    codegen_mem_store(block, uop, codegen_mem_store_word, 2, uop->imm_data ? REG_W1 : REG_WZR, 0);
+ 
+     return 0;
+ }
+@@ -1733,9 +1824,9 @@ codegen_MEM_STORE_IMM_32(codeblock_t *block, uop_t *uop)
+     int addr_reg = HOST_REG_GET(uop->src_reg_b_real);
+ 
+     host_arm64_ADD_REG(block, REG_W0, seg_reg, addr_reg, 0);
+-    host_arm64_mov_imm(block, REG_W1, uop->imm_data);
+-    host_arm64_call(block, codegen_mem_store_long);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++    if (uop->imm_data)
++        host_arm64_mov_imm(block, REG_W1, uop->imm_data);
++    codegen_mem_store(block, uop, codegen_mem_store_long, 4, uop->imm_data ? REG_W1 : REG_WZR, 0);
+ 
+     return 0;
+ }
+@@ -1755,8 +1846,7 @@ codegen_MEM_STORE_SINGLE(codeblock_t *block, uop_t *uop)
+     if (uop->imm_data)
+         host_arm64_ADD_IMM(block, REG_X0, REG_X0, uop->imm_data);
+     host_arm64_FCVT_S_D(block, REG_V_TEMP, src_reg);
+-    host_arm64_call(block, codegen_mem_store_single);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++    codegen_mem_store(block, uop, codegen_mem_store_single, 4, REG_V_TEMP, 1);
+ 
+     return 0;
+ }
+@@ -1774,9 +1864,7 @@ codegen_MEM_STORE_DOUBLE(codeblock_t *block, uop_t *uop)
+     host_arm64_ADD_REG(block, REG_W0, seg_reg, addr_reg, 0);
+     if (uop->imm_data)
+         host_arm64_ADD_IMM(block, REG_X0, REG_X0, uop->imm_data);
+-    host_arm64_FMOV_D_D(block, REG_V_TEMP, src_reg);
+-    host_arm64_call(block, codegen_mem_store_double);
+-    codegen_exit_CBNZ(block, uop, REG_X1, codegen_exit_rout);
++    codegen_mem_store(block, uop, codegen_mem_store_double, 8, src_reg, 1);
+ 
+     return 0;
+ }
+diff --git a/src/codegen/codegen_block.c b/src/codegen/codegen_block.c
+index 76ae2f7..c0ef650 100644
+--- a/src/codegen/codegen_block.c
++++ b/src/codegen/codegen_block.c
+@@ -452,9 +452,27 @@ link_set_keep(codegen_link_slot_t *slot)
+ }
+ #    endif
+ 
++uint32_t codegen_link_epoch = 0x101;
++int      codegen_pc_is_const;
++
++void
++codegen_link_new_epoch(void)
++{
++    /*Never with a low byte of 0, which stands for the long way*/
++    codegen_link_epoch++;
++    if (!(codegen_link_epoch & 0xff))
++        codegen_link_epoch++;
++    /*Wrapped: after CODEGEN_LINK_KEY_NONE, which the low byte cleared must
++      not go below*/
++    if (codegen_link_epoch < 0x101)
++        codegen_link_epoch = 0x101;
++    cpu_state.link_key = CODEGEN_LINK_KEY_NONE;
++}
++
+ void
+ codegen_link_reset(void)
+ {
++    codegen_link_new_epoch();
+     memset(codegen_link_slots, 0, sizeof(codegen_link_slots));
+ #    ifdef CODEGEN_BACKEND_HAS_LINK_SETS
+     link_sets_reset();
+@@ -557,6 +575,12 @@ codegen_link_patch(codegen_link_slot_t *from, codeblock_t *block, uint32_t phys)
+     slot->two_page   = !!block->page_mask2;
+     slot->page_mask  = block->page_mask;
+     slot->dirty_mask = block->dirty_mask;
++#if defined(__aarch64__) || defined(_M_ARM64)
++    slot->key         = 0;
++    slot->page_mask2  = block->page_mask2;
++    slot->dirty_mask2 = block->dirty_mask2;
++    slot->state      = (cpu_cur_status & ~(CPU_STATUS_FPU_PC24 | CPU_STATUS_FPU_RC_NZ)) | ((uint32_t) npxc << 16) | cr0_bits;
++#endif
+     slot->entry      = &block->data[BLOCK_START + CODEGEN_LINK_ENTRY_OFFSET];
+ }
+ #else
+@@ -722,6 +746,7 @@ block_recycle_stale(void)
+             continue;
+         if (block->used) {
+             block->used = 0;
++            codegen_link_new_epoch();
+             continue;
+         }
+         block_clock_hand = (block_nr + 1) & BLOCK_MASK;
+@@ -1292,6 +1317,7 @@ codegen_delete_random_block(int required_mem_block)
+ 
+             if (block->valid && block->used) {
+                 block->used = 0;
++                codegen_link_new_epoch();
+                 block_nr    = (block_nr + 1) & BLOCK_MASK;
+                 continue;
+             }
+diff --git a/src/codegen/codegen_ir.c b/src/codegen/codegen_ir.c
+index e745cd7..c1f9d38 100644
+--- a/src/codegen/codegen_ir.c
++++ b/src/codegen/codegen_ir.c
+@@ -9,6 +9,7 @@
+ #include "codegen_allocator.h"
+ #include "codegen_backend.h"
+ #include "codegen_ir.h"
++#include "codegen_link.h"
+ #include "codegen_accumulate.h"
+ #include "codegen_reg.h"
+ #include "x86.h"
+@@ -892,6 +893,9 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+     block_write_data = codeblock_allocator_get_ptr(block->head_mem_block);
+     block_pos        = 0;
+     codegen_backend_prologue(block);
++#ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++    codegen_pc_is_const = 0;
++#endif
+ #if defined(CODEGEN_BACKEND_HAS_COLD_REGION) && !defined(RELEASE_BUILD)
+     memset(cold_mark, 0, ir->wr_pos + 1);
+ #endif
+@@ -920,8 +924,16 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+ #    endif
+                 codegen_reg_cold_restore();
+             }
++#    ifdef CODEGEN_BACKEND_HAS_COLD_OUTLINE
++            codegen_cold_leave(block, cold_rejoin);
++#    endif
+             for (uop_t *uop_dest = uop; uop_dest->jump_list_next != -1;) {
+                 uop_dest = &ir->uops[uop_dest->jump_list_next];
++#    ifdef CODEGEN_BACKEND_HAS_COLD_OUTLINE
++                /*The branch over the region is gone*/
++                if (!uop_dest->p)
++                    continue;
++#    endif
+                 codegen_set_jump_dest(block, uop_dest->p);
+             }
+             cold_dest = -1;
+@@ -954,8 +966,20 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+             }
+         }
+ 
++#ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++        /*Two ways may meet here with different ones*/
++        if (uop->type & UOP_TYPE_JUMP_DEST)
++            codegen_pc_is_const = 0;
++#endif
+         if ((uop->type & UOP_MASK) == UOP_INVALID)
+             continue;
++#ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++        /*What calls C may set it*/
++        if ((uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) && ((uop->type & UOP_MASK) != (UOP_JMP & UOP_MASK)))
++            codegen_pc_is_const = 0;
++        if ((uop->type & UOP_TYPE_PARAMS_REGS) && (uop->dest_reg_a.reg != IREG_INVALID) && (IREG_GET_REG(uop->dest_reg_a.reg) == IREG_pc))
++            codegen_pc_is_const = ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK));
++#endif
+ #if defined(CODEGEN_BACKEND_HAS_COLD_REGION) && !defined(RELEASE_BUILD)
+         codegen_cold_check(ir, uop, c, cold_start, cold_dest);
+         if (cold_dest != -1) {
+@@ -964,6 +988,30 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+         }
+ #endif
+ 
++        /*PiDOS: a copy that only the next uop reads, to add a constant to it
++          (an address with a displacement): that reads the original*/
++        if (((uop->type & UOP_MASK) == (UOP_MOV & UOP_MASK)) && !(uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER)) && ((c + 1) < ir->wr_pos)
++            && IREG_GET_SIZE(uop->src_reg_a.reg) == IREG_SIZE_L && IREG_GET_SIZE(uop->dest_reg_a.reg) == IREG_SIZE_L) {
++            uop_t         *next = &ir->uops[c + 1];
++            reg_version_t *copy = &reg_version[IREG_GET_REG(uop->dest_reg_a.reg)][uop->dest_reg_a.version];
++
++            if (((next->type & UOP_MASK) == (UOP_ADD_IMM & UOP_MASK)) && !(next->type & UOP_TYPE_JUMP_DEST) && (copy->refcount == 1)
++                && (next->src_reg_a.reg == uop->dest_reg_a.reg) && (next->src_reg_a.version == uop->dest_reg_a.version)
++                && (IREG_GET_REG(next->dest_reg_a.reg) == IREG_GET_REG(uop->dest_reg_a.reg)) && reg_is_native_size(uop->src_reg_a) && reg_is_native_size(uop->dest_reg_a)) {
++                next->src_reg_a = uop->src_reg_a;
++                copy->refcount  = 0;
++                copy->flags |= REG_FLAGS_DEAD;
++                continue;
++            }
++        }
++#ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
++        if (((uop->type & UOP_MASK) == (UOP_MOV & UOP_MASK)) && !(uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER))
++            && IREG_GET_SIZE(uop->src_reg_a.reg) == IREG_SIZE_L && IREG_GET_SIZE(uop->dest_reg_a.reg) == IREG_SIZE_L
++            && (reg_version[IREG_GET_REG(uop->dest_reg_a.reg)][uop->dest_reg_a.version].refcount <= 0)
++            && (reg_version[IREG_GET_REG(uop->src_reg_a.reg)][uop->src_reg_a.version].refcount > 1)
++            && codegen_reg_defer_copy(block, uop->dest_reg_a, uop->src_reg_a))
++            continue;
++#endif
+ #ifdef CODEGEN_BACKEND_HAS_MOV_IMM
+         if ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK) && reg_is_native_size(uop->dest_reg_a) && !codegen_reg_is_loaded(uop->dest_reg_a) && reg_version[IREG_GET_REG(uop->dest_reg_a.reg)][uop->dest_reg_a.version].refcount <= 0) {
+             /*Special case for UOP_MOV_IMM - if destination not already in host register
+@@ -1014,6 +1062,7 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+                 cold_plain = (uop->jump_dest_uop >= ir->wr_pos);
+                 if (!cold_plain && codegen_cold_rejoins(ir, c)) {
+                     codegen_cold_drop_written(ir, block, c);
++                    codegen_reg_store_copies(block);
+                     cold_plain = !codegen_reg_cold_can_rejoin();
+                 }
+                 if (cold_plain)
+@@ -1046,6 +1095,10 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+                 codegen_reg_cold_snapshot();
+                 cold_dest   = uop->jump_dest_uop;
+                 cold_rejoin = codegen_cold_rejoins(ir, c);
++#    ifdef CODEGEN_BACKEND_HAS_COLD_OUTLINE
++                codegen_cold_enter(block, uop->p);
++                uop->p = NULL;
++#    endif
+ #    ifndef RELEASE_BUILD
+                 cold_start     = c;
+                 cold_last_type = 0;
+@@ -1084,6 +1137,10 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+     if (jump_target_at_end != -1) {
+         uop_t *uop_dest = &ir->uops[jump_target_at_end];
+ 
++#ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
++        codegen_pc_is_const = 0;
++#endif
++
+         while (1) {
+             codegen_set_jump_dest(block, uop_dest->p);
+             if (uop_dest->jump_list_next == -1)
+diff --git a/src/codegen/codegen_link.h b/src/codegen/codegen_link.h
+index 2dbcce9..d8f7d68 100644
+--- a/src/codegen/codegen_link.h
++++ b/src/codegen/codegen_link.h
+@@ -56,6 +56,19 @@ typedef struct codegen_link_slot_t {
+ #endif
+     uint64_t     page_mask;   /*block->page_mask*/
+     uint64_t    *dirty_mask;  /*block->dirty_mask*/
++#if defined(__aarch64__) || defined(_M_ARM64)
++    /*The short way (PiDOS): once the long way has found everything in order,
++      the epoch in which it did, in the upper half what status, npxc and cr0
++      have to be. Equal to cpu_state.link_key, only pc, the block, timers,
++      TOP and the dirty bits are left to look at. The epoch changes whenever
++      a mapping or a translation may have (codegen_link_new_epoch); any call
++      of a C function from a block clears the low byte in cpu_state*/
++    uint64_t     key;
++    uint32_t     state;
++    uint32_t     pad;
++    uint64_t     page_mask2;  /*block->page_mask2*/
++    uint64_t    *dirty_mask2; /*block->dirty_mask2*/
++#endif
+ } codegen_link_slot_t;
+ 
+ /*Loop-top state of exec386_dynarec(), stored by the link routine.*/
+@@ -78,7 +91,11 @@ extern codegen_link_slot_t codegen_link_slots[BLOCK_SIZE][CODEGEN_LINK_SLOTS];
+ 
+ typedef struct codegen_link_set_t {
+     uint8_t             order;   /*codegen_link_set_mtf state*/
++#if defined(__aarch64__) || defined(_M_ARM64)
++    uint8_t             pad[7 + 32]; /*448 bytes in all*/
++#else
+     uint8_t             pad[7];
++#endif
+     codegen_link_slot_t e[3];
+ } codegen_link_set_t;
+ 
+@@ -98,7 +115,9 @@ extern uint16_t codegen_link_site_set[BLOCK_SIZE * CODEGEN_LINK_SLOTS];
+ /*Byte offset of the link entry from &block->data[BLOCK_START]: the first
+   instruction after the prologue's register saves.*/
+ #if defined(__aarch64__) || defined(_M_ARM64)
+-#    define CODEGEN_LINK_ENTRY_OFFSET 24
++/*Past the load of X29 as well, which every block and the routines leave alone*/
++extern int codegen_link_entry_offset;
++#    define CODEGEN_LINK_ENTRY_OFFSET codegen_link_entry_offset
+ #elif defined(_WIN64)
+ /*Eight pushes, the frame and the XMM6/XMM7 saves*/
+ #    define CODEGEN_LINK_ENTRY_OFFSET 28
+@@ -113,6 +132,14 @@ extern uint16_t codegen_link_site_set[BLOCK_SIZE * CODEGEN_LINK_SLOTS];
+ extern void codegen_link_patch(codegen_link_slot_t *from, codeblock_t *block, uint32_t phys);
+ /*Give a block a new link_gen, so no slot links to it any more.*/
+ extern void codegen_link_block_changed(codeblock_t *block);
++/*The pc an exit leaves with is the same every time (codegen_ir_compile)*/
++extern int codegen_pc_is_const;
++/*What the slots found in order may no longer be*/
++extern uint32_t codegen_link_epoch;
++/*cpu_state.link_key while the long way has to be taken. Not 0, which is the
++  key of an empty slot and of one never found in order*/
++#    define CODEGEN_LINK_KEY_NONE 0x100ull
++extern void     codegen_link_new_epoch(void);
+ /*Empty every slot.*/
+ extern void codegen_link_reset(void);
+ 
+diff --git a/src/codegen/codegen_reg.c b/src/codegen/codegen_reg.c
+index 90742af..4b13d16 100644
+--- a/src/codegen/codegen_reg.c
++++ b/src/codegen/codegen_reg.c
+@@ -63,6 +63,7 @@ uint64_t dirty_ir_regs[2] = { 0, 0 };
+ static struct {
+     uint32_t imm;
+     uint8_t  ireg;
++    uint8_t  host; /*0, or 1 + the integer host register whose value is to be stored*/
+ } lazy_pending[CODEGEN_LAZY_PENDING_MAX];
+ static int nr_lazy_pending;
+ 
+@@ -448,6 +449,8 @@ get_reg_set(ir_reg_t ir_reg)
+ static void lazy_pending_store_overlapping(codeblock_t *block, int ireg);
+ static void lazy_pending_store_all(codeblock_t *block);
+ static void lazy_pending_drop(int ireg);
++static void lazy_pending_store_host(codeblock_t *block, const host_reg_set_t *reg_set, int c);
++static void lazy_store_host(codeblock_t *block, int ireg, int host_reg);
+ #endif
+ 
+ static void
+@@ -455,6 +458,7 @@ codegen_reg_load(host_reg_set_t *reg_set, codeblock_t *block, int c, ir_reg_t ir
+ {
+ #ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
+     lazy_pending_store_overlapping(block, IREG_GET_REG(ir_reg.reg));
++    lazy_pending_store_host(block, reg_set, c);
+ #endif
+     switch (ireg_data[IREG_GET_REG(ir_reg.reg)].native_size) {
+         case REG_WORD:
+@@ -813,7 +817,10 @@ lazy_pending_store(codeblock_t *block, int i)
+ 
+     ir_reg.reg     = lazy_pending[i].ireg;
+     ir_reg.version = 0;
+-    codegen_reg_write_imm(block, ir_reg, lazy_pending[i].imm);
++    if (lazy_pending[i].host)
++        lazy_store_host(block, lazy_pending[i].ireg, host_reg_set.reg_list[lazy_pending[i].host - 1].reg);
++    else
++        codegen_reg_write_imm(block, ir_reg, lazy_pending[i].imm);
+     lazy_pending_remove(i);
+ }
+ 
+@@ -870,8 +877,73 @@ codegen_reg_defer_imm(codeblock_t *block, ir_reg_t ir_reg, uint32_t imm_data)
+         lazy_pending_store(block, 0);
+     lazy_pending[nr_lazy_pending].ireg = ireg;
+     lazy_pending[nr_lazy_pending].imm  = imm_data;
++    lazy_pending[nr_lazy_pending].host = 0;
++    nr_lazy_pending++;
++    lazy_pending_mask[ireg >> 6] |= 1ull << (ireg & 0x3f);
++}
++
++/*PiDOS: a copy of a register that nothing in the block reads, such as an
++  operand kept for the flags: it needs no host register and no move of its
++  own. It is stored from the register it was copied from, when that is about
++  to change or when memory has to be current, and not at all if another value
++  comes first. Returns 0 if it can't be done*/
++int
++codegen_reg_defer_copy(codeblock_t *block, ir_reg_t dst, ir_reg_t src)
++{
++    const int ireg = IREG_GET_REG(dst.reg);
++    int       c;
++
++    if (!ireg_lazy_deferrable[ireg] || (ireg_data[ireg].native_size != REG_DWORD) || (ireg_data[ireg].type != REG_INTEGER)
++        || (ireg_data[IREG_GET_REG(src.reg)].native_size != REG_DWORD) || (ireg_data[IREG_GET_REG(src.reg)].type != REG_INTEGER))
++        return 0;
++
++    codegen_reg_alloc_register(invalid_ir_reg, src, invalid_ir_reg, invalid_ir_reg);
++    codegen_reg_alloc_read_reg(block, src, &c);
++    if (codegen_host_reg_list[c].flags & HOST_REG_FLAG_VOLATILE)
++        fatal("codegen_reg_defer_copy - volatile host register\n");
++    /*The value it had*/
++    for (uint16_t slots = host_reg_set.slots[ireg]; slots; slots &= slots - 1) {
++        const int s = __builtin_ctz(slots);
++
++        host_reg_assign(&host_reg_set, s, invalid_ir_reg);
++        host_reg_set.dirty[s] = 0;
++    }
++    lazy_pending_drop(ireg);
++    if (nr_lazy_pending == CODEGEN_LAZY_PENDING_MAX)
++        lazy_pending_store(block, 0);
++    lazy_pending[nr_lazy_pending].ireg = ireg;
++    lazy_pending[nr_lazy_pending].imm  = 0;
++    lazy_pending[nr_lazy_pending].host = c + 1;
+     nr_lazy_pending++;
+     lazy_pending_mask[ireg >> 6] |= 1ull << (ireg & 0x3f);
++    return 1;
++}
++
++/*Host register c gets another value: what is still to be stored from it*/
++static void
++lazy_pending_store_host(codeblock_t *block, const host_reg_set_t *reg_set, int c)
++{
++    if (reg_set != &host_reg_set)
++        return;
++    for (int i = 0; i < nr_lazy_pending;) {
++        if (lazy_pending[i].host == (c + 1))
++            lazy_pending_store(block, i);
++        else
++            i++;
++    }
++}
++
++/*Before a branch over a region that goes on: the region's end does not load
++  host registers that only hold such a copy*/
++void
++codegen_reg_store_copies(codeblock_t *block)
++{
++    for (int i = 0; i < nr_lazy_pending;) {
++        if (lazy_pending[i].host)
++            lazy_pending_store(block, i);
++        else
++            i++;
++    }
+ }
+ 
+ static void
+@@ -1081,6 +1153,9 @@ codegen_reg_alloc_write_reg(codeblock_t *block, ir_reg_t ir_reg)
+                   ir_reg.reg, ir_reg.version);
+ #endif
+ 
++#ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
++        lazy_pending_store_host(block, reg_set, c);
++#endif
+         host_reg_assign(reg_set, c, ir_reg);
+         reg_set->dirty[c] = 1;
+         return reg_set->reg_list[c].reg | IREG_GET_SIZE(ir_reg.reg);
+@@ -1125,6 +1200,7 @@ codegen_reg_alloc_write_reg(codeblock_t *block, ir_reg_t ir_reg)
+ 
+ #ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
+     lazy_pending_drop(IREG_GET_REG(ir_reg.reg));
++    lazy_pending_store_host(block, reg_set, c);
+ #endif
+     host_reg_assign(reg_set, c, ir_reg);
+     reg_set->dirty[c] = 1;
+@@ -1301,7 +1377,7 @@ codegen_reg_flush_lazy(ir_data_t *ir, codeblock_t *block)
+     list->nr = 0;
+     for (c = 0; c < nr_lazy_pending; c++) {
+         list->stores[list->nr].ireg     = lazy_pending[c].ireg;
+-        list->stores[list->nr].host_reg = CODEGEN_LAZY_IMM;
++        list->stores[list->nr].host_reg = lazy_pending[c].host ? host_reg_set.reg_list[lazy_pending[c].host - 1].reg : CODEGEN_LAZY_IMM;
+         list->stores[list->nr].imm      = lazy_pending[c].imm;
+         list->nr++;
+     }
+@@ -1337,6 +1413,7 @@ static struct {
+     struct {
+         uint32_t imm;
+         uint8_t  ireg;
++        uint8_t  host;
+     } lazy_pending[CODEGEN_LAZY_PENDING_MAX];
+     int      nr_lazy_pending;
+     uint64_t lazy_pending_mask[2];
+diff --git a/src/codegen/codegen_reg.h b/src/codegen/codegen_reg.h
+index c46bbe0..67a9931 100644
+--- a/src/codegen/codegen_reg.h
++++ b/src/codegen/codegen_reg.h
+@@ -501,12 +501,14 @@ void codegen_reg_write_imm(codeblock_t *block, ir_reg_t ir_reg, uint32_t imm_dat
+ #ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
+ /*At most this many immediates wait for their store at once; one more stores
+   the oldest*/
+-#    define CODEGEN_LAZY_PENDING_MAX 8
++#    define CODEGEN_LAZY_PENDING_MAX 12
+ #    define CODEGEN_LAZY_STORES_MAX  (CODEGEN_HOST_REGS + CODEGEN_LAZY_PENDING_MAX)
+ /*Lazy sites a block may have; past them a site writes back as before*/
+ #    define CODEGEN_LAZY_SITES_MAX 256
+ /*host_reg for an immediate store*/
+ #    define CODEGEN_LAZY_IMM 0xff
++int  codegen_reg_defer_copy(codeblock_t *block, ir_reg_t dst, ir_reg_t src);
++void codegen_reg_store_copies(codeblock_t *block);
+ 
+ typedef struct codegen_lazy_store_t {
+     uint32_t imm;
+diff --git a/src/cpu/386_dynarec.c b/src/cpu/386_dynarec.c
+index ffde3b3..e733262 100644
+--- a/src/cpu/386_dynarec.c
++++ b/src/cpu/386_dynarec.c
+@@ -572,10 +572,9 @@ update_tsc(void)
+     if (cycdiff > 0)
+         tsc += cycdiff;
+ 
+-    if (cycdiff > 0) {
+-        if (TIMER_VAL_LESS_THAN_VAL(timer_target, (uint64_t) tsc))
+-            timer_process();
+-    }
++    /* PiDOS: the late ones too (timer_may_be_late) */
++    if ((cycdiff > 0) && TIMER_LESS_THAN_VAL(timer_head, (uint64_t) tsc))
++        timer_process();
+ }
+ 
+ /* The TSC is about to be set to new_tsc (WRMSR), after update_tsc(). The
+@@ -969,6 +968,7 @@ exec386_dynarec_dyn(const int dbg)
+         void (*code)(void) = (void *) &block->data[BLOCK_START];
+ #    endif
+ 
++        cpu_state.link_key = CODEGEN_LINK_KEY_NONE;
+         block->used   = 1; /* run: the eviction sweep passes it over once */
+         block->runs_left >>= 1; /* reached via block->data */
+         /* A reset the slice's timer run raised after the previous block
+@@ -1346,7 +1346,9 @@ exec386_dynarec_common(int32_t cycs, const int dbg)
+     uint64_t oldtsc;
+     uint64_t delta;
+ 
+-    int32_t cyc_period = cycs / (force_10ms ? 2000 : 200); /*5us*/
++    /* PiDOS: 100us, not 5: every slice ends a run of linked blocks, and the
++       timers end one by themselves when they are due. */
++    int32_t cyc_period = cycs / (force_10ms ? 100 : 10);
+ 
+     cycles_main += cycs;
+     while (cycles_main > 0) {
+diff --git a/src/cpu/cpu.h b/src/cpu/cpu.h
+index 748933e..ce48b37 100644
+--- a/src/cpu/cpu.h
++++ b/src/cpu/cpu.h
+@@ -326,6 +326,15 @@ typedef struct {
+        part is what the displacement's bytes on that page add to eaaddr */
+     uint32_t handover_walk;
+     uint32_t handover_walk_part;
++
++    /* PiDOS: what the short way from block to block needs (codegen_link.h).
++       link_key: the epoch, its low byte 0 while the long way has to be taken,
++       and the state the next block is compared with in the upper half;
++       link_limit: cycles above which neither a timer nor the slice's end is
++       due; link_cycles: cycles at the last change of block */
++    uint64_t link_key;
++    int32_t  link_limit;
++    int32_t  link_cycles;
+ #endif
+ } cpu_state_t;
+ 
+diff --git a/src/mem/mem.c b/src/mem/mem.c
+index e5f49ab..ad9ee3d 100644
+--- a/src/mem/mem.c
++++ b/src/mem/mem.c
+@@ -98,7 +98,8 @@ static int writel_used;
+ 
+ /* The lookup tables. */
+ page_t *page_lookup[1048576] = { 0 };
+-uintptr_t readlookup2[2097152] = { 0 };
++/* PiDOS: on a page, so that compiled code gets their address with one ADRP */
++uintptr_t readlookup2[2097152] __attribute__((aligned(4096))) = { 0 };
+ /* What a read entry may be used for besides reads, one byte per page.
+    READLOOKUP_FETCH: a code fetch may take the entry without a walk, its RAM
+    page being the bus page the processor's own walk translated the page to;
+@@ -109,7 +110,7 @@ uintptr_t readlookup2[2097152] = { 0 };
+    get_phys_noabrt() walk rather than take its RAM address for the bus
+    address. Never set together with READLOOKUP_FETCH. */
+ uint8_t readlookup_flags[1048576];
+-uintptr_t writelookup2[1048576] = { 0 };
++uintptr_t writelookup2[1048576] __attribute__((aligned(4096))) = { 0 };
+ 
+ 
+ uint32_t mem_logical_addr;
+@@ -780,9 +781,19 @@ flush_write_lookup(void)
+     mem_held_lock_drop();
+ }
+ 
++/* PiDOS: the short way from block to block holds for one epoch
++   (codegen_link.h). */
++#if defined(USE_DYNAREC) && (defined(__aarch64__) || defined(_M_ARM64))
++extern void codegen_link_new_epoch(void);
++#    define MMU_NEW_EPOCH() codegen_link_new_epoch()
++#else
++#    define MMU_NEW_EPOCH()
++#endif
++
+ void
+ flushmmucache(void)
+ {
++    MMU_NEW_EPOCH();
+     flush_read_lookup();
+     flush_write_lookup();
+     mmuflush++;
+@@ -798,6 +809,7 @@ flushmmucache(void)
+ void
+ flushmmucache_write(void)
+ {
++    MMU_NEW_EPOCH();
+     flush_write_lookup();
+     mmuflush++;
+ }
+@@ -805,6 +817,7 @@ flushmmucache_write(void)
+ void
+ flushmmucache_pc(void)
+ {
++    MMU_NEW_EPOCH();
+     mmuflush++;
+ 
+     pccache  = (uint32_t) 0xffffffff;
+@@ -818,6 +831,7 @@ flushmmucache_pc(void)
+ void
+ flushmmucache_nopc(void)
+ {
++    MMU_NEW_EPOCH();
+     flush_read_lookup();
+     flush_write_lookup();
+ }
+@@ -855,6 +869,7 @@ drop_ring0_write_entry(int c)
+ void
+ flushmmucache_ring3(void)
+ {
++    MMU_NEW_EPOCH();
+     mem_dev_clear(0);
+     mem_dev_clear(1);
+     mmut_hit_r  = (uintptr_t) LOOKUP_INV;
+@@ -4221,6 +4236,8 @@ mem_mapping_recalc(uint64_t base, uint64_t size, uint32_t base_ignore)
+                            ((is6117 || is386ex) ? 0x03ffffffULL : 0x00ffffffULL) :
+                            0xffffffffULL);
+ 
++    MMU_NEW_EPOCH();
++
+     if (!size || (base_mapping == NULL))
+         return;
+ 
