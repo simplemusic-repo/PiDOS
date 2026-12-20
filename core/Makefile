@@ -11,7 +11,8 @@ ENTRY	= pidos_core_init pidos_core_run pidos_core_speed pidos_core_load pidos_co
 INCLUDE	= -I$(ROOT)/core/include -Iinclude -I$(B)/include -I$(B)/cpu -I$(B)/cpu/softfloat3e -I$(B)/codegen \
 	  -I$(B)/cdrom -I$(B)/utils -I$(ROOT)/core -I$(B)/machine -I$(B)/sound -I$(B)/video
 FLAGS	= -O2 -mcpu=$(CPU) -mno-outline-atomics -fcommon -ffunction-sections -fdata-sections -fno-strict-aliasing \
-	  -D_GNU_SOURCE -D__unix__ "-Dposix_fallocate(f,a,b)=ftruncate(f,b)" -DUSE_DYNAREC -DRELEASE_BUILD -DHAVE_CONFIG_H $(INCLUDE)
+	  -D_GNU_SOURCE -D__unix__ "-Dposix_fallocate(f,a,b)=ftruncate(f,b)" -DUSE_DYNAREC -DRELEASE_BUILD -DHAVE_CONFIG_H $(INCLUDE) \
+	  -MMD -MP
 CXX11	= -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
 
 core.o: $(OBJS) $(ROOT)/core/Makefile
@@ -39,3 +40,7 @@ own_%.o: $(ROOT)/core/%.c $(wildcard $(ROOT)/core/*.h) $(ROOT)/VERSION
 	$(PREFIX)gcc -std=gnu11 -Wall $(FLAGS) -fno-common -DPIDOS_VERSION=\"$(VERSION)\" -c $< -o $@
 gen_%.o: gen/done
 	$(PREFIX)gcc -std=gnu11 -w $(FLAGS) -c gen/$*.c -o $@
+
+# what each was made from: a changed header makes all that use it new
+%.d: ;
+-include $(OBJS:.o=.d)
