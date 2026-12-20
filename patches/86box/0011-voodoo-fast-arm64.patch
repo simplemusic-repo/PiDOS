@@ -1,0 +1,872 @@
+--- a/src/video/vid_voodoo_render.c
++++ b/src/video/vid_voodoo_render.c
+@@ -851,10 +851,116 @@
+ #    include <86box/vid_voodoo_codegen_x86-64.h>
+ #elif (defined __aarch64__ || defined _M_ARM64)
+ #    include <86box/vid_voodoo_codegen_arm64.h>
++#    include <86box/vid_voodoo_fast_arm64.h>
++#    define VF_FAST
+ #else
+ int voodoo_recomp = 0;
+ #endif
+ 
++#ifdef VF_FAST
++/* PiDOS: what the short code (vid_voodoo_fast_arm64.h) needs for a triangle */
++static vf_draw_t
++vf_prepare(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *state, vf_ctx_t *c, vf_tab_t *tab, int odd_even, int *tmu_used)
++{
++    static const uint16_t masks[8] = { 255, 255, 255, 0, 0, 0, 0, 255 };
++    const int tmu = vf_tmu(voodoo, params), tex = !!(params->fbzColorPath & FBZCP_TEXTURE_ENABLED), dir = state->xdir > 0 ? 1 : -1;
++    int       flags = dir > 0 ? 0 : VF_LEFT, l = 0;
++
++    if (!vf_code || !vf_can(voodoo, params))
++        return NULL;
++    *tmu_used = tmu;
++    if (tex) {
++        if (state->lod_min[tmu] == state->lod_max[tmu])
++            l = state->lod_min[tmu];
++        else if (params->textureMode[tmu] & 1)
++            flags |= VF_VARLOD;
++        else {
++            l = voodoo_triangle_lod_base(params, tmu) + voodoo_lod_bias(params, tmu);
++            l = l < state->lod_min[tmu] ? state->lod_min[tmu] : l > state->lod_max[tmu] ? state->lod_max[tmu] : l;
++        }
++        for (int i = (flags & VF_VARLOD) ? 0 : l >> 8; i <= ((flags & VF_VARLOD) ? LOD_MAX : l >> 8); i++) {
++            vf_tab_t *t = (flags & VF_VARLOD) ? &tab[i] : &c->fixed;
++            t->tex    = &voodoo->texture_cache[tmu][params->tex_entry[tmu]].data[texture_offset[i]];
++            t->lod    = params->tex_lod[tmu][i];
++            t->w_mask = params->tex_w_mask[tmu][i];
++            t->h_mask = params->tex_h_mask[tmu][i];
++            t->shift  = 10 - t->lod;
++        }
++        c->tab      = tab;
++        c->bilinear = bilinear_lookup;
++        c->logtab   = logtable;
++        c->lod_min  = state->lod_min[tmu];
++        c->lod_max  = state->lod_max[tmu];
++        c->dsdx     = dir * params->tmu[tmu].dSdX;
++        c->dtdx     = dir * params->tmu[tmu].dTdX;
++        c->dwdx     = dir * params->tmu[tmu].dWdX;
++    }
++    c->ddwdx     = dir * params->dWdX;
++    c->drgba[0]  = dir * params->dBdX;
++    c->drgba[1]  = dir * params->dGdX;
++    c->drgba[2]  = dir * params->dRdX;
++    c->drgba[3]  = dir * params->dAdX;
++    c->dz[0]     = c->dz[1] = c->dz[2] = c->dz[3] = dir * params->dZdX;
++    c->za        = (int16_t) params->zaColor;
++    c->key       = params->chromaKey_b | params->chromaKey_g << 8 | params->chromaKey_r << 16;
++    c->fogtab    = params->fogTable;
++    c->fog[0]    = params->fogColor.b;
++    c->fog[1]    = params->fogColor.g;
++    c->fog[2]    = params->fogColor.r;
++    c->fog[3]    = 0;
++    for (int i = 0; i < 4; i++) {
++        c->color0[i] = params->color0 >> (8 * i) & 0xff;
++        c->color1[i] = params->color1 >> (8 * i) & 0xff;
++    }
++    memcpy(c->only_c, masks, sizeof masks);
++    return vf_get(voodoo, params, tmu, flags, odd_even);
++}
++
++static void
++vf_line(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *state, vf_ctx_t *c, vf_draw_t draw, int tmu, int x, int x2, int real_y, int odd_even, const int lod_base[2], const int lod_bias[2])
++{
++    static const uint16_t dith[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
++    static const uint16_t dith2[2][2] = { { 2, 10 }, { 14, 6 } };
++    const int persp = params->textureMode[tmu] & 1;
++
++    c->s  = (tmu ? state->tmu1_s : state->tmu0_s) + (persp ? 1 << 13 : 0);
++    c->t  = (tmu ? state->tmu1_t : state->tmu0_t) + (persp ? 1 << 13 : 0);
++    c->w  = tmu ? state->tmu1_w : state->tmu0_w;
++    c->dw = state->w;
++    c->fb = state->fb_mem;
++    c->aux = state->aux_mem;
++    c->x  = x;
++    c->x2 = x2;
++    c->rgba[0] = state->ib;
++    c->rgba[1] = state->ig;
++    c->rgba[2] = state->ir;
++    c->rgba[3] = state->ia;
++    c->z[0] = c->z[1] = c->z[2] = c->z[3] = state->z;
++    if (dither) for (int i = 0; i < 4; i++) {
++        const uint16_t d = dither2x2 ? dith2[real_y & 1][i & 1] : dith[real_y & 3][i];
++        c->dith[i][0] = c->dith[i][1] = c->dith[i][2] = d;
++        c->dith[i][3] = 0;
++    }
++    if ((params->fbzColorPath & FBZCP_TEXTURE_ENABLED) && persp && state->lod_min[tmu] != state->lod_max[tmu]) {
++        /* as voodoo_update_span_part_lod(), for all parts of the line */
++        const int dir = x2 >= x ? 1 : -1, n = abs(x2 - x) + 1;
++        int32_t  *l = vf_lods[odd_even];
++        const int64_t w0 = c->w, s0 = tmu ? state->tmu1_s : state->tmu0_s, t0 = tmu ? state->tmu1_t : state->tmu0_t;
++
++        c->lods = l;
++        for (int i = 0; i < n; i += VOODOO_LOD_SPAN_PART_PIXELS) {
++            const int     last = n - i < VOODOO_LOD_SPAN_PART_PIXELS ? n - i - 1 : VOODOO_LOD_SPAN_PART_PIXELS - 1;
++            const int64_t at   = dir * (int64_t) i + (dir * last) / 2;
++            const int     v    = voodoo_span_part_lod_base(params, tmu, s0 + params->tmu[tmu].dSdX * at, t0 + params->tmu[tmu].dTdX * at, w0 + params->tmu[tmu].dWdX * at, lod_base[tmu])
++                           + lod_bias[tmu] - ((1023 + W_RECIPROCAL_LOG2_OFFSET) << 8);
++            for (int k = 0; k < VOODOO_LOD_SPAN_PART_PIXELS; k++)
++                *l++ = v;
++        }
++    }
++    draw(c);
++}
++#endif
++
+ static void
+ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *state, int ystart, int yend, int odd_even)
+ {
+@@ -891,6 +997,12 @@
+ #ifndef NO_CODEGEN
+     uint8_t (*voodoo_draw)(voodoo_state_t * state, voodoo_params_t * params, int x, int real_y);
+ #endif
++#ifdef VF_FAST
++    vf_ctx_t  vf __attribute__((aligned(64)));
++    vf_tab_t  vf_tab[LOD_MAX + 1];
++    vf_draw_t vf_draw = NULL;
++    int       vf_tmu  = 0;
++#endif
+     int y_diff   = SLI_ENABLED ? 2 : 1;
+     int y_origin = (voodoo->type >= VOODOO_BANSHEE) ? voodoo->y_origin_swap : (voodoo->v_disp - 1);
+ 
+@@ -922,6 +1034,11 @@
+     state->tex_shift[1]  = params->tex_shift[1];
+     state->tex_lod[1]    = params->tex_lod[1];
+ 
++#ifdef VF_FAST
++    if (voodoo->use_recompiler)
++        vf_draw = vf_prepare(voodoo, params, state, &vf, vf_tab, odd_even, &vf_tmu);
++    if (!vf_draw || state->lod_min[vf_tmu] != state->lod_max[vf_tmu])
++#endif
+     for (uint8_t tmu = 0; tmu < 2; tmu++) {
+         triangle_lod_base[tmu] = voodoo_triangle_lod_base(params, tmu);
+         lod_bias[tmu]          = voodoo_lod_bias(params, tmu);
+@@ -986,6 +1103,12 @@
+         }
+     }
+ #ifndef NO_CODEGEN
++    voodoo_draw = NULL;
++#ifdef VF_FAST
++    if (vf_draw)
++        ;
++    else
++#endif
+     if (voodoo->use_recompiler)
+         voodoo_draw = voodoo_get_block(voodoo, params, state, odd_even);
+     else
+@@ -1150,6 +1273,13 @@
+         state->texel_count = 0;
+         span_end_x         = x2;
+ 
++#ifdef VF_FAST
++        if (vf_draw) {
++            vf_line(voodoo, params, state, &vf, vf_draw, vf_tmu, x, x2, real_y, odd_even, triangle_lod_base, lod_bias);
++            state->pixel_count = abs(x2 - x) + 1;
++            state->texel_count = state->pixel_count * texels;
++        } else
++#endif
+         /*Draw the span in parts, perspective-corrected textures get a base LOD for every part, see voodoo_update_span_part_lod().
+           The recompiled code reads state->x, state->x2 and state->tmu[].lod on every call, so it draws one part per call.*/
+         do {
+--- a/src/video/vid_voodoo_reg.c
++++ b/src/video/vid_voodoo_reg.c
+@@ -155,6 +155,7 @@
+             voodoo_wait_for_render_thread_idle(voodoo);
+             if (!(val & 1)) {
+                 memset(voodoo->dirty_line, 1, sizeof(voodoo->dirty_line));
++                voodoo->frame_count++;
+                 voodoo->front_offset = voodoo->params.front_offset;
+                 thread_wait_mutex(voodoo->swap_mutex);
+                 if (voodoo->swap_count > 0)
+--- a/src/include/86box/vid_voodoo_codegen_arm64.h
++++ b/src/include/86box/vid_voodoo_codegen_arm64.h
+@@ -1311,6 +1311,9 @@
+             PATCH_FORWARD_CBxZ(div_skip_pos);
+         }
+ 
++        /* PiDOS: round to nearest as the interpreter does */
++        addlong(ARM64_ADD_IMM_X(5, 5, 2) | 1 << 22);      /* + (2 << 12) */
++        addlong(ARM64_ADD_IMM_X(6, 6, 2) | 1 << 22);
+         /* ASR x5, x5, #14 -- S >>= 14 */
+         addlong(ARM64_ASR_IMM_X(5, 5, 14));
+         /* ASR x6, x6, #14 -- T >>= 14 */
+@@ -1321,6 +1324,9 @@
+         /* MUL x6, x6, x4 -- T *= quotient */
+         addlong(ARM64_MUL_X(6, 6, 4));
+ 
++        addlong(ARM64_MOVZ_X_HW(10, 0x2000, 1));          /* + (1 << 29) */
++        addlong(ARM64_ADD_REG_X(5, 5, 10));
++        addlong(ARM64_ADD_REG_X(6, 6, 10));
+         /* ASR x5, x5, #30 -- S >>= 30 (final tex_s) */
+         addlong(ARM64_ASR_IMM_X(5, 5, 30));
+         /* ASR x6, x6, #30 -- T >>= 30 (final tex_t) */
+@@ -4657,6 +4663,8 @@
+ /* ========================================================================
+  * voodoo_codegen_init() -- allocate executable memory + init lookup tables
+  * ======================================================================== */
++static void vf_init(void); /* PiDOS: vid_voodoo_fast_arm64.h */
++
+ void
+ voodoo_codegen_init(voodoo_t *voodoo)
+ {
+@@ -4702,6 +4710,7 @@
+ #endif
+     }
+ 
++    vf_init();
+     /* Initialize per-instance JIT cache state */
+     memset(voodoo->jit_last_block, 0, sizeof(voodoo->jit_last_block));
+     memset(voodoo->jit_generation, 0, sizeof(voodoo->jit_generation));
+--- /dev/null
++++ b/src/include/86box/vid_voodoo_fast_arm64.h
+@@ -0,0 +1,649 @@
++/*
++ * vid_voodoo_fast_arm64.h -- PiDOS: shorter code for the usual modes of the Voodoo on ARM64
++ *
++ * The recompiler of 86Box (vid_voodoo_codegen_arm64.h) knows every mode, but keeps all
++ * values in memory and is called anew for every 8 pixels. This one draws a whole line
++ * per call, keeps everything in registers and follows the interpreter bit by bit. What
++ * it does not know (two TMUs at once, tiles, stipple, alpha planes) is left
++ * to the other one, see vf_can().
++ *
++ * Colours are 4 halfwords: blue, green, red, alpha.
++ */
++#ifndef VIDEO_VOODOO_FAST_ARM64_H
++#define VIDEO_VOODOO_FAST_ARM64_H
++
++typedef struct vf_tab_t { uint32_t *tex; int32_t lod, w_mask, h_mask, shift, pad[2]; } vf_tab_t;     /* 32 bytes, for one LOD */
++
++typedef struct vf_ctx_t {
++    /* for every line */
++    int64_t        s, t, w, dw;                 /* 0: texture S, T, W, and the W for the depth */
++    uint16_t      *fb, *aux;                    /* 32 */
++    int32_t        x, x2;                       /* 48 */
++    const int32_t *lods;                        /* 56: base LOD for every pixel */
++    int32_t        rgba[4], z[4];               /* 64, 80 */
++    /* for every triangle */
++    int64_t        dsdx, dtdx, dwdx, ddwdx;     /* 96 */
++    int32_t        drgba[4], dz[4];             /* 128, 144 */
++    const vf_tab_t *tab;                        /* 160 */
++    const void    *bilinear, *logtab, *fogtab;  /* 168, 176, 184 */
++    vf_tab_t       fixed;                       /* 192: the LOD of the whole triangle */
++    int32_t        lod_min, lod_max;            /* 224 */
++    int32_t        za, key;                     /* 232: key: the colour that is not drawn */
++    uint16_t       color0[4], color1[4], fog[4];       /* 240 */
++    uint16_t       only_c[4], only_a[4];        /* 264: 255 for the colour, for the alpha */
++    uint16_t       dith[4][4];                  /* 280: for x & 3, every line */
++} vf_ctx_t;
++
++#define VF_O(f)     ((uint32_t) offsetof(vf_ctx_t, f))
++#define VF_BLOCKS   64
++#define VF_SIZE     4096
++enum { VF_VARLOD = 1, VF_LEFT = 2 };
++
++typedef struct vf_block_t {
++    uint32_t  key[5];
++    uint32_t  used;
++    uint32_t *code;
++    int       valid;
++} vf_block_t;
++
++static vf_block_t vf_blocks[4][VF_BLOCKS];
++static uint32_t   vf_clock[4];
++static int        vf_last[4];
++static uint32_t  *vf_code;
++static int32_t    vf_lods[4][4096 + 16];
++
++/* constants of the code, loaded as pairs of 8 or 16 bytes */
++static const uint16_t vf_const[] = {
++    0xff, 0xff, 0xff, 0xff,           1, 1, 1, 1,                                   /* v20, v21 */
++    0xffff, 0xffff, 0xffff, 0,        1, 2, 1, 0,                                   /* v25: colour, not alpha; v26: dither << */
++    0xf9, 0xfa, 0xf9, 0,              0, 5, 11, 0x10,                               /* v27: dither >> 7 6 7; v28: pack */
++    3, 0xfd, 0xf8, 0xf0,              0xf8, 0xfc, 0xf8, 0,                          /* v29, v30: 565 to 888 */
++    0xfb, 0xfa, 0xfb, 0xf0,           0xf000, 0x41, 0xf000, 0x41,                   /* v31: low bits; v7: for the W depth */
++    0xfd, 0xfe, 0xfd, 0xf0,           0, 0, 0, 0                                    /* v26 without dither: >> 3 2 3 */
++};
++
++typedef struct vf_gen_t { uint32_t *p; int rare[8], rares; int edge, edge_back; int skip[4], skips; int n; } vf_gen_t;
++
++#define E(op)            (g->p[g->n++] = (uint32_t) (op))
++#define R3(op, d, a, b)  E((op) | (d) | (a) << 5 | (b) << 16)
++#define R2(op, d, a)     E((op) | (d) | (a) << 5)
++#define RA(op, d, a, i)  E((op) | (d) | (a) << 5 | (uint32_t) (i) << 10)            /* imm12 */
++#define LDRX(d, a, o)    RA(0xf9400000, d, a, (o) / 8)
++#define LDRW(d, a, o)    RA(0xb9400000, d, a, (o) / 4)
++#define LDRD(d, a, o)    RA(0xfd400000, d, a, (o) / 8)
++#define LDRQ(d, a, o)    RA(0x3dc00000, d, a, (o) / 16)
++#define LDPX(d, e, a, o) E(0xa9400000 | (d) | (a) << 5 | (e) << 10 | (((o) / 8) & 127) << 15)
++#define LDPW(d, e, a, o) E(0x29400000 | (d) | (a) << 5 | (e) << 10 | (((o) / 4) & 127) << 15)
++#define LDPQ(d, e, a, o) E(0xad400000 | (d) | (a) << 5 | (e) << 10 | (((o) / 16) & 127) << 15)
++#define LDPD(d, e, a, o) E(0x6d400000 | (d) | (a) << 5 | (e) << 10 | (((o) / 8) & 127) << 15)
++#define ADDX(d, a, b)    R3(0x8b000000, d, a, b)
++#define ADDW(d, a, b)    R3(0x0b000000, d, a, b)
++#define ADDIW(d, a, i)   RA(0x11000000, d, a, i)
++#define ADDIX(d, a, i)   RA(0x91000000, d, a, i)
++#define SUBIW(d, a, i)   RA(0x51000000, d, a, i)
++#define ANDW(d, a, b)    R3(0x0a000000, d, a, b)
++#define LSLW(d, a, b)    R3(0x1ac02000, d, a, b)
++#define ASRW(d, a, b)    R3(0x1ac02800, d, a, b)
++#define LSLIW(d, a, i)   E(0x53000000 | (d) | (a) << 5 | ((-(i)) & 31) << 16 | (31 - (i)) << 10)
++#define LSRIW(d, a, i)   E(0x53007c00 | (d) | (a) << 5 | (i) << 16)
++#define ASRIW(d, a, i)   E(0x13007c00 | (d) | (a) << 5 | (i) << 16)
++#define LSRIX(d, a, i)   E(0xd340fc00 | (d) | (a) << 5 | (i) << 16)
++#define ASRIX(d, a, i)   E(0x9340fc00 | (d) | (a) << 5 | (i) << 16)
++#define CMPW(a, b)       R3(0x6b00001f, 0, a, b)
++#define CMPIW(a, i)      RA(0x7100001f, 0, a, i)
++#define CSELW(d, a, b, c) E(0x1a800000 | (d) | (a) << 5 | (b) << 16 | (uint32_t) (c) << 12)
++#define POS0W(d, a)      E(0x0aa07c00 | (d) | (a) << 5 | (a) << 16)                 /* below 0: 0 */
++#define MOVW(d, i)       E(0x52800000 | (d) | (uint32_t) (i) << 5)
++/* vectors, 4 halfwords if nothing else is said */
++#define V_ADD   0x0e608400
++#define V_SUB   0x2e608400
++#define V_MUL   0x0e609c00
++#define V_UMIN  0x2e606c00
++#define V_USHL  0x2e604400
++#define V_EOR   0x2e201c00
++#define V_AND   0x0e201c00
++#define V_ORR   0x0ea01c00
++#define V_BSL   0x2e601c00
++#define V_BIF   0x2ee01c00
++#define V_SMULL 0x0e60c000
++#define V_SMLSL 0x0e60a000
++#define V_ADD4S 0x4ea08400
++#define V_ADDHN 0x0e204000
++#define V_UQADDB 0x2e200c00
++#define VV(op, d, a, b)  R3(op, d, a, b)
++#define USHR(d, a, i)    E(0x2f100400 | (d) | (a) << 5 | (16 - (i)) << 16)
++#define SSHLL8(d, a)     R2(0x0f18a400, d, a)
++#define SHRN8(d, a)      R2(0x0f188400, d, a)
++#define SQXTUNB(d, a)    R2(0x2e212800, d, a)
++#define SQXTUNH(d, a)    R2(0x2e612800, d, a)
++#define UXTL(d, a)       R2(0x2f08a400, d, a)
++#define XTNB(d, a)       R2(0x0e212800, d, a)
++#define DUP3(d, a)       R2(0x0e0e0400, d, a)                                       /* the alpha to all 4 */
++#define INS3(d, a)       R2(0x6e0e3400, d, a)
++#define MOVV(d, a)       VV(V_ORR, d, a, a)
++#define ZEROV(d)         E(0x6f00e400 | (d))
++
++static inline void vf_bcond(vf_gen_t *g, int from, int to) { g->p[from] |= ((uint32_t) (to - from) & 0x7ffff) << 5; }
++static inline void vf_b(vf_gen_t *g, int to) { int from = g->n; E(0x14000000 | ((uint32_t) (to - from) & 0x3ffffff)); }
++static inline void vf_skip(vf_gen_t *g, int cond) { g->skip[g->skips++] = g->n; E(0x54000000 | cond); }
++
++enum { X_CTX = 0, X_TEX = 1, X_S = 2, X_T = 3, X_FB = 8, X_AUX = 9, X_X = 10, X_X2 = 11, X_LOGTAB = 12, X_DS = 13, X_DT = 14, X_DW = 15, X_DDW = 16, X_TAB = 17,
++       X_W = 19, X_WD = 20, X_ONE48 = 21, X_HALF = 22, X_BIL = 23, X_LOD = 24, X_LODS = 25, X_WMASK = 26, X_DITH = 27, X_HMASK = 28, X_SHIFT = 29, X_DEPTH = 30,
++       V_RGBA = 16, V_DRGBA = 17, V_Z = 18, V_DZ = 19, V_FF = 20, V_ONE = 21, V_COL0 = 22, V_COL1 = 23, V_FOG = 24, V_RGB = 25, V_DSHL = 26, V_DSHR = 27,
++       V_PACK = 28, V_EXP1 = 29, V_EXP2 = 30, V_EXP3 = 31, V_WC = 7 };
++enum { C_EQ = 0, C_NE = 1, C_HS = 2, C_LO = 3, C_HI = 8, C_LS = 9, C_LT = 11, C_GT = 12 };
++
++/* the W of the depth buffer, 4 bits of exponent and 12 of mantissa, with the conversion to double */
++static void
++vf_wdepth(vf_gen_t *g, int d)
++{
++    R2(0x9e630000, 0, X_WD);                    /* ucvtf d0, x */
++    LSRIX(4, X_WD, 16);
++    R2(0x7f580400, 0, 0);                       /* ushr d0, d0, 40: exponent and 12 bits */
++    VV(0x2ea08400, 0, V_WC, 0);                 /* sub v0.2s */
++    SQXTUNH(0, 0);
++    R2(0x0e023c00, d, 0);                       /* umov w, v0.h[0] */
++    g->rare[g->rares++] = g->n;
++    g->rare[g->rares++] = d;
++    E(0xb4000000 | 4);                          /* cbz x4: below 1/65536, 0xf001 */
++}
++
++/* a vector with the colours of one and the alpha of another */
++static int
++vf_mix(vf_gen_t *g, int d, int c, int a)
++{
++    if (c == a) return c;
++    if (d != c) MOVV(d, c);
++    INS3(d, a);
++    return d;
++}
++
++static int
++vf_generate(uint32_t *code, const voodoo_t *voodoo, const voodoo_params_t *params, int tmu, int flags)
++{
++    vf_gen_t  gen = { .p = code, .edge = -1 }, *g = &gen;
++    const uint32_t fm = params->fbzMode, fog = params->fogMode, am = params->alphaMode, tm = params->textureMode[tmu];
++    const int tex_on = !!(params->fbzColorPath & FBZCP_TEXTURE_ENABLED), blend = !!(am & (1 << 4)), atest = (am & 1) && alpha_func != AFUNC_ALWAYS;
++    const int sf = src_afunc, df = dest_afunc, varlod = flags & VF_VARLOD, persp = tm & 1, bilinear = voodoo->bilinear_enabled && (tm & 6);
++    const int dtest = (fm & FBZ_DEPTH_ENABLE) && depth_op != DEPTHOP_ALWAYS, dwrite = (fm & (FBZ_DEPTH_WMASK | FBZ_DEPTH_ENABLE)) == (FBZ_DEPTH_WMASK | FBZ_DEPTH_ENABLE);
++    const int fogging = (fog & FOG_ENABLE), fogconst = fogging && (fog & FOG_CONSTANT), fogsrc = fogging && !fogconst ? (int) (fog & FOG_W) : -1;
++    const int need_a = atest || (blend && (sf == AFUNC_ASRC_ALPHA || sf == AFUNC_AOMSRC_ALPHA || df == AFUNC_ASRC_ALPHA || df == AFUNC_AOMSRC_ALPHA));
++
++    /* alpha that nobody looks at is computed like the colour, which saves the mixing */
++    const int z_c = !!cc_zero_other, z_a = need_a ? !!cca_zero_other : z_c, s_c = !!cc_sub_clocal, s_a = need_a ? !!cca_sub_clocal : s_c;
++    const int r_c = !!cc_reverse_blend, r_a = need_a ? !!cca_reverse_blend : r_c, i_c = !!cc_invert_output, i_a = need_a ? !!cca_invert_output : i_c;
++    const int m_c = cc_mselect > 5 ? 0 : cc_mselect, m_a = cca_mselect > 4 ? 0 : cca_mselect, a_c = cc_add, a_a = need_a ? !!cca_add : 0;
++    const int ao_used = (need_a && (!z_a || m_a == 2)) || m_c == 2, al_used = (need_a && (s_a || m_a == 1 || m_a == 3 || a_a)) || m_c == 3 || a_c == 2;
++    const int cl_used = s_c || m_c == 1 || a_c == 1;
++    const int ck = !!(fm & FBZ_CHROMAKEY);
++    const int tex_used = tex_on && (((!z_c || ck) && _rgb_sel == 1) || (ao_used && a_sel == 1) || m_c >= 4 || (need_a && m_a == 4) || (cl_used && cc_localselect_override));
++    const int zal = al_used && cca_localselect == 2;
++    const int iter_used = ((!z_c || ck) && _rgb_sel == 0) || (ao_used && a_sel == 0) || (al_used && cca_localselect == 0) || (cl_used && (!cc_localselect || cc_localselect_override)) || fogsrc == FOG_ALPHA;
++    const int z_used = ((dtest || dwrite) && !(fm & FBZ_W_BUFFER)) || zal || fogsrc == FOG_Z;
++    const int wd_used = ((dtest || dwrite) && (fm & FBZ_W_BUFFER)) || fogsrc == 0 || fogsrc == FOG_W;
++    int T = 0, I = 1, C, top;
++
++    /* ---- registers ---- */
++    E(0xa9ba03e0 | 19 | 20 << 10);              /* stp x19, x20, [sp, #-96]! */
++    for (int r = 21, o = 2; r < 31; r += 2, o += 2) E(0xa90003e0 | r | (r + 1) << 10 | o << 15);
++    {
++        uint64_t c = (uint64_t) (uintptr_t) vf_const;
++        E(0xd2800000 | 4 | (uint32_t) (c & 0xffff) << 5);
++        for (uint32_t hw = 1; hw < 4; hw++) if (c >> (16 * hw) & 0xffff) E(0xf2800000 | 4 | hw << 21 | (uint32_t) (c >> (16 * hw) & 0xffff) << 5);
++    }
++    LDPD(V_FF, V_ONE, 4, 0);
++    if (fogging) LDRD(V_RGB, 4, 16);
++    if (fm & FBZ_RGB_WMASK) {
++        if (fm & FBZ_DITHER) { LDRD(V_DSHL, 4, 24); LDRD(V_DSHR, 4, 32); ADDIX(X_DITH, X_CTX, VF_O(dith)); }
++        else LDRD(V_DSHL, 4, 80);
++        LDRD(V_PACK, 4, 40);
++    }
++    if (blend) { LDPD(V_EXP1, V_EXP2, 4, 48); LDRD(V_EXP3, 4, 64); }
++    if (wd_used) { LDRD(V_WC, 4, 72); LDRX(X_WD, X_CTX, VF_O(dw)); LDRX(X_DDW, X_CTX, VF_O(ddwdx)); }
++    if (cl_used || al_used) LDRD(V_COL0, X_CTX, VF_O(color0));
++    if (_rgb_sel == 2 || a_sel == 2) LDRD(V_COL1, X_CTX, VF_O(color1));
++    if (fogging) LDRD(V_FOG, X_CTX, VF_O(fog));
++    LDPX(X_FB, X_AUX, X_CTX, VF_O(fb));
++    LDPW(X_X, X_X2, X_CTX, VF_O(x));
++    if (iter_used) { LDRQ(V_RGBA, X_CTX, VF_O(rgba)); LDRQ(V_DRGBA, X_CTX, VF_O(drgba)); }
++    if (z_used) { LDRQ(V_Z, X_CTX, VF_O(z)); LDRQ(V_DZ, X_CTX, VF_O(dz)); }
++    if (tex_used) {
++        LDPX(X_S, X_T, X_CTX, VF_O(s));
++        LDPX(X_DS, X_DT, X_CTX, VF_O(dsdx));
++        if (persp) {
++            LDRX(X_W, X_CTX, VF_O(w));
++            LDRX(X_DW, X_CTX, VF_O(dwdx));
++            E(0xd2e00020 | X_ONE48);            /* 1 << 48 */
++            E(0xd2a40000 | X_HALF);             /* 1 << 29 */
++        }
++        if (bilinear) LDRX(X_BIL, X_CTX, VF_O(bilinear));
++        if (varlod) { LDRX(X_TAB, X_CTX, VF_O(tab)); LDRX(X_LOGTAB, X_CTX, VF_O(logtab)); LDRX(X_LODS, X_CTX, VF_O(lods)); }
++        else { LDRX(X_TEX, X_CTX, VF_O(fixed)); LDPW(X_LOD, X_WMASK, X_CTX, VF_O(fixed) + 8); LDPW(X_HMASK, X_SHIFT, X_CTX, VF_O(fixed) + 16); }
++    }
++
++    /* ---- every pixel: depth ---- */
++    top = g->n;
++    if (dtest || dwrite) {
++        if (fm & FBZ_W_BUFFER) vf_wdepth(g, X_DEPTH);
++        else { R2(0x2f148400, 0, V_Z); R2(0x0e023c00, X_DEPTH, 0); }                /* sqshrun v0.4h, z, 12 */
++        if (fm & FBZ_DEPTH_BIAS) {
++            LDRW(4, X_CTX, VF_O(za));
++            ADDW(X_DEPTH, X_DEPTH, 4);
++            POS0W(X_DEPTH, X_DEPTH);
++            MOVW(4, 0xffff);
++            CMPW(X_DEPTH, 4);
++            CSELW(X_DEPTH, 4, X_DEPTH, C_HI);
++        }
++    }
++    if (dtest) {
++        static const uint8_t no[8] = { 0, C_HS, C_NE, C_HI, C_LS, C_EQ, C_LO, 0 };
++        int d = X_DEPTH;
++        R3(0x78607800, 5, X_AUX, X_X);          /* ldrh w5, [aux, x, lsl 1] */
++        if (fm & FBZ_DEPTH_SOURCE) { d = 4; RA(0x79400000, 4, X_CTX, VF_O(za) / 2); }
++        CMPW(d, 5);
++        vf_skip(g, no[depth_op]);
++    }
++
++    /* ---- texture, to v0 ---- */
++    if (tex_used) {
++        if (persp) {
++            R3(0x9ac00800, 4, X_ONE48, X_W);    /* udiv: 1 / W; by 0 gives 0 */
++            ASRIX(5, X_S, 14);
++            ASRIX(6, X_T, 14);
++            E(0x9b000000 | 5 | 5 << 5 | 4 << 16 | X_HALF << 10);
++            E(0x9b000000 | 6 | 6 << 5 | 4 << 16 | X_HALF << 10);
++            if (varlod) {
++                R2(0x9e630000, 0, 4);           /* ucvtf d0, x4: log2 from the exponent, 8 bits of mantissa below */
++                R2(0x7f540400, 0, 0);           /* ushr d0, d0, 44 */
++                R2(0x1e260000, 7, 0);
++                LDRW(X_LOD, X_LODS, 0);
++                E(0x12001c00 | 4 | 7 << 5);     /* and w4, w7, 255 */
++                R3(0x38606800, 4, X_LOGTAB, 4);
++                E(0x33001c00 | 7 | 4 << 5);     /* bfxil w7, w4, 0, 8 */
++                LDPW(4, X_WMASK, X_CTX, VF_O(lod_min));
++                ADDW(7, 7, X_LOD);
++                CMPW(7, 4);
++                CSELW(7, 4, 7, C_LT);
++                CMPW(7, X_WMASK);
++                CSELW(7, X_WMASK, 7, C_GT);
++                E(0x53000000 | 7 | 7 << 5 | 8 << 16 | 31 << 10);    /* lsr 8 */
++                LSLIW(7, 7, 5);
++                ADDX(7, X_TAB, 7);
++                LDRX(X_TEX, 7, 0);
++                LDPW(X_LOD, X_WMASK, 7, 8);
++                LDPW(X_HMASK, X_SHIFT, 7, 16);
++            }
++            ASRIX(5, 5, 30);
++            ASRIX(6, 6, 30);
++        } else {
++            ASRIX(5, X_S, 28);
++            ASRIX(6, X_T, 28);
++        }
++        if (params->tLOD[tmu] & LOD_TMIRROR_S) { E(0x130c3000 | 4 | 5 << 5); R3(0x4a000000, 5, 5, 4); }
++        if (params->tLOD[tmu] & LOD_TMIRROR_T) { E(0x130c3000 | 4 | 6 << 5); R3(0x4a000000, 6, 6, 4); }
++        ASRW(5, 5, X_LOD);
++        ASRW(6, 6, X_LOD);
++        if (bilinear) {
++            SUBIW(5, 5, 8);
++            SUBIW(6, 6, 8);
++            E(0x531b0c00 | 4 | 5 << 5);         /* ubfiz w4, w5, 5, 4: the weights, 32 bytes each */
++            E(0x33170c00 | 4 | 6 << 5);         /* bfi w4, w6, 9, 4 */
++            ASRIW(5, 5, 4);
++            ASRIW(6, 6, 4);
++            ADDX(4, X_BIL, 4);
++            ADDIW(7, 6, 1);
++            LDPQ(2, 3, 4, 0);
++            if (tm & TEXTUREMODE_TCLAMPT) {
++                POS0W(6, 6);
++                POS0W(7, 7);
++                CMPW(6, X_HMASK);
++                CSELW(6, X_HMASK, 6, C_HI);
++                CMPW(7, X_HMASK);
++                CSELW(7, X_HMASK, 7, C_HI);
++            } else { ANDW(6, 6, X_HMASK); ANDW(7, 7, X_HMASK); }
++            if (!(tm & TEXTUREMODE_TCLAMPS)) ANDW(5, 5, X_WMASK);
++            CMPW(5, X_WMASK);
++            LSLW(6, 6, X_SHIFT);
++            LSLW(7, 7, X_SHIFT);
++            g->edge = g->n;
++            E(0x54000000 | ((tm & TEXTUREMODE_TCLAMPS) ? C_HS : C_EQ));
++            LSLIW(5, 5, 2);
++            ADDW(6, 6, 5);
++            ADDW(7, 7, 5);
++            R3(0xfc606800, 0, X_TEX, 6);        /* two texels each */
++            R3(0xfc606800, 1, X_TEX, 7);
++            g->edge_back = g->n;
++            UXTL(0, 0);
++            UXTL(1, 1);
++            VV(0x4e609c00, 0, 0, 2);            /* mul, mla .8h */
++            VV(0x4e609400, 0, 1, 3);
++            VV(0x6e004000, 1, 0, 0);            /* ext 8 */
++            VV(V_ADD, 0, 0, 1);
++            USHR(0, 0, 8);
++        } else {
++            ASRIW(5, 5, 4);
++            ASRIW(6, 6, 4);
++            if (tm & TEXTUREMODE_TCLAMPS) { POS0W(5, 5); CMPW(5, X_WMASK); CSELW(5, X_WMASK, 5, C_HI); } else ANDW(5, 5, X_WMASK);
++            if (tm & TEXTUREMODE_TCLAMPT) { POS0W(6, 6); CMPW(6, X_HMASK); CSELW(6, X_HMASK, 6, C_HI); } else ANDW(6, 6, X_HMASK);
++            LSLW(6, 6, X_SHIFT);
++            LSLIW(5, 5, 2);
++            ADDW(6, 6, 5);
++            R3(0xbc606800, 0, X_TEX, 6);
++            UXTL(0, 0);
++        }
++    } else if (!tex_on) ZEROV(0);
++
++    /* ---- colour and alpha combine, to C ---- */
++    if (iter_used) { R2(0x2f148400, I, V_RGBA); VV(V_UMIN, I, I, V_FF); }
++    {
++        const int Z = 6, L = 3, M = 4;          /* registers */
++        int       zero = 0, cl = V_COL0, al = V_FF, ao = V_FF, co, o, l, m;
++#define VF_ZERO() (zero ? Z : (zero = 1, (int) (ZEROV(Z), Z)))
++        if (cl_used) {
++            if (cc_localselect_override) {      /* the sign of the texture's alpha chooses */
++                DUP3(5, T);
++                R2(0x0f185400, 5, 5);           /* shl 8, sshr 15 */
++                R2(0x0f110400, 5, 5);
++                VV(V_BSL, 5, V_COL0, I);
++                cl = 5;
++            } else cl = cc_localselect ? V_COL0 : I;
++        }
++        if (al_used) switch (cca_localselect) {
++            case 0: al = I; break;
++            case 1: al = V_COL0; break;
++            case 2:                             /* never together with the override, see vf_can() */
++                al = 5;
++                R2(0x4f2c0400, al, V_Z);        /* sshr .4s 20, then 0 to 255 */
++                SQXTUNH(al, al);
++                VV(V_UMIN, al, al, V_FF);
++                break;
++        }
++        if (ao_used) ao = a_sel == 0 ? I : a_sel == 1 ? T : V_COL1;
++        co = _rgb_sel == 0 ? I : _rgb_sel == 1 ? T : V_COL1;
++        if (ck) {
++            XTNB(2, co);
++            R2(0x1e260000, 4, 2);
++            LDRW(5, X_CTX, VF_O(key));
++            E(0x12005c00 | 4 | 4 << 5);         /* and w4, w4, 0xffffff */
++            CMPW(4, 5);
++            vf_skip(g, C_EQ);
++        }
++        {                                       /* the factors */
++            const int one = m_c >= 2 && m_c <= 4;                                           /* one alpha for all three */
++            int       mc  = m_c == 1 ? cl : m_c == 2 ? ao : m_c == 3 ? al : m_c >= 4 ? T : -1;
++            int       ma  = !need_a ? mc : m_a == 1 || m_a == 3 ? al : m_a == 2 ? ao : m_a == 4 ? T : -1;
++
++            if (mc == -1 && ma == -1 && !r_c && !r_a) m = -1;                               /* times 256 / 256 */
++            else {
++                if (mc == -1) mc = VF_ZERO();
++                if (ma == -1) ma = VF_ZERO();
++                if (one) { DUP3(M, mc); if (ma != mc) INS3(M, ma); m = M; }
++                else m = vf_mix(g, M, mc, ma);
++            }
++        }
++        o = z_c && z_a ? -1 : vf_mix(g, 2, z_c ? VF_ZERO() : co, z_a ? VF_ZERO() : need_a ? ao : co);
++        if (s_c || s_a) {
++            l = vf_mix(g, L, s_c ? cl : VF_ZERO(), s_a ? (need_a ? al : cl) : VF_ZERO());
++            C = m >= 0 && !r_c && !r_a ? 3 : 2;
++            if (o == -1) R2(0x2e60b800, C, l); else VV(V_SUB, C, o, l);
++        } else C = o == -1 ? VF_ZERO() : o;
++        if (m >= 0) {
++            if (r_c || r_a) {                   /* times 1 + m, or 1 + (m ^ 255) */
++                int f = m;
++                if (r_c != r_a) { LDRD(3, X_CTX, r_c ? VF_O(only_a) : VF_O(only_c)); VV(V_EOR, M, m, 3); f = M; }
++                VV(V_ADD, M, f, V_ONE);
++                VV(V_SMULL, 2, C, M);
++            } else {                            /* times 256 - m */
++                if (C == 2) { MOVV(3, 2); C = 3; }
++                SSHLL8(2, C);
++                VV(V_SMLSL, 2, C, m);
++            }
++            SHRN8(2, 2);
++            C = 2;
++        }
++        if (a_c || a_a) {
++            int a = !need_a ? -2 : a_a ? al : -1, n = 3;
++            if (a_c == 2) { DUP3(3, al); if (a == -1) INS3(3, VF_ZERO()); }
++            else { const int c = a_c ? cl : VF_ZERO(); n = vf_mix(g, 3, c, a == -2 ? c : a == -1 ? VF_ZERO() : a); }
++            VV(V_ADD, 2, C, n);
++            C = 2;
++        }
++        {                                       /* between two colours nothing can leave 0 to 255 */
++            const int in_c = (!s_c && !a_c) || (s_c && a_c == 1 && !z_c), in_a = !need_a || (!s_a && !a_a) || (s_a && a_a && !z_a);
++            if (!(in_c && in_a)) { SQXTUNB(2, C); UXTL(2, 2); C = 2; }
++        }
++        if (i_c || i_a) {
++            int x = V_FF;
++            if (i_c != i_a) { x = 3; LDRD(3, X_CTX, i_c ? VF_O(only_c) : VF_O(only_a)); }
++            VV(V_EOR, 2, C, x);
++            C = 2;
++        }
++#undef VF_ZERO
++    }
++
++    /* ---- fog ---- */
++    if (C < 2 && (fogging || blend)) { MOVV(2, C); C = 2; }
++    if (fogging) {
++        if (blend && df == AFUNC_ACOLORBEFOREFOG) { MOVV(5, C); }
++        if (fogconst) { VV(V_ADD, 2, C, V_FOG); VV(V_UMIN, 2, 2, V_FF); }
++        else {
++            switch (fogsrc) {
++                case 0: {
++                    int w = X_DEPTH;
++                    if (!((dtest || dwrite) && (fm & FBZ_W_BUFFER)) || (fm & FBZ_DEPTH_BIAS)) { w = 6; vf_wdepth(g, 6); }
++                    LDRX(4, X_CTX, VF_O(fogtab));
++                    LSRIW(5, w, 10);
++                    R3(0x78607800, 5, 4, 5);    /* ldrh: fog and dfog << 8 */
++                    E(0x53022400 | 4 | w << 5); /* ubfx w4, w, 2, 8 */
++                    LSRIW(7, 5, 8);
++                    R3(0x1b007c00, 4, 4, 7);
++                    E(0x12001c00 | 5 | 5 << 5);
++                    LSRIW(4, 4, 10);
++                    ADDW(4, 4, 5);
++                    R2(0x0e020c00, 3, 4);       /* dup */
++                    break;
++                }
++                case FOG_Z:
++                    R2(0x4f2c0400, 3, V_Z);
++                    R2(0x0e020400, 3, 3);
++                    VV(V_AND, 3, 3, V_FF);
++                    break;
++                case FOG_ALPHA: DUP3(3, I); break;
++                default:
++                    LSRIX(4, X_WD, 32);
++                    R2(0x0e020c00, 3, 4);
++                    VV(V_AND, 3, 3, V_FF);
++                    break;
++            }
++            VV(V_ADD, 3, 3, V_ONE);
++            if (fog & FOG_ADD) { if (fog & FOG_MULT) ZEROV(0); else R2(0x2e60b800, 0, C); }
++            else if (fog & FOG_MULT) MOVV(0, V_FOG);
++            else VV(V_SUB, 0, V_FOG, C);
++            VV(V_SMULL, 0, 0, 3);
++            SHRN8(0, 0);
++            if (!(fog & FOG_MULT)) VV(V_ADD, 0, 0, C);
++            SQXTUNB(0, 0);
++            UXTL(0, 0);
++            if (C != 2) { MOVV(2, C); C = 2; }
++            VV(V_BSL + 0x400000, 2, 0, V_RGB);  /* bit: colour from v0, alpha stays */
++        }
++        C = 2;
++    }
++
++    if (atest) {
++        static const uint8_t no[8] = { 0, C_HS, C_NE, C_HI, C_LS, C_EQ, C_LO, 0 };
++        R2(0x0e0e3c00, 4, C);
++        CMPIW(4, a_ref);
++        vf_skip(g, no[alpha_func]);
++    }
++
++    /* ---- blending: a * b / 255 is (n + 1 + (n >> 8)) >> 8 ---- */
++    if (blend && (fm & FBZ_RGB_WMASK)) {
++        const int dused = (df >= 1 && df <= 6) || df == AFUNC_ACOLORBEFOREFOG || sf == AFUNC_A_COLOR || sf == AFUNC_AOM_COLOR;
++        const int aused = sf == AFUNC_ASRC_ALPHA || df == AFUNC_ASRC_ALPHA, amused = sf == AFUNC_AOMSRC_ALPHA || df == AFUNC_AOMSRC_ALPHA;
++        int d = -1, s = -1;                     /* registers of 8 bytes, or -1 for zero */
++        if (dused) {
++            R3(0x7c607800, 0, X_FB, X_X);
++            R2(0x0e020400, 0, 0);
++            VV(V_USHL, 0, 0, V_EXP1);
++            VV(V_AND, 0, 0, V_EXP2);
++            VV(V_USHL, 3, 0, V_EXP3);
++            VV(V_ORR, 0, 0, 3);
++        }
++        if (aused || amused) DUP3(1, C);
++        if (amused) VV(V_SUB, 4, V_FF, 1);
++#define VF_DIV255(r) do { USHR(6, r, 8); VV(V_ADD, 6, 6, V_ONE); VV(V_ADDHN, r, r, 6); } while (0)
++        switch (df) {                           /* to v3 */
++            case AFUNC_ASRC_ALPHA:   VV(V_MUL, 3, 0, 1); d = 3; break;
++            case AFUNC_A_COLOR:      VV(V_MUL, 3, 0, C); d = 3; break;
++            case AFUNC_AOMSRC_ALPHA: VV(V_MUL, 3, 0, 4); d = 3; break;
++            case AFUNC_AOM_COLOR:    VV(V_SUB, 3, V_FF, C); VV(V_MUL, 3, 0, 3); d = 3; break;
++            case AFUNC_ACOLORBEFOREFOG: VV(V_MUL, 3, 0, fogging ? 5 : C); d = 3; break;
++            case AFUNC_ADST_ALPHA: case AFUNC_AONE: XTNB(3, 0); d = 4; break;
++        }
++        if (d == 3) VF_DIV255(3);
++        if (d == 4) d = 3;
++        switch (sf) {                           /* to v2 */
++            case AFUNC_AZERO: case AFUNC_AOMDST_ALPHA: case AFUNC_ASATURATE: break;
++            case AFUNC_ASRC_ALPHA:   VV(V_MUL, 2, C, 1); s = 2; break;
++            case AFUNC_A_COLOR:      VV(V_MUL, 2, C, 0); s = 2; break;
++            case AFUNC_AOMSRC_ALPHA: VV(V_MUL, 2, C, 4); s = 2; break;
++            case AFUNC_AOM_COLOR:    VV(V_SUB, 1, V_FF, 0); VV(V_MUL, 2, C, 1); s = 2; break;
++            default: XTNB(2, C); s = 4; break;
++        }
++        if (s == 2) VF_DIV255(2);
++        if (s == 4) s = 2;
++        if (s < 0 && d < 0) ZEROV(2);
++        else { if (s >= 0 && d >= 0) VV(V_UQADDB, 2, 2, 3); UXTL(2, s < 0 ? 3 : 2); }
++        C = 2;
++    }
++
++    /* ---- to 565 and out ---- */
++    if (fm & FBZ_RGB_WMASK) {
++        if (fm & FBZ_DITHER) {
++            E(0x12000400 | 4 | X_X << 5);       /* and w4, x, 3 */
++            VV(V_USHL, 4, C, V_DSHR);           /* 2c (4c for green) - c / 16 + c / 128 (64) + dither, by 16 */
++            VV(V_USHL, 6, C, V_DSHL);
++            USHR(1, C, 4);
++            R3(0xfc607800, 3, X_DITH, 4);
++            VV(V_SUB, 0, 6, 1);
++            VV(V_ADD, 4, 4, 3);
++            VV(V_ADD, 0, 0, 4);
++            USHR(0, 0, 4);
++        } else VV(V_USHL, 0, C, V_DSHL);
++        VV(V_USHL, 0, 0, V_PACK);
++        R2(0x0e71b800, 0, 0);
++        R3(0x7c207800, 0, X_FB, X_X);
++    }
++    if (dwrite) R3(0x78207800, X_DEPTH, X_AUX, X_X);
++
++    /* ---- next pixel ---- */
++    for (int i = 0; i < g->skips; i++) vf_bcond(g, g->skip[i], g->n);
++    CMPW(X_X, X_X2);
++    if (flags & VF_LEFT) SUBIW(X_X, X_X, 1); else ADDIW(X_X, X_X, 1);
++    if (tex_used) {
++        ADDX(X_S, X_S, X_DS);
++        ADDX(X_T, X_T, X_DT);
++        if (persp) ADDX(X_W, X_W, X_DW);
++        if (varlod) ADDIX(X_LODS, X_LODS, 4);
++    }
++    if (wd_used) ADDX(X_WD, X_WD, X_DDW);
++    if (iter_used) VV(V_ADD4S, V_RGBA, V_RGBA, V_DRGBA);
++    if (z_used) VV(V_ADD4S, V_Z, V_Z, V_DZ);
++    { int from = g->n; E(0x54000000 | C_NE); vf_bcond(g, from, top); }
++    for (int r = 21, o = 2; r < 31; r += 2, o += 2) E(0xa94003e0 | r | (r + 1) << 10 | o << 15);
++    E(0xa8c603e0 | 19 | 20 << 10);
++    E(0xd65f03c0);
++
++    /* ---- what seldom happens ---- */
++    for (int i = 0; i < g->rares; i += 2) {
++        vf_bcond(g, g->rare[i], g->n);
++        MOVW(g->rare[i + 1], 0xf001);
++        vf_b(g, g->rare[i] + 1);
++    }
++    if (g->edge >= 0) {                         /* S at the border of the texture */
++        vf_bcond(g, g->edge, g->n);
++        if (tm & TEXTUREMODE_TCLAMPS) {
++            ADDIW(4, 5, 1);
++            POS0W(5, 5);
++            POS0W(4, 4);
++            CMPW(5, X_WMASK);
++            CSELW(5, X_WMASK, 5, C_HI);
++            CMPW(4, X_WMASK);
++            CSELW(4, X_WMASK, 4, C_HI);
++            LSLIW(4, 4, 2);
++        } else MOVW(4, 0);
++        LSLIW(5, 5, 2);
++        ADDX(6, X_TEX, 6);
++        ADDX(7, X_TEX, 7);
++        R3(0xbc606800, 0, 6, 5);
++        R3(0xbc606800, 1, 7, 5);
++        ADDX(6, 6, 4);
++        ADDX(7, 7, 4);
++        R2(0x0d409000, 0, 6);
++        R2(0x0d409000, 1, 7);
++        vf_b(g, g->edge_back);
++    }
++    return g->n;
++}
++
++/* which TMU the texture comes from, -1: not for us */
++static inline int
++vf_tmu(const voodoo_t *voodoo, const voodoo_params_t *params)
++{
++    if (!(params->fbzColorPath & FBZCP_TEXTURE_ENABLED)) return 0;
++    if (!voodoo->dual_tmus || (params->textureMode[0] & TEXTUREMODE_LOCAL_MASK) == TEXTUREMODE_LOCAL) return 0;
++    return (params->textureMode[0] & TEXTUREMODE_MASK) == TEXTUREMODE_PASSTHROUGH ? 1 : -1;
++}
++
++static inline int
++vf_can(const voodoo_t *voodoo, const voodoo_params_t *params)
++{
++    if (voodoo->set && voodoo->set->nr_cards > 1) return 0;                         /* one set of blocks per thread */
++    if (vf_tmu(voodoo, params) < 0 || params->col_tiled || params->aux_tiled || (voodoo->trexInit1[0] & (1 << 18))) return 0;
++    if (params->fbzMode & (FBZ_STIPPLE | FBZ_ALPHA_MASK | FBZ_ALPHA_ENABLE)) return 0;
++    if ((params->fbzMode & FBZ_DEPTH_ENABLE) && depth_op == DEPTHOP_NEVER) return 0;
++    if ((params->alphaMode & 1) && alpha_func == AFUNC_NEVER) return 0;
++    return _rgb_sel != 3 && a_sel != 3 && cca_localselect != 3 && cc_add != 3 && !(cca_localselect == 2 && cc_localselect_override);
++}
++
++typedef void (*vf_draw_t)(const vf_ctx_t *);
++
++static vf_draw_t
++vf_get(voodoo_t *voodoo, const voodoo_params_t *params, int tmu, int flags, int part)
++{
++    const uint32_t key[5] = { params->fbzMode & ~(FBZ_DITHER_2x2 | (1u << 17) | 0xc001u), params->fbzColorPath, params->alphaMode,
++                              (params->textureMode[tmu] & 0xffu) | (params->fogMode & 0xffu) << 8 | (uint32_t) flags << 16 | (uint32_t) tmu << 20 | (uint32_t) !!voodoo->bilinear_enabled << 21,
++                              params->tLOD[tmu] & (LOD_TMIRROR_S | LOD_TMIRROR_T) };
++    vf_block_t *b = vf_blocks[part], *old = b;
++    int         i = vf_last[part];
++
++    for (int n = 0; n < VF_BLOCKS; n++, i = (i + 1) & (VF_BLOCKS - 1))
++        if (b[i].valid && !memcmp(b[i].key, key, sizeof key)) {
++            vf_last[part] = i;
++            b[i].used     = ++vf_clock[part];
++            return (vf_draw_t) (uintptr_t) b[i].code;
++        }
++    for (i = 1; i < VF_BLOCKS; i++) if (b[i].used < old->used) old = &b[i];
++    memcpy(old->key, key, sizeof key);
++    old->used  = ++vf_clock[part];
++    old->valid = 1;
++    vf_last[part] = (int) (old - b);
++    old->code  = vf_code + (part * VF_BLOCKS + (old - b)) * (VF_SIZE / 4);
++    i          = vf_generate(old->code, voodoo, params, tmu, flags);
++    __clear_cache((char *) old->code, (char *) (old->code + i));
++    return (vf_draw_t) (uintptr_t) old->code;
++}
++
++static void
++vf_init(void)
++{
++    if (!vf_code) vf_code = plat_mmap(4 * VF_BLOCKS * VF_SIZE, 1, NULL);
++    memset(vf_blocks, 0, sizeof vf_blocks);
++}
++
++#undef E
++#undef R3
++#undef R2
++#undef RA
++#endif

@@ -115,7 +115,7 @@ int  pidos_core_mhz(void)  { return cpu_s ? (cpu_s->rspeed + MHZ / 2) / MHZ : 0;
 void
 turbo_pass(void)
 {
-    static uint64_t     last, idle;
+    static uint64_t     last, idle, waits;
     static run_status_t was;
     static int          calm;                   /* windows before it may go up again */
     uint64_t            now = pidos_micros();
@@ -123,15 +123,20 @@ turbo_pass(void)
 
     if (now - last < WINDOW) return;
     runctl_status(&is);
-    uint64_t time = now - last, rest = pidos_idle - idle, emu = is.emu_us - was.emu_us;
+    uint64_t time = now - last, rest = pidos_idle - idle, emu = is.emu_us - was.emu_us, stood = waited - waits;
     int      fine = last && is.state == RUN_RUNNING && was.state == RUN_RUNNING && is.epoch == was.epoch && emu > WINDOW / 20;
     last = now;
     idle = pidos_idle;
+    waits = waited;
     was  = is;
     if (!fine) { calm = 2; return; }            /* the menu was open: the last value stays */
 
     uint64_t busy = time > rest ? time - rest : 0;
-    int      l    = busy * 100 / emu;           /* above 100: the Pi does not follow */
+    if (emu < stood + WINDOW / 50) {            /* nearly all of it waiting for the Voodoo: says nothing */
+        load = busy * 100 / time;
+        return;
+    }
+    int      l    = busy * 100 / (emu - stood); /* above 100: the Pi does not follow */
     load = l > 999 ? 999 : l;
     if (!pidos_turbo || !cpu_s) return;
 
@@ -219,6 +224,7 @@ pidos_core_perf(char *out, size_t max)
     int             n, card = pidos_voodoo_stats(&f, &t, &px, b);
 
     if (!us) us = 1;
+    if (f < frames) { frames = tris = busy[0] = busy[1] = 0; pixels = 0; }         /* a new card after a reset */
     programs(dos, sizeof dos);
     n = snprintf(out, max, "PC %d %%, Pi %d %%, %d MHz, Turbo %d, idle %d %%, compiled %u/s", runctl_speed(), load, pidos_core_mhz(), pidos_turbo,
                  (int) ((i - idle) * 100 / us), (unsigned) ((uint64_t) (c - compiled) * 1000000 / us));
