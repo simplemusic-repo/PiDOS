@@ -75,6 +75,7 @@ static uint64_t level1[512] __attribute__((aligned(4096)));
 static uint32_t gone[1024];
 static int      gone_n, batch, came;
 static uint64_t tcr_set;
+static int      pc_core = -1;          /* the only core that walks these tables (TCR.EPD1 on the others) */
 
 #define PTE_BASE (3ull | 0ull << 2 /* write-back */ | 3ull << 8 /* inner shareable */ | 1ull << 10 /* used */ \
                   | 1ull << 11 /* not global */ | 3ull << 53 /* no code */)
@@ -97,10 +98,24 @@ sync_table(void)
 {
     if (batch) return;
     if (gone_n) {
+        uint64_t mpidr;
+
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
         __asm__ volatile("dsb ishst");
-        for (int i = 0; i < gone_n; i++)
-            __asm__ volatile("tlbi vaae1is, %0" : : "r"((0xFFFFFFFF00000000ull >> 12 & 0xFFFFFFFFFFFull) | gone[i]));
-        __asm__ volatile("dsb ish\n\tisb");
+        if ((int) (mpidr & 0xff) != pc_core) {             /* a device's thread: the PC's core has to hear it */
+            for (int i = 0; i < gone_n; i++)
+                __asm__ volatile("tlbi vaae1is, %0" : : "r"((0xFFFFFFFF00000000ull >> 12 & 0xFFFFFFFFFFFull) | gone[i]));
+            __asm__ volatile("dsb ish\n\tisb");
+        } else {
+            /* only this core has them; many at once: all pages of the window,
+               which alone are not global (the kernel's stay) */
+            if (gone_n > 4)
+                __asm__ volatile("tlbi aside1, xzr");
+            else
+                for (int i = 0; i < gone_n; i++)
+                    __asm__ volatile("tlbi vaae1, %0" : : "r"((0xFFFFFFFF00000000ull >> 12 & 0xFFFFFFFFFFFull) | gone[i]));
+            __asm__ volatile("dsb nsh\n\tisb");
+        }
     } else if (came)
         __asm__ volatile("dsb ishst\n\tisb");
     gone_n = came = 0;
@@ -275,7 +290,11 @@ pidos_fast_abort(uintptr_t pc, uintptr_t address, uint64_t esr)
 void
 pidos_fast_core(void)
 {
+    uint64_t mpidr;
+
     if (!pidos_fast) return;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    pc_core = mpidr & 0xff;
     __asm__ volatile("msr ttbr1_el1, %0\n\tisb\n\tmsr tcr_el1, %1\n\tisb\n\ttlbi vmalle1\n\tdsb nsh\n\tisb" : : "r"((uintptr_t) level1), "r"(tcr_set));
 }
 #else

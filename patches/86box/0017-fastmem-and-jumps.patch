@@ -550,7 +550,7 @@ index ce042aa..1034113 100644
      uint8_t *changedvram;
  
 diff --git a/src/mem/mem.c b/src/mem/mem.c
-index 9e59484..106c1ca 100644
+index 9e59484..0905638 100644
 --- a/src/mem/mem.c
 +++ b/src/mem/mem.c
 @@ -267,6 +267,20 @@ int              mem_held_num;
@@ -675,7 +675,23 @@ index 9e59484..106c1ca 100644
          writelookup[c]               = 0xffffffff;
      }
  }
-@@ -974,6 +1004,7 @@ mem_flush_write_page(uint32_t addr, UNUSED(uint32_t virt))
+@@ -919,6 +949,7 @@ flushmmucache_ring3(void)
+     mmut_hit_r  = (uintptr_t) LOOKUP_INV;
+     mmut_hit_r2 = (uintptr_t) LOOKUP_INV;
+     mmut_hit_w  = (uintptr_t) LOOKUP_INV;
++    pidos_map_begin();
+     if (readlookup_ring0_num > 512) {
+         for (int set = 0; set < 2; set++) {
+             for (int c = set << 8; c < ((set << 8) + readl_used[set]); c++)
+@@ -938,6 +969,7 @@ flushmmucache_ring3(void)
+             drop_ring0_write_entry(writelookup_ring0[i]);
+     }
+     writelookup_ring0_num = 0;
++    pidos_map_end();
+ }
+ 
+ void
+@@ -974,6 +1006,7 @@ mem_flush_write_page(uint32_t addr, UNUSED(uint32_t virt))
              if ((w2 == target) || ((mem != NULL) && (w2 == ((uintptr_t) mem - virt_page))) || (pl == page_target)) {
                  if ((writelookup2[writelookup[c]] != (uintptr_t) LOOKUP_INV) || (page_lookup[writelookup[c]] != NULL)) {
                      writelookup2[writelookup[c]] = LOOKUP_INV;
@@ -683,7 +699,7 @@ index 9e59484..106c1ca 100644
                      page_lookup[writelookup[c]]  = (page_t *) page_target;
                  }
                  if (held >= 0) {
-@@ -1401,6 +1432,8 @@ addreadlookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
+@@ -1401,6 +1434,8 @@ addreadlookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
          if (is_cpu_thread && ((uint32_t) readlookup[cur_rln] == (is_compare ? mmut_hit_r2_page : mmut_hit_r_page)))
              *(is_compare ? &mmut_hit_r2 : &mmut_hit_r) = (uintptr_t) LOOKUP_INV;
          readlookup2[large_offset | readlookup[cur_rln]] = LOOKUP_INV;
@@ -692,7 +708,7 @@ index 9e59484..106c1ca 100644
          if (!large_offset)
              readlookup_flags[readlookup[cur_rln]] = 0;
          if (mem_held_num)
-@@ -1427,6 +1460,8 @@ addreadlookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
+@@ -1427,6 +1462,8 @@ addreadlookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
          mem_held_listed(cur_rln);
      } else {
          readlookup2[index] = ptr;
@@ -701,7 +717,7 @@ index 9e59484..106c1ca 100644
          if (mem_held_num)
              readlookup_held_slot[cur_rln] = 0;
      }
-@@ -1511,6 +1546,7 @@ addwritelookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
+@@ -1511,6 +1548,7 @@ addwritelookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
              mmut_hit_w = (uintptr_t) LOOKUP_INV;
          page_lookup[writelookup[writelnext]]  = NULL;
          writelookup2[writelookup[writelnext]] = LOOKUP_INV;
@@ -709,7 +725,7 @@ index 9e59484..106c1ca 100644
          if (mem_held_num)
              writelookup_held[writelookup[writelnext]] = 0;
      }
-@@ -1546,6 +1582,7 @@ addwritelookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
+@@ -1546,6 +1584,7 @@ addwritelookup_remapped(uint32_t virt, uint32_t phys, uint32_t ram_addr)
                  writelookup2[virt >> 12] = carry;
          } else
              writelookup2[virt >> 12] = ptr;
