@@ -12,6 +12,6 @@ LH SHSUCDX /QQ /D:CDROM001
 ECHO.
 ECHO  PiDOS mit FreeDOS 1.4
 ECHO  Spiele in C:\GAMES: DOOM, DUKE, QUAKE, TURRICAN
-ECHO  Fuer die Voodoo (Strg+Esc, Bild): QUAKEFX, TOMB
+ECHO  Mit Voodoo: QUAKEFX (640x480), QFX512 (512x384), TOMB
 ECHO  BENCH: Benchmarks   PDBENCH: Tempo   VDBENCH: Voodoo   Strg+Esc: Menue
 ECHO.

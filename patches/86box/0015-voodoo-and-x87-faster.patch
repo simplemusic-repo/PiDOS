@@ -1,0 +1,1116 @@
+diff --git a/src/codegen/codegen.c b/src/codegen/codegen.c
+index dcc1dc4..c12d7cc 100644
+--- a/src/codegen/codegen.c
++++ b/src/codegen/codegen.c
+@@ -37,6 +37,7 @@ static struct {
+     int      mmx_entered;  /*codegen_mmx_entered as the instruction was compiled*/
+     uint8_t  tag_valid;    /*codegen_fpu_tag_valid as the instruction was compiled*/
+     uint8_t  tag_empty;    /*codegen_fpu_tag_empty as the instruction was compiled*/
++    uint8_t  tag_plain;    /*codegen_fpu_tag_plain as the instruction was compiled*/
+ } codegen_instructions[MAX_INSTRUCTION_COUNT];
+ 
+ int
+@@ -67,10 +68,11 @@ codegen_get_instruction_entered(int ins, int *fpu_entered, int *fpu_es_check, in
+ /*The x87 tags known valid and empty as instruction number ins of the block
+   was compiled*/
+ void
+-codegen_get_instruction_tags(int ins, uint8_t *tag_valid, uint8_t *tag_empty)
++codegen_get_instruction_tags(int ins, uint8_t *tag_valid, uint8_t *tag_empty, uint8_t *tag_plain)
+ {
+     *tag_valid = codegen_instructions[ins].tag_valid;
+     *tag_empty = codegen_instructions[ins].tag_empty;
++    *tag_plain = codegen_instructions[ins].tag_plain;
+ }
+ 
+ /*Set with the address of a MOV SS whose handler compiled it as the first of
+@@ -910,23 +912,7 @@ codegen_fpu_handover(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t
+ void
+ codegen_fpu_guard_empty(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg)
+ {
+-    const int st0 = (cpu_state.TOP + 0) & 7;
+-    int       jump_uop;
+-
+-    /*The cycles are added here whether or not ST(0) is tested: a device the
+-      block reaches later (update_tsc) sees the same count either way*/
+-    codegen_accumulate_flush(ir);
+-    if (codegen_fpu_tag_valid & (1 << st0))
+-        return;
+-    uop_MOVZX(ir, IREG_temp0, IREG_tag_B(0));
+-    /*Valid and not an extended denormal (codegen_fpu_guard_stack)*/
+-    uop_AND_IMM(ir, IREG_temp0, IREG_temp0, TAG_VALID | TAG_DENORMAL);
+-    jump_uop = uop_GUARD_JZ_DEST(ir, IREG_temp0, TAG_VALID);
+-    codegen_fpu_handover(ir, fetchdat, op_32, interp_pc, target_seg);
+-    uop_set_jump_dest(ir, jump_uop);
+-    /*The block goes on only with ST(0) valid*/
+-    codegen_fpu_tag_valid |= 1 << st0;
+-    codegen_fpu_tag_empty &= ~(1 << st0);
++    codegen_fpu_guard_stack(ir, fetchdat, op_32, interp_pc, target_seg, FPU_GUARD_ST(0));
+ }
+ 
+ /* A stack fault (#IS): any of the registers in regs (FPU_GUARD_ST(i)) is
+@@ -940,27 +926,42 @@ codegen_fpu_guard_empty(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32
+    is not one, here and in codegen_fpu_guard_empty. Taken after the operand's address is
+    generated and before it is read: the interpreter does the whole
+    instruction again, so a #GP or #PF on the operand still comes first. */
++/* PiDOS: with FPU_GUARD_PLAIN, for the instructions that copy a register,
++   a register that may hold a 64-bit integer (TAG_UINT64) is handed over, too.
++   Past it only ST[] has to be copied. Not one that the block has loaded
++   itself with FILD: that gets its whole copy (TAG_IS_PLAIN). */
+ void
+ codegen_fpu_guard_stack(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, int regs)
+ {
+     const int push  = (cpu_state.TOP - 1) & 7;
+     uint8_t   valid = 0;
++    uint8_t   plain = 0;
++    uint32_t  mask  = TAG_VALID | TAG_DENORMAL;
+     int       have  = 0;
+     int       jump_uop;
+ 
+-    /*The cycles are added here whether or not anything is tested: a device
+-      the block reaches later (update_tsc) sees the same count either way*/
+-    codegen_accumulate_flush(ir);
+     /*Only what the block's code so far has not proved*/
+     for (int i = 0; i < 8; i++) {
++        const int bit = 1 << ((cpu_state.TOP + i) & 7);
++
+         if (!(regs & FPU_GUARD_ST(i)))
+             continue;
+-        valid |= 1 << ((cpu_state.TOP + i) & 7);
+-        if (codegen_fpu_tag_valid & (1 << ((cpu_state.TOP + i) & 7)))
++        valid |= bit;
++        if ((regs & FPU_GUARD_PLAIN) && !((codegen_fpu_tag_plain | codegen_fpu_tag_int64) & bit))
++            plain |= bit;
++        else if (codegen_fpu_tag_valid & bit)
+             regs &= ~FPU_GUARD_ST(i);
+     }
++    /*One known to have the bit may not be tested for it: all in two tests then*/
++    if (plain && (codegen_fpu_tag_int64 & valid & ~codegen_fpu_tag_valid))
++        plain = 0;
++    /*In every byte: only so it fits into one ARM64 instruction*/
++    if (plain)
++        mask = (TAG_VALID | TAG_DENORMAL | TAG_UINT64) * 0x01010101u;
++    regs &= ~FPU_GUARD_PLAIN;
+     if ((regs & FPU_GUARD_PUSH) && (codegen_fpu_tag_empty & (1 << push)))
+         regs &= ~FPU_GUARD_PUSH;
++    /*PiDOS: the cycles wait for the next flush, the way out adds them itself*/
+     if (!regs)
+         return;
+ 
+@@ -969,27 +970,29 @@ codegen_fpu_guard_stack(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32
+     for (int i = 0; i < 8; i++) {
+         if (!(regs & FPU_GUARD_ST(i)))
+             continue;
+-        uop_MOVZX(ir, have ? IREG_temp1 : IREG_temp0, IREG_tag_B(i));
+-        uop_XOR_IMM(ir, have ? IREG_temp1 : IREG_temp0, have ? IREG_temp1 : IREG_temp0, TAG_VALID);
++        uop_XOR_IMM(ir, have ? IREG_temp1 : IREG_temp0, IREG_tag(i), TAG_VALID);
+         if (have)
+             uop_OR(ir, IREG_temp0, IREG_temp0, IREG_temp1);
+         have = 1;
+     }
+-    if (regs & FPU_GUARD_PUSH) {
+-        uop_MOVZX(ir, have ? IREG_temp1 : IREG_temp0, IREG_tag_B(-1));
+-        if (have)
+-            uop_OR(ir, IREG_temp0, IREG_temp0, IREG_temp1);
+-    }
+-    uop_AND_IMM(ir, IREG_temp0, IREG_temp0, TAG_VALID | TAG_DENORMAL);
++    if ((regs & FPU_GUARD_PUSH) && have)
++        uop_OR(ir, IREG_temp0, IREG_temp0, IREG_tag(-1));
++#ifdef CODEGEN_BACKEND_HAS_COLD_REGION
++    jump_uop = uop_TEST_IMM_JZ_DEST_COLD(ir, have ? IREG_temp0 : IREG_tag(-1), mask);
++#else
++    uop_AND_IMM(ir, IREG_temp0, have ? IREG_temp0 : IREG_tag(-1), mask);
+     jump_uop = uop_GUARD_JZ_DEST(ir, IREG_temp0, 0);
++#endif
+     codegen_fpu_handover(ir, fetchdat, op_32, interp_pc, target_seg);
+     uop_set_jump_dest(ir, jump_uop);
+     /*The block goes on only with them valid, and a push's ST(7) empty*/
+     codegen_fpu_tag_valid |= valid;
+     codegen_fpu_tag_empty &= ~valid;
++    codegen_fpu_tag_plain |= plain;
+     if (regs & FPU_GUARD_PUSH) {
+         codegen_fpu_tag_empty |= 1 << push;
+         codegen_fpu_tag_valid &= ~(1 << push);
++        codegen_fpu_tag_plain &= ~(1 << push);
+     }
+ }
+ 
+@@ -1725,12 +1728,15 @@ generate_call:
+     if (!codegen_fpu_entered) {
+         codegen_fpu_tag_valid = 0;
+         codegen_fpu_tag_empty = 0;
++        codegen_fpu_tag_plain = 0;
++        codegen_fpu_tag_int64 = 0;
+     }
+     codegen_instructions[block->ins].fpu_entered  = codegen_fpu_entered;
+     codegen_instructions[block->ins].fpu_es_check = codegen_fpu_es_check;
+     codegen_instructions[block->ins].mmx_entered  = codegen_mmx_entered;
+     codegen_instructions[block->ins].tag_valid    = codegen_fpu_tag_valid;
+     codegen_instructions[block->ins].tag_empty    = codegen_fpu_tag_empty;
++    codegen_instructions[block->ins].tag_plain    = codegen_fpu_tag_plain;
+ 
+     /*An instruction behind a LOCK it can't take is a hand-over, which no
+       unrolled copy repeats, so its event is not replayed*/
+@@ -2071,6 +2077,8 @@ codegen_skip:
+     }
+     /*Nor are the tags known after any interpreted instruction: an x87 one
+       can load them, and any can reach a reset through its I/O*/
++    codegen_fpu_tag_plain = 0;
++    codegen_fpu_tag_int64 = 0;
+     codegen_fpu_tag_valid = 0;
+     codegen_fpu_tag_empty = 0;
+     /*An interpreted x87 or 0F instruction can undo what the block took as
+diff --git a/src/codegen/codegen.h b/src/codegen/codegen.h
+index ec566ed..e82e995 100644
+--- a/src/codegen/codegen.h
++++ b/src/codegen/codegen.h
+@@ -594,7 +594,7 @@ void codegen_generate_reset(void);
+ 
+ int  codegen_get_instruction_uop(codeblock_t *block, uint32_t pc, int *first_instruction, int *TOP);
+ void codegen_get_instruction_entered(int ins, int *fpu_entered, int *fpu_es_check, int *mmx_entered);
+-void codegen_get_instruction_tags(int ins, uint8_t *tag_valid, uint8_t *tag_empty);
++void codegen_get_instruction_tags(int ins, uint8_t *tag_valid, uint8_t *tag_empty, uint8_t *tag_plain);
+ void codegen_set_loop_start(struct ir_data_t *ir, int first_instruction);
+ 
+ #ifdef DEBUG_EXTRA
+diff --git a/src/codegen/codegen_backend_arm64.c b/src/codegen/codegen_backend_arm64.c
+index ff5e370..57510f7 100644
+--- a/src/codegen/codegen_backend_arm64.c
++++ b/src/codegen/codegen_backend_arm64.c
+@@ -553,6 +553,8 @@ build_store_misaligned(codeblock_t *block, int size, int is_float, uint32_t *mis
+     host_arm64_RET(block, REG_X30);
+ }
+ 
++extern int voodoo_store(uint32_t addr, uint32_t val);
++
+ static void
+ build_store_routine(codeblock_t *block, int size, int is_float)
+ {
+@@ -615,6 +617,22 @@ build_store_routine(codeblock_t *block, int size, int is_float)
+         host_arm64_FMOV_W_S(block, REG_W1, REG_V_TEMP);
+     else if (size == 8)
+         host_arm64_FMOV_Q_D(block, REG_X1, REG_V_TEMP);
++    if (size == 4) {
++        uint32_t *not_there;
++
++        /*PiDOS: a Voodoo (vid_voodoo.c). Nothing in there looks at the time,
++          so it goes without the routine that brings the TSC up to date*/
++        host_arm64_STP_PREIDX_X(block, REG_X0, REG_X1, REG_XSP, -16);
++        host_arm64_MOVX_IMM(block, REG_X16, (uint64_t) voodoo_store);
++        host_arm64_BLR(block, REG_X16);
++        host_arm64_MOV_REG(block, REG_W2, REG_W0, 0);
++        host_arm64_LDP_POSTIDX_X(block, REG_X0, REG_X1, REG_XSP, 16);
++        not_there = host_arm64_CBZ_(block, REG_W2);
++        host_arm64_MOVZ_IMM(block, REG_X1, 0);
++        host_arm64_LDP_POSTIDX_X(block, REG_X29, REG_X30, REG_XSP, 16);
++        host_arm64_RET(block, REG_X30);
++        host_arm64_branch_set_offset(not_there, &block_write_data[block_pos]);
++    }
+     if (size == 1)
+         host_arm64_call(block, (void *) writemembl);
+     else if (size == 2)
+diff --git a/src/codegen/codegen_backend_arm64_uops.c b/src/codegen/codegen_backend_arm64_uops.c
+index d9efbbb..50c9953 100644
+--- a/src/codegen/codegen_backend_arm64_uops.c
++++ b/src/codegen/codegen_backend_arm64_uops.c
+@@ -4819,10 +4819,13 @@ void
+ codegen_direct_write_8_imm(codeblock_t *block, void *p, uint8_t imm_data)
+ {
+     /* Used by MOV_IMM-style uops to skip temp register materialization in the IR layer. */
+-    host_arm64_mov_imm(block, REG_W16, imm_data);
++    const int reg = imm_data ? REG_W16 : REG_WZR;
++
++    if (imm_data)
++        host_arm64_mov_imm(block, REG_W16, imm_data);
+ 
+     if (in_range12_b((uintptr_t) p - (uintptr_t) &cpu_state))
+-        host_arm64_STRB_IMM(block, REG_W16, REG_CPUSTATE, (uintptr_t) p - (uintptr_t) &cpu_state);
++        host_arm64_STRB_IMM(block, reg, REG_CPUSTATE, (uintptr_t) p - (uintptr_t) &cpu_state);
+     else
+         fatal("codegen_direct_write_8_imm - not in range\n");
+ }
+@@ -4830,10 +4833,13 @@ void
+ codegen_direct_write_16_imm(codeblock_t *block, void *p, uint16_t imm_data)
+ {
+     /* Mirrors 8/32-bit helpers so MOV_IMM-to-cpu_state stays a single backend write path. */
+-    host_arm64_mov_imm(block, REG_W16, imm_data);
++    const int reg = imm_data ? REG_W16 : REG_WZR;
++
++    if (imm_data)
++        host_arm64_mov_imm(block, REG_W16, imm_data);
+ 
+     if (in_range12_h((uintptr_t) p - (uintptr_t) &cpu_state))
+-        host_arm64_STRH_IMM(block, REG_W16, REG_CPUSTATE, (uintptr_t) p - (uintptr_t) &cpu_state);
++        host_arm64_STRH_IMM(block, reg, REG_CPUSTATE, (uintptr_t) p - (uintptr_t) &cpu_state);
+     else
+         fatal("codegen_direct_write_16_imm - not in range\n");
+ }
+@@ -4841,10 +4847,13 @@ void
+ codegen_direct_write_32_imm(codeblock_t *block, void *p, uint32_t imm_data)
+ {
+     /* 32-bit immediate store fast path used by generic emitters. */
+-    host_arm64_mov_imm(block, REG_W16, imm_data);
++    const int reg = imm_data ? REG_W16 : REG_WZR;
++
++    if (imm_data)
++        host_arm64_mov_imm(block, REG_W16, imm_data);
+ 
+     if (in_range12_w((uintptr_t) p - (uintptr_t) &cpu_state))
+-        host_arm64_STR_IMM_W(block, REG_W16, REG_CPUSTATE, (uintptr_t) p - (uintptr_t) &cpu_state);
++        host_arm64_STR_IMM_W(block, reg, REG_CPUSTATE, (uintptr_t) p - (uintptr_t) &cpu_state);
+     else
+         fatal("codegen_direct_write_32_imm - not in range\n");
+ }
+diff --git a/src/codegen/codegen_backend_x86-64_uops.c b/src/codegen/codegen_backend_x86-64_uops.c
+index a1298ea..fd056a0 100644
+--- a/src/codegen/codegen_backend_x86-64_uops.c
++++ b/src/codegen/codegen_backend_x86-64_uops.c
+@@ -4101,10 +4101,13 @@ static int
+ codegen_XOR_IMM(codeblock_t *block, uop_t *uop)
+ {
+     int dest_reg  = HOST_REG_GET(uop->dest_reg_a_real);
++    int src_reg   = HOST_REG_GET(uop->src_reg_a_real);
+     int dest_size = IREG_GET_SIZE(uop->dest_reg_a_real);
+     int src_size  = IREG_GET_SIZE(uop->src_reg_a_real);
+ 
+     if (REG_IS_L(dest_size) && REG_IS_L(src_size)) {
++        if (dest_reg != src_reg)
++            host_x86_MOV32_REG_REG(block, dest_reg, src_reg);
+         host_x86_XOR32_REG_IMM(block, dest_reg, uop->imm_data);
+     } else if (REG_IS_W(dest_size) && REG_IS_W(src_size)) {
+         host_x86_XOR16_REG_IMM(block, dest_reg, uop->imm_data);
+diff --git a/src/codegen/codegen_block.c b/src/codegen/codegen_block.c
+index c0ef650..95b6b26 100644
+--- a/src/codegen/codegen_block.c
++++ b/src/codegen/codegen_block.c
+@@ -43,6 +43,8 @@ int      codegen_fpu_es_check  = 0;
+ int      codegen_mmx_entered   = 0;
+ uint8_t  codegen_fpu_tag_valid = 0;
+ uint8_t  codegen_fpu_tag_empty = 0;
++uint8_t  codegen_fpu_tag_plain = 0;
++uint8_t  codegen_fpu_tag_int64 = 0;
+ int      codegen_fpu_loaded_iq[8];
+ x86seg  *op_ea_seg;
+ int      op_ssegs;
+diff --git a/src/codegen/codegen_ir.c b/src/codegen/codegen_ir.c
+index c1f9d38..fc01a39 100644
+--- a/src/codegen/codegen_ir.c
++++ b/src/codegen/codegen_ir.c
+@@ -1012,6 +1012,12 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+             && codegen_reg_defer_copy(block, uop->dest_reg_a, uop->src_reg_a))
+             continue;
+ #endif
++#ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
++        if (((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK)) && !(uop->type & (UOP_TYPE_BARRIER | UOP_TYPE_ORDER_BARRIER))
++            && (reg_version[IREG_GET_REG(uop->dest_reg_a.reg)][uop->dest_reg_a.version].refcount <= 0)
++            && codegen_reg_defer_tag(block, uop->dest_reg_a, uop->imm_data))
++            continue;
++#endif
+ #ifdef CODEGEN_BACKEND_HAS_MOV_IMM
+         if ((uop->type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK) && reg_is_native_size(uop->dest_reg_a) && !codegen_reg_is_loaded(uop->dest_reg_a) && reg_version[IREG_GET_REG(uop->dest_reg_a.reg)][uop->dest_reg_a.version].refcount <= 0) {
+             /*Special case for UOP_MOV_IMM - if destination not already in host register
+@@ -1132,6 +1138,9 @@ codegen_ir_compile(ir_data_t *ir, codeblock_t *block)
+         }
+     }
+ 
++#ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
++    codegen_reg_drop_spent();
++#endif
+     codegen_reg_flush_invalidate(ir, block);
+ 
+     if (jump_target_at_end != -1) {
+diff --git a/src/codegen/codegen_ir_defs.h b/src/codegen/codegen_ir_defs.h
+index 292aea1..bcaa8d5 100644
+--- a/src/codegen/codegen_ir_defs.h
++++ b/src/codegen/codegen_ir_defs.h
+@@ -694,6 +694,10 @@ uop_gen_reg_dst_imm(uint32_t uop_type, ir_data_t *ir, int dest_reg, uint32_t imm
+     if (((uop_type & UOP_MASK) == (UOP_MOV_IMM & UOP_MASK)) && ((unsigned) (IREG_GET_REG(dest_reg) - IREG_tag0) < 8)) {
+         if (imm & 1)
+             codegen_fpu_tag_valid |= 1 << (IREG_GET_REG(dest_reg) - IREG_tag0);
++        if (imm == 1)
++            codegen_fpu_tag_plain |= 1 << (IREG_GET_REG(dest_reg) - IREG_tag0);
++        else if (imm & 0x80)
++            codegen_fpu_tag_int64 |= 1 << (IREG_GET_REG(dest_reg) - IREG_tag0);
+         else if (!imm)
+             codegen_fpu_tag_empty |= 1 << (IREG_GET_REG(dest_reg) - IREG_tag0);
+     }
+@@ -717,12 +721,14 @@ uop_gen_reg_dst_src1(uint32_t uop_type, ir_data_t *ir, int dest_reg, int src_reg
+     const int dest_tag = IREG_GET_REG(dest_reg) - IREG_tag0;
+     int       valid    = 0;
+     int       empty    = 0;
++    int       plain    = 0;
+ 
+     /*A tag copied from another keeps what is known of it, read before the
+       write forgets the destination's (the two can be one)*/
+     if (((uop_type & UOP_MASK) == (UOP_MOV & UOP_MASK)) && ((unsigned) src_tag < 8)) {
+         valid = (codegen_fpu_tag_valid >> src_tag) & 1;
+         empty = (codegen_fpu_tag_empty >> src_tag) & 1;
++        plain = (codegen_fpu_tag_plain >> src_tag) & 1;
+     }
+     uop->type       = uop_type;
+     uop->src_reg_a  = codegen_reg_read(src_reg);
+@@ -730,6 +736,7 @@ uop_gen_reg_dst_src1(uint32_t uop_type, ir_data_t *ir, int dest_reg, int src_reg
+     if ((unsigned) dest_tag < 8) {
+         codegen_fpu_tag_valid |= valid << dest_tag;
+         codegen_fpu_tag_empty |= empty << dest_tag;
++        codegen_fpu_tag_plain |= plain << dest_tag;
+     }
+ }
+ 
+@@ -987,6 +994,7 @@ extern void codegen_fpu_guard_empty(ir_data_t *ir, uint32_t fetchdat, uint32_t o
+    has run for a memory one. */
+ #define FPU_GUARD_ST(i)  (1 << (i))
+ #define FPU_GUARD_PUSH   0x100
++#define FPU_GUARD_PLAIN  0x200
+ extern void codegen_fpu_guard_stack(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, int regs);
+ /* FIST/FISTP of a value that may not fit: the interpreter's version */
+ extern void codegen_fpu_guard_int_range(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, const double *bounds);
+diff --git a/src/codegen/codegen_ops_fpu_arith.c b/src/codegen/codegen_ops_fpu_arith.c
+index 23c9358..0d77d12 100644
+--- a/src/codegen/codegen_ops_fpu_arith.c
++++ b/src/codegen/codegen_ops_fpu_arith.c
+@@ -74,6 +74,7 @@ fdiv_call(ir_data_t *ir, uint32_t next_pc, uint32_t imm)
+        call comes after the fast arm's tag write) */
+     codegen_fpu_tag_valid &= ~(1 << ((cpu_state.TOP + (imm & 7)) & 7));
+     codegen_fpu_tag_empty = 0;
++    codegen_fpu_tag_plain &= ~(1 << ((cpu_state.TOP + (imm & 7)) & 7));
+ }
+ 
+ /* The divide itself. On arm64 and x86-64 the common case runs in the block, as
+diff --git a/src/codegen/codegen_ops_fpu_misc.c b/src/codegen/codegen_ops_fpu_misc.c
+index 031996b..82ff056 100644
+--- a/src/codegen/codegen_ops_fpu_misc.c
++++ b/src/codegen/codegen_ops_fpu_misc.c
+@@ -18,6 +18,10 @@
+ #include "codegen_ops_fpu_misc.h"
+ #include "codegen_ops_helpers.h"
+ 
++/*PiDOS: ST(i) holds a double, its tag says no more than that: neither the tag
++  nor MM[] has to be copied with it*/
++#define TAG_IS_PLAIN(i) ((codegen_fpu_tag_plain >> ((cpu_state.TOP + (i)) & 7)) & 1)
++
+ uint32_t
+ ropFFREE(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetchdat, UNUSED(uint32_t op_32), uint32_t op_pc)
+ {
+@@ -40,10 +44,14 @@ ropFLD(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetch
+     int src_reg = fetchdat & 7;
+ 
+     uop_FP_ENTER(ir);
+-    codegen_fpu_guard_stack(ir, fetchdat, op_32, op_pc - 1, NULL, FPU_GUARD_ST(src_reg) | FPU_GUARD_PUSH);
++    codegen_fpu_guard_stack(ir, fetchdat, op_32, op_pc - 1, NULL, FPU_GUARD_ST(src_reg) | FPU_GUARD_PUSH | FPU_GUARD_PLAIN);
+     uop_MOV(ir, IREG_ST(-1), IREG_ST(src_reg));
+-    uop_MOV(ir, IREG_ST_i64(-1), IREG_ST_i64(src_reg));
+-    uop_MOV(ir, IREG_tag(-1), IREG_tag(src_reg));
++    if (TAG_IS_PLAIN(src_reg))
++        uop_MOV_IMM(ir, IREG_tag(-1), TAG_VALID);
++    else {
++        uop_MOV(ir, IREG_ST_i64(-1), IREG_ST_i64(src_reg));
++        uop_MOV(ir, IREG_tag(-1), IREG_tag(src_reg));
++    }
+     fpu_PUSH(block, ir);
+ 
+     return op_pc;
+@@ -55,11 +63,15 @@ ropFST(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), uint32
+     int dest_reg = fetchdat & 7;
+ 
+     uop_FP_ENTER(ir);
+-    codegen_fpu_guard_empty(ir, fetchdat, op_32, op_pc - 1, NULL); /* an empty ST(0) */
++    codegen_fpu_guard_stack(ir, fetchdat, op_32, op_pc - 1, NULL, FPU_GUARD_ST(0) | FPU_GUARD_PLAIN); /* an empty ST(0) */
+     uop_MOV(ir, IREG_ST(dest_reg), IREG_ST(0));
+     uop_AND_IMM(ir, IREG_NPXS, IREG_NPXS, ~FPU_SW_C1); /*no rounding to report*/
+-    uop_MOV(ir, IREG_ST_i64(dest_reg), IREG_ST_i64(0));
+-    uop_MOV(ir, IREG_tag(dest_reg), IREG_tag(0));
++    if (TAG_IS_PLAIN(0))
++        uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
++    else {
++        uop_MOV(ir, IREG_ST_i64(dest_reg), IREG_ST_i64(0));
++        uop_MOV(ir, IREG_tag(dest_reg), IREG_tag(0));
++    }
+ 
+     return op_pc;
+ }
+@@ -69,11 +81,15 @@ ropFSTP(codeblock_t *block, ir_data_t *ir, UNUSED(uint8_t opcode), uint32_t fetc
+     int dest_reg = fetchdat & 7;
+ 
+     uop_FP_ENTER(ir);
+-    codegen_fpu_guard_empty(ir, fetchdat, op_32, op_pc - 1, NULL); /* an empty ST(0) */
++    codegen_fpu_guard_stack(ir, fetchdat, op_32, op_pc - 1, NULL, FPU_GUARD_ST(0) | FPU_GUARD_PLAIN); /* an empty ST(0) */
+     uop_MOV(ir, IREG_ST(dest_reg), IREG_ST(0));
+     uop_AND_IMM(ir, IREG_NPXS, IREG_NPXS, ~FPU_SW_C1); /*no rounding to report*/
+-    uop_MOV(ir, IREG_ST_i64(dest_reg), IREG_ST_i64(0));
+-    uop_MOV(ir, IREG_tag(dest_reg), IREG_tag(0));
++    if (TAG_IS_PLAIN(0))
++        uop_MOV_IMM(ir, IREG_tag(dest_reg), TAG_VALID);
++    else {
++        uop_MOV(ir, IREG_ST_i64(dest_reg), IREG_ST_i64(0));
++        uop_MOV(ir, IREG_tag(dest_reg), IREG_tag(0));
++    }
+     fpu_POP(block, ir);
+ 
+     return op_pc;
+@@ -166,7 +182,13 @@ ropFXCH(UNUSED(codeblock_t *block), ir_data_t *ir, UNUSED(uint8_t opcode), uint3
+     int dest_reg = fetchdat & 7;
+ 
+     uop_FP_ENTER(ir);
+-    codegen_fpu_guard_stack(ir, fetchdat, op_32, op_pc - 1, NULL, FPU_GUARD_ST(0) | FPU_GUARD_ST(dest_reg));
++    codegen_fpu_guard_stack(ir, fetchdat, op_32, op_pc - 1, NULL, FPU_GUARD_ST(0) | FPU_GUARD_ST(dest_reg) | FPU_GUARD_PLAIN);
++    if (TAG_IS_PLAIN(0) && TAG_IS_PLAIN(dest_reg)) {
++        uop_MOV(ir, IREG_temp0_D, IREG_ST(0));
++        uop_MOV(ir, IREG_ST(0), IREG_ST(dest_reg));
++        uop_MOV(ir, IREG_ST(dest_reg), IREG_temp0_D);
++        return op_pc;
++    }
+     uop_MOV(ir, IREG_temp0_D, IREG_ST(0));
+     uop_MOV(ir, IREG_temp1_Q, IREG_ST_i64(0));
+     uop_MOV(ir, IREG_temp2, IREG_tag(0));
+diff --git a/src/codegen/codegen_ops_helpers.c b/src/codegen/codegen_ops_helpers.c
+index 84794e9..c4e1dd9 100644
+--- a/src/codegen/codegen_ops_helpers.c
++++ b/src/codegen/codegen_ops_helpers.c
+@@ -1047,6 +1047,7 @@ codegen_can_unroll_full(codeblock_t *block, ir_data_t *ir, UNUSED(uint32_t next_
+     int head_mmx_entered;
+     uint8_t head_tag_valid;
+     uint8_t head_tag_empty;
++    uint8_t head_tag_plain;
+ 
+     /*Check that dest instruction was actually compiled into block*/
+     start = codegen_get_instruction_uop(block, dest_addr, &first_instruction, &TOP);
+@@ -1084,8 +1085,8 @@ codegen_can_unroll_full(codeblock_t *block, ir_data_t *ir, UNUSED(uint32_t next_
+     /*A stack check left out because a tag was known valid or empty when the
+       loop's first instruction was compiled is left out of the copies too:
+       what was known there must still be known at the branch*/
+-    codegen_get_instruction_tags(first_instruction, &head_tag_valid, &head_tag_empty);
+-    if ((head_tag_valid & ~codegen_fpu_tag_valid) || (head_tag_empty & ~codegen_fpu_tag_empty))
++    codegen_get_instruction_tags(first_instruction, &head_tag_valid, &head_tag_empty, &head_tag_plain);
++    if ((head_tag_valid & ~codegen_fpu_tag_valid) || (head_tag_empty & ~codegen_fpu_tag_empty) || (head_tag_plain & ~codegen_fpu_tag_plain))
+         return 0;
+ 
+     /*Not across a flags rebuild or flag reader worked out from a flags op
+diff --git a/src/codegen/codegen_reg.c b/src/codegen/codegen_reg.c
+index 4b13d16..7efeb66 100644
+--- a/src/codegen/codegen_reg.c
++++ b/src/codegen/codegen_reg.c
+@@ -570,12 +570,12 @@ codegen_reg_writeback(host_reg_set_t *reg_set, codeblock_t *block, int c, int in
+     /*The lazy uop's dest allocation evicting a register on its list: it is
+       in memory now, and its host register may be loaded with another before
+       the uop's exit branch*/
+-    if (codegen_lazy_site && (reg_set == &host_reg_set)) {
++    if (codegen_lazy_site) {
+         codegen_lazy_list_t *list = codegen_lazy_site;
+         int                  i    = 0;
+ 
+         while (i < list->nr) {
+-            if (list->stores[i].host_reg == reg_set->reg_list[c].reg) {
++            if ((list->stores[i].host_reg == reg_set->reg_list[c].reg) && (ireg_data[list->stores[i].ireg].type == ireg_data[ir_reg].type)) {
+                 list->nr--;
+                 for (int j = i; j < list->nr; j++)
+                     list->stores[j] = list->stores[j + 1];
+@@ -721,10 +721,13 @@ codegen_reg_write_imm(codeblock_t *block, ir_reg_t ir_reg, uint32_t imm_data)
+                 codegen_direct_write_32_imm(block, p, imm_data);
+             break;
+ 
++        case REG_FPU_ST_BYTE: /*codegen_reg_defer_tag()*/
++            codegen_direct_write_8_imm(block, &cpu_state.tag[reg_idx & 7], imm_data);
++            break;
++
+         case REG_POINTER:
+         case REG_QWORD:
+         case REG_DOUBLE:
+-        case REG_FPU_ST_BYTE:
+         case REG_FPU_ST_QWORD:
+         case REG_FPU_ST_DOUBLE:
+         default:
+@@ -747,20 +750,32 @@ ireg_mem_size(int ireg)
+         case REG_POINTER:
+             return sizeof(void *);
+         case REG_FPU_ST_BYTE:
++            return 1;
++        default:
+             return 8;
++    }
++}
++
++/*Where the register is with the TOP the block was compiled for. Nothing that
++  depends on TOP is held back in a block without one (lazy_deferrable)*/
++static uintptr_t
++ireg_mem_addr(int ireg)
++{
++    switch (ireg_data[ireg].native_size) {
++        case REG_FPU_ST_BYTE:
+         case REG_FPU_ST_QWORD:
+         case REG_FPU_ST_DOUBLE:
+-            return 64;
++            return (uintptr_t) ireg_data[ireg].p + (ireg & 7) * ireg_mem_size(ireg);
+         default:
+-            return 8;
++            return (uintptr_t) ireg_data[ireg].p;
+     }
+ }
+ 
+ static int
+ ireg_mem_overlaps(int ireg_a, int ireg_b)
+ {
+-    uintptr_t a = (uintptr_t) ireg_data[ireg_a].p;
+-    uintptr_t b = (uintptr_t) ireg_data[ireg_b].p;
++    uintptr_t a = ireg_mem_addr(ireg_a);
++    uintptr_t b = ireg_mem_addr(ireg_b);
+ 
+     if (a < 256 || b < 256)
+         return 0;
+@@ -786,6 +801,11 @@ codegen_reg_lazy_init(void)
+                 case REG_POINTER:
+                     ireg_lazy_deferrable[i] = (uintptr_t) ireg_data[i].p >= 256;
+                     break;
++                case REG_FPU_ST_BYTE:
++                case REG_FPU_ST_QWORD:
++                case REG_FPU_ST_DOUBLE:
++                    ireg_lazy_deferrable[i] = 2; /*with a known TOP*/
++                    break;
+                 default:
+                     break;
+             }
+@@ -801,6 +821,12 @@ codegen_reg_lazy_init(void)
+     }
+ }
+ 
++static __inline int
++lazy_deferrable(const codeblock_t *block, int ireg)
++{
++    return (ireg_lazy_deferrable[ireg] == 1) || (ireg_lazy_deferrable[ireg] && (block->flags & CODEBLOCK_STATIC_TOP));
++}
++
+ static void
+ lazy_pending_remove(int i)
+ {
+@@ -882,6 +908,46 @@ codegen_reg_defer_imm(codeblock_t *block, ir_reg_t ir_reg, uint32_t imm_data)
+     lazy_pending_mask[ireg >> 6] |= 1ull << (ireg & 0x3f);
+ }
+ 
++/*PiDOS: at the end of a block. Where the last instruction began and the
++  address of its operand are for a fault in it, or for a function called for
++  it: both are behind us, and every instruction sets them itself*/
++void
++codegen_reg_drop_spent(void)
++{
++    static const uint8_t spent[] = { IREG_oldpc, IREG_eaaddr };
++
++    for (int i = 0; i < (int) sizeof(spent); i++) {
++        lazy_pending_drop(spent[i]);
++        for (uint16_t slots = host_reg_set.slots[spent[i]]; slots; slots &= slots - 1) {
++            const int c = __builtin_ctz(slots);
++
++            host_reg_assign(&host_reg_set, c, invalid_ir_reg);
++            host_reg_set.dirty[c] = 0;
++        }
++    }
++}
++
++/*PiDOS: a tag set to a constant that nothing in the block reads: it takes no
++  host register, and the next one takes its place. Returns 0 if it can't be
++  done*/
++int
++codegen_reg_defer_tag(codeblock_t *block, ir_reg_t ir_reg, uint32_t imm_data)
++{
++    const int ireg = IREG_GET_REG(ir_reg.reg);
++
++    if ((ireg_data[ireg].native_size != REG_FPU_ST_BYTE) || !(block->flags & CODEBLOCK_STATIC_TOP))
++        return 0;
++    /*The value it had*/
++    for (uint16_t slots = host_reg_set.slots[ireg]; slots; slots &= slots - 1) {
++        const int s = __builtin_ctz(slots);
++
++        host_reg_assign(&host_reg_set, s, invalid_ir_reg);
++        host_reg_set.dirty[s] = 0;
++    }
++    codegen_reg_defer_imm(block, ir_reg, imm_data);
++    return 1;
++}
++
+ /*PiDOS: a copy of a register that nothing in the block reads, such as an
+   operand kept for the flags: it needs no host register and no move of its
+   own. It is stored from the register it was copied from, when that is about
+@@ -964,6 +1030,15 @@ lazy_store_host(codeblock_t *block, int ireg, int host_reg)
+         case REG_POINTER:
+             codegen_direct_write_ptr(block, p, host_reg);
+             break;
++        case REG_FPU_ST_BYTE:
++            codegen_direct_write_8(block, &cpu_state.tag[ireg & 7], host_reg);
++            break;
++        case REG_FPU_ST_QWORD:
++            codegen_direct_write_64(block, &cpu_state.MM[ireg & 7], host_reg);
++            break;
++        case REG_FPU_ST_DOUBLE:
++            codegen_direct_write_double(block, &cpu_state.ST[ireg & 7], host_reg);
++            break;
+         default:
+             fatal("lazy_store_host - native_size=%i\n", ireg_data[ireg].native_size);
+     }
+@@ -1229,6 +1304,16 @@ codegen_reg_is_loaded(ir_reg_t ir_reg)
+ }
+ #endif
+ 
++static int
++fpu_value_replaced(ir_reg_t ir_reg)
++{
++    const int            reg  = IREG_GET_REG(ir_reg.reg);
++    const reg_version_t *regv = &reg_version[reg][ir_reg.version];
++
++    return ((ireg_data[reg].native_size == REG_FPU_ST_DOUBLE) || (ireg_data[reg].native_size == REG_FPU_ST_QWORD))
++        && !regv->refcount && !(regv->flags & REG_FLAGS_REQUIRED) && (ir_reg.version < reg_last_version[reg]);
++}
++
+ void
+ codegen_reg_rename(codeblock_t *block, ir_reg_t src, ir_reg_t dst)
+ {
+@@ -1255,7 +1340,9 @@ codegen_reg_rename(codeblock_t *block, ir_reg_t src, ir_reg_t dst)
+         fatal("codegen_reg_rename: Can't find register to rename\n");
+ #endif
+     target = c;
+-    if (reg_set->dirty[target])
++    /*PiDOS: not a value of the FPU stack that is replaced before anything could
++      look for it in memory, as with every FXCH*/
++    if (reg_set->dirty[target] && !fpu_value_replaced(src))
+         codegen_reg_writeback(reg_set, block, target, 0);
+ #ifdef CODEGEN_BACKEND_HAS_LAZY_WRITEBACK
+     lazy_pending_drop(IREG_GET_REG(dst.reg));
+@@ -1334,6 +1421,7 @@ codegen_reg_flush_lazy(ir_data_t *ir, codeblock_t *block)
+     int                  c;
+     uint16_t             deferred = 0;
+     uint16_t             written  = 0;
++    uint16_t             fp_deferred = 0;
+ 
+     codegen_lazy_site = NULL;
+     if (nr_lazy_lists == CODEGEN_LAZY_SITES_MAX) {
+@@ -1348,7 +1436,7 @@ codegen_reg_flush_lazy(ir_data_t *ir, codeblock_t *block)
+     reg_set = &host_reg_set;
+     for (c = 0; c < reg_set->nr_regs; c++) {
+         if (!ir_reg_is_invalid(reg_set->regs[c]) && reg_set->dirty[c]) {
+-            if (!(lazy_volatile_slots & (1 << c)) && ireg_lazy_deferrable[IREG_GET_REG(reg_set->regs[c].reg)])
++            if (!(lazy_volatile_slots & (1 << c)) && lazy_deferrable(block, IREG_GET_REG(reg_set->regs[c].reg)))
+                 deferred |= (1 << c);
+             else
+                 written |= (1 << c);
+@@ -1365,7 +1453,10 @@ codegen_reg_flush_lazy(ir_data_t *ir, codeblock_t *block)
+     reg_set = &host_fp_reg_set;
+     for (c = 0; c < reg_set->nr_regs; c++) {
+         if (!ir_reg_is_invalid(reg_set->regs[c]) && reg_set->dirty[c]) {
+-            codegen_reg_writeback(reg_set, block, c, 0);
++            if (!(reg_set->reg_list[c].flags & HOST_REG_FLAG_VOLATILE) && lazy_deferrable(block, IREG_GET_REG(reg_set->regs[c].reg)))
++                fp_deferred |= (1 << c);
++            else
++                codegen_reg_writeback(reg_set, block, c, 0);
+         }
+         if (reg_set->reg_list[c].flags & HOST_REG_FLAG_VOLATILE) {
+             host_reg_assign(reg_set, c, invalid_ir_reg);
+@@ -1389,6 +1480,14 @@ codegen_reg_flush_lazy(ir_data_t *ir, codeblock_t *block)
+         list->stores[list->nr].imm      = 0;
+         list->nr++;
+     }
++    reg_set = &host_fp_reg_set;
++    for (; fp_deferred; fp_deferred &= fp_deferred - 1) {
++        c = __builtin_ctz(fp_deferred);
++        list->stores[list->nr].ireg     = IREG_GET_REG(reg_set->regs[c].reg);
++        list->stores[list->nr].host_reg = reg_set->reg_list[c].reg;
++        list->stores[list->nr].imm      = 0;
++        list->nr++;
++    }
+     if (list->nr) {
+         nr_lazy_lists++;
+         codegen_lazy_site = list;
+diff --git a/src/codegen/codegen_reg.h b/src/codegen/codegen_reg.h
+index 67a9931..2ede648 100644
+--- a/src/codegen/codegen_reg.h
++++ b/src/codegen/codegen_reg.h
+@@ -428,6 +428,11 @@ int ireg_is_byte_accessed(int ireg);
+   (codegen_generate_call), and a tag's bits whenever any uop writes it.*/
+ extern uint8_t codegen_fpu_tag_valid;
+ extern uint8_t codegen_fpu_tag_empty;
++/*PiDOS: the tags known to be TAG_VALID and nothing else. Such a register has
++  its value in ST[]; what MM[] holds only counts with TAG_UINT64*/
++extern uint8_t codegen_fpu_tag_plain;
++/*Those a FILD in this block has set TAG_UINT64 in*/
++extern uint8_t codegen_fpu_tag_int64;
+ 
+ static inline ir_reg_t
+ codegen_reg_write(int reg, int uop_nr)
+@@ -440,6 +445,8 @@ codegen_reg_write(int reg, int uop_nr)
+     if ((unsigned) (IREG_GET_REG(reg) - IREG_tag0) < 8) {
+         codegen_fpu_tag_valid &= ~(1 << (IREG_GET_REG(reg) - IREG_tag0));
+         codegen_fpu_tag_empty &= ~(1 << (IREG_GET_REG(reg) - IREG_tag0));
++        codegen_fpu_tag_plain &= ~(1 << (IREG_GET_REG(reg) - IREG_tag0));
++        codegen_fpu_tag_int64 &= ~(1 << (IREG_GET_REG(reg) - IREG_tag0));
+     }
+ 
+     if (dirty_ir_regs[(IREG_GET_REG(reg) >> 6) & 3] & (1ull << ((uint64_t)IREG_GET_REG(reg) & 0x3full))) {
+@@ -502,11 +509,13 @@ void codegen_reg_write_imm(codeblock_t *block, ir_reg_t ir_reg, uint32_t imm_dat
+ /*At most this many immediates wait for their store at once; one more stores
+   the oldest*/
+ #    define CODEGEN_LAZY_PENDING_MAX 12
+-#    define CODEGEN_LAZY_STORES_MAX  (CODEGEN_HOST_REGS + CODEGEN_LAZY_PENDING_MAX)
++#    define CODEGEN_LAZY_STORES_MAX  (CODEGEN_HOST_REGS + CODEGEN_HOST_FP_REGS + CODEGEN_LAZY_PENDING_MAX)
+ /*Lazy sites a block may have; past them a site writes back as before*/
+ #    define CODEGEN_LAZY_SITES_MAX 256
+ /*host_reg for an immediate store*/
+ #    define CODEGEN_LAZY_IMM 0xff
++void codegen_reg_drop_spent(void);
++int  codegen_reg_defer_tag(codeblock_t *block, ir_reg_t ir_reg, uint32_t imm_data);
+ int  codegen_reg_defer_copy(codeblock_t *block, ir_reg_t dst, ir_reg_t src);
+ void codegen_reg_store_copies(codeblock_t *block);
+ 
+diff --git a/src/include/86box/mem.h b/src/include/86box/mem.h
+index 65ad9cd..7a23c82 100644
+--- a/src/include/86box/mem.h
++++ b/src/include/86box/mem.h
+@@ -696,4 +696,17 @@ get_phys_noabrt(uint32_t addr)
+ }
+ #endif
+ 
++/* PiDOS: a page of device memory, see mem_dev_walk() (mem.c) */
++#define MEM_DEV_ENTRIES 64
++typedef struct mem_dev_t {
++    uint32_t page; /* linear page + 1, 0: free */
++    uint32_t phys;
++    /* Set for the registers and the texture memory of a Voodoo, where games
++       write millions of dwords per second: voodoo_store() takes them without
++       a look at the mapping while nothing has been mapped anew. */
++    void    *voodoo;
++    uint32_t gen; /* mem_mapping_gen */
++} mem_dev_t;
++extern mem_dev_t mem_dev[2][MEM_DEV_ENTRIES];
++
+ #endif /*EMU_MEM_H*/
+diff --git a/src/include/86box/vid_voodoo_common.h b/src/include/86box/vid_voodoo_common.h
+index efbe233..f7c63b8 100644
+--- a/src/include/86box/vid_voodoo_common.h
++++ b/src/include/86box/vid_voodoo_common.h
+@@ -442,9 +442,15 @@ typedef struct voodoo_t {
+     int dual_tmus;
+     int type;
+ 
++    /* PiDOS: each index on a cache line of its own. One core moves one, another
++       core the other, once for every dword written to the card. */
+     fifo_entry_t fifo[FIFO_SIZE];
++    uint8_t      fifo_pad0[128];
+     ATOMIC_INT   fifo_read_idx;
++    uint8_t      fifo_pad1[124];
+     ATOMIC_INT   fifo_write_idx;
++    int          fifo_read_seen; /* the CPU thread's last look at fifo_read_idx */
++    uint8_t      fifo_pad2[120];
+     ATOMIC_INT   cmd_read;
+     ATOMIC_INT   cmd_written;
+     ATOMIC_INT   cmd_written_fifo;
+@@ -690,6 +696,8 @@ typedef struct voodoo_t {
+     int         clutData_dirty;
+     rgbvoodoo_t clutData256[256];
+     uint32_t    video_16to32[0x10000];
++    uint8_t     video_5to8[2][32]; /* PiDOS: the same for each color: blue, red */
++    uint8_t     video_6to8[64];    /* green */
+ 
+     uint8_t dirty_line[2048];
+     int     dirty_line_low;
+diff --git a/src/mem/mem.c b/src/mem/mem.c
+index de57a74..9e59484 100644
+--- a/src/mem/mem.c
++++ b/src/mem/mem.c
+@@ -646,14 +646,12 @@ mem_held_promote(void)
+    tables. An entry lives as long as one of the tables would: it goes with every
+    flush and on the way into ring 3. It only saves the walk, the mapping is
+    looked up and called as ever. */
+-#define MEM_DEV_ENTRIES 64
+-
+-static struct {
+-    uint32_t page; /* linear page + 1, 0: free */
+-    uint32_t phys;
+-} mem_dev[2][MEM_DEV_ENTRIES];
++mem_dev_t mem_dev[2][MEM_DEV_ENTRIES];
+ static int mem_dev_used[2];
+ 
++extern void voodoo_writel(uint32_t addr, uint32_t val, void *priv);
++extern int  voodoo_store(uint32_t addr, uint32_t val);
++
+ static void
+ mem_dev_clear(int rw)
+ {
+@@ -677,6 +675,11 @@ mem_dev_walk(uint32_t addr, int rw)
+ 
+             mem_dev[rw][c].page = (addr >> 12) + 1;
+             mem_dev[rw][c].phys = ((uint32_t) a) & ~0xfff;
++            mem_dev[rw][c].voodoo = NULL;
++            if (rw && (map->write_l == voodoo_writel) && !(((uint32_t) a) & ~rammask)) {
++                mem_dev[rw][c].gen    = mem_mapping_gen;
++                mem_dev[rw][c].voodoo = map->priv;
++            }
+             mem_dev_used[rw]    = 1;
+         }
+     }
+@@ -2475,8 +2478,19 @@ readmemll(uint32_t addr)
+     return 0xffffffff;
+ }
+ 
++static __attribute__((noinline)) void writememll_any(uint32_t addr, uint32_t val);
++
+ void
+ writememll(uint32_t addr, uint32_t val)
++{
++    /* PiDOS: most of what comes here while a game draws on a Voodoo */
++    if (LIKELY(voodoo_store(addr, val)))
++        return;
++    writememll_any(addr, val);
++}
++
++static __attribute__((noinline)) void
++writememll_any(uint32_t addr, uint32_t val)
+ {
+     mem_mapping_t *map;
+     int            i;
+diff --git a/src/video/vid_voodoo.c b/src/video/vid_voodoo.c
+index 132c48e..971524f 100644
+--- a/src/video/vid_voodoo.c
++++ b/src/video/vid_voodoo.c
+@@ -211,6 +211,8 @@ voodoo_recalc(voodoo_t *voodoo)
+     voodoo->params.aux_row_width = voodoo->aux_row_width;
+ }
+ 
++extern int pidos_turbo; /* PiDOS: then the bus takes no time, as with the video memory */
++
+ static uint16_t
+ voodoo_readw(uint32_t addr, void *priv)
+ {
+@@ -218,7 +220,8 @@ voodoo_readw(uint32_t addr, void *priv)
+ 
+     addr &= 0xffffff;
+ 
+-    cycles -= voodoo->read_time;
++    if (!pidos_turbo)
++        cycles -= voodoo->read_time;
+ 
+     if ((addr & 0xc00000) == 0x400000) /*Framebuffer*/
+     {
+@@ -313,7 +316,8 @@ voodoo_readl(uint32_t addr, void *priv)
+     voodoo->rd_count++;
+     addr &= 0xffffff;
+ 
+-    cycles -= voodoo->read_time;
++    if (!pidos_turbo)
++        cycles -= voodoo->read_time;
+ 
+     if (addr & 0x800000) { /*Texture*/
+         if (voodoo->wait_stats_enabled)
+@@ -645,7 +649,8 @@ voodoo_writew(uint32_t addr, uint16_t val, void *priv)
+     voodoo->wr_count++;
+     addr &= 0xffffff;
+ 
+-    cycles -= voodoo->write_time;
++    if (!pidos_turbo)
++        cycles -= voodoo->write_time;
+ 
+     if ((addr & 0xc00000) == 0x400000) /*Framebuffer*/
+         voodoo_queue_command(voodoo, addr | FIFO_WRITEW_FB, val);
+@@ -704,16 +709,88 @@ voodoo_set_override(voodoo_t *voodoo, int val)
+     video_set_override(val);
+ }
+ 
+-static void
++/* PiDOS: the registers that voodoo_writel() or voodoo_queue_command() do more
++   about than put them into the FIFO. */
++static const uint8_t voodoo_reg_special[256] = {
++#define R(r) [(r) >> 2] = 1
++    R(SST_intrCtrl), R(SST_userIntrCMD), R(SST_swapbufferCMD), R(SST_triangleCMD), R(SST_ftriangleCMD), R(SST_fastfillCMD), R(SST_nopCMD),
++    R(SST_lfbMode), R(SST_fbzMode), R(SST_backPorch), R(SST_videoDimensions), R(SST_hSync), R(SST_vSync), R(SST_clutData), R(SST_dacData), R(SST_scrFilter),
++    R(SST_fbiInit0), R(SST_fbiInit1), R(SST_fbiInit2), R(SST_fbiInit3), R(SST_fbiInit4), R(SST_fbiInit5), R(SST_fbiInit6), R(SST_fbiInit7),
++    R(SST_cmdFifoBaseAddr), R(SST_cmdFifoRdPtr), R(SST_cmdFifoAMin), R(SST_cmdFifoAMax), R(SST_cmdFifoDepth), R(SST_cmdFifoHoles)
++#undef R
++};
++
++/* Nearly every write: a texture, or a register that only has to be put into
++   the FIFO, with room in there. 0 for any other. */
++static __inline int
++voodoo_push(voodoo_t *voodoo, uint32_t addr, uint32_t val)
++{
++    const int idx = atomic_load_explicit(&voodoo->fifo_write_idx, memory_order_relaxed);
++    uint32_t  type;
++
++    addr &= 0xffffff;
++    if (addr & 0x800000)
++        type = FIFO_WRITEL_TEX;
++    else if (!(addr & 0x400000) && !voodoo_reg_special[(addr & 0x3fc) >> 2] && !(voodoo->fbiInit7 & FBIINIT7_CMDFIFO_ENABLE))
++        type = FIFO_WRITEL_REG;
++    else
++        return 0;
++
++    if (((uint32_t) idx - (uint32_t) voodoo->fifo_read_seen) >= 0xdff0) {
++        voodoo->fifo_read_seen = atomic_load_explicit(&voodoo->fifo_read_idx, memory_order_acquire);
++        if (((uint32_t) idx - (uint32_t) voodoo->fifo_read_seen) >= 0xdff0)
++            return 0;
++    }
++
++    fifo_entry_t *fifo = &voodoo->fifo[idx & FIFO_MASK];
++
++    voodoo->wr_count++;
++    if (!pidos_turbo) {
++        cycles -= (addr == voodoo->last_write_addr + 4) ? voodoo->burst_time : voodoo->write_time;
++        voodoo->last_write_addr = addr;
++    }
++    if (addr & 0x800000)
++        voodoo->tex_count++;
++    fifo->val        = val;
++    fifo->addr_type  = addr | type;
++    fifo->target_buf = VOODOO_BUF_NONE;
++    atomic_store_explicit(&voodoo->fifo_write_idx, (int) ((uint32_t) idx + 1), memory_order_release);
++    if (voodoo->cmd_status & (1 << 24))
++        voodoo->cmd_status &= ~(1 << 24);
++    return 1;
++}
++
++extern _Atomic uint32_t mem_mapping_gen;
++
++/* A dword written to the linear address addr, straight from compiled code and
++   from writememll(). 0 if it is not for a Voodoo or not as simple as that. */
++int
++voodoo_store(uint32_t addr, uint32_t val)
++{
++    const mem_dev_t *dev = &mem_dev[1][(addr >> 12) & (MEM_DEV_ENTRIES - 1)];
++
++    if ((dev->page != ((addr >> 12) + 1)) || !dev->voodoo || (addr & 3)
++        || (dev->gen != atomic_load_explicit(&mem_mapping_gen, memory_order_relaxed)) || cpu_state.abrt || cpu_dr_armed)
++        return 0;
++    mem_logical_addr = addr;
++    return voodoo_push(dev->voodoo, dev->phys | (addr & 0xfff), val);
++}
++
++void
+ voodoo_writel(uint32_t addr, uint32_t val, void *priv)
+ {
+     voodoo_t *voodoo = (voodoo_t *) priv;
+ 
++    if (voodoo_push(voodoo, addr, val))
++        return;
++
+     voodoo->wr_count++;
+ 
+     addr &= 0xffffff;
+ 
+-    if (addr == voodoo->last_write_addr + 4)
++    if (pidos_turbo)
++        ;
++    else if (addr == voodoo->last_write_addr + 4)
+         cycles -= voodoo->burst_time;
+     else
+         cycles -= voodoo->write_time;
+diff --git a/src/video/vid_voodoo_display.c b/src/video/vid_voodoo_display.c
+index bb2aba4..c124afe 100644
+--- a/src/video/vid_voodoo_display.c
++++ b/src/video/vid_voodoo_display.c
+@@ -22,6 +22,9 @@
+ #include <wchar.h>
+ #include <math.h>
+ #define HAVE_STDARG_H
++#if defined(__aarch64__)
++#    include <arm_neon.h>
++#endif
+ #include <86box/86box.h>
+ #include "cpu.h"
+ #include <86box/machine.h>
+@@ -146,6 +149,41 @@ voodoo_calc_clutData(voodoo_t *voodoo)
+ #endif
+         voodoo->video_16to32[c] = (voodoo->clutData256[r].r << 16) | (voodoo->clutData256[g].g << 8) | voodoo->clutData256[b].b;
+     }
++    for (c = 0; c < 32; c++) {
++        voodoo->video_5to8[0][c] = voodoo->clutData256[c << 3].b;
++        voodoo->video_5to8[1][c] = voodoo->clutData256[c << 3].r;
++    }
++    for (c = 0; c < 64; c++)
++        voodoo->video_6to8[c] = voodoo->clutData256[c << 2].g;
++}
++
++/* PiDOS: a line of the picture, on the processor of the PC. The table of 256 KB
++   pushes everything else out of the cache. */
++static void
++voodoo_line_16to32(const voodoo_t *voodoo, uint32_t *p, const uint16_t *src, int w)
++{
++    int x = 0;
++
++#if defined(__aarch64__)
++    const uint8x16x2_t b5 = vld1q_u8_x2(voodoo->video_5to8[0]);
++    const uint8x16x2_t r5 = vld1q_u8_x2(voodoo->video_5to8[1]);
++    const uint8x16x4_t g6 = vld1q_u8_x4(voodoo->video_6to8);
++
++    for (; x + 16 <= w; x += 16) {
++        const uint16x8_t a = vld1q_u16(&src[x]);
++        const uint16x8_t b = vld1q_u16(&src[x + 8]);
++        const uint8x16_t l = vuzp1q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b));
++        uint8x16x4_t     o;
++
++        o.val[0] = vqtbl2q_u8(b5, vandq_u8(l, vdupq_n_u8(31)));
++        o.val[1] = vqtbl4q_u8(g6, vandq_u8(vshrn_high_n_u16(vshrn_n_u16(a, 5), b, 5), vdupq_n_u8(63)));
++        o.val[2] = vqtbl2q_u8(r5, vshrq_n_u8(vuzp2q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)), 3));
++        o.val[3] = vdupq_n_u8(0);
++        vst4q_u8((uint8_t *) &p[x], o);
++    }
++#endif
++    for (; x < w; x++)
++        p[x] = voodoo->video_16to32[src[x]];
+ }
+ 
+ #define FILTDIV 256
+@@ -594,9 +632,7 @@ voodoo_callback(void *priv)
+                         p[x] = (voodoo->clutData256[fil[x * 3]].b << 0 | voodoo->clutData256[fil[x * 3 + 1]].g << 8 | voodoo->clutData256[fil[x * 3 + 2]].r << 16);
+                     }
+                 } else {
+-                    for (x = 0; x < voodoo->h_disp; x++) {
+-                        p[x] = draw_voodoo->video_16to32[src[x]];
+-                    }
++                    voodoo_line_16to32(draw_voodoo, p, src, voodoo->h_disp);
+                 }
+ 
+                 /* Draw right overscan. */
+diff --git a/src/video/vid_voodoo_fifo.c b/src/video/vid_voodoo_fifo.c
+index 1766e7b..b89b4f3 100644
+--- a/src/video/vid_voodoo_fifo.c
++++ b/src/video/vid_voodoo_fifo.c
+@@ -246,10 +246,21 @@ voodoo_queue_command(voodoo_t *voodoo, uint32_t addr_type, uint32_t val)
+    run one thread at a time and in order whichever thread runs them; the
+    read index moves only after an entry is done, so an empty FIFO means
+    every write has taken effect. */
++/* PiDOS: only the holder of fifo_mutex moves the read index, so a store is
++   enough, and the write index is only looked at again when the entries seen
++   are used up: the CPU thread is writing it all the time. */
++#define FIFO_READ_DONE() atomic_store_explicit(&voodoo->fifo_read_idx, (int) ((uint32_t) atomic_load_explicit(&voodoo->fifo_read_idx, memory_order_relaxed) + 1), memory_order_release)
++#define FIFO_READ_ALL()  ((atomic_load_explicit(&voodoo->fifo_read_idx, memory_order_relaxed) == written) && \
++                          (atomic_load_explicit(&voodoo->fifo_read_idx, memory_order_relaxed) == (written = voodoo->fifo_write_idx)))
++
+ static void
+ voodoo_fifo_run(voodoo_t *voodoo)
+ {
++    int written;
++
+     while (!FIFO_EMPTY) {
++        written = voodoo->fifo_write_idx;
++
+         uint64_t      start_time = plat_timer_read();
+         uint64_t      end_time;
+         fifo_entry_t *fifo = &voodoo->fifo[voodoo->fifo_read_idx & FIFO_MASK];
+@@ -262,11 +273,11 @@ voodoo_fifo_run(voodoo_t *voodoo)
+ 
+                     voodoo_reg_writel(reg_addr, fifo->val, voodoo);
+                     fifo->addr_type = FIFO_INVALID;
+-                    voodoo->fifo_read_idx++;
++                    FIFO_READ_DONE();
+                     if (target_buf < VOODOO_BUF_COUNT) {
+                         ATOMIC_INC(voodoo->done_draw_cmds_buf[target_buf]);
+                     }
+-                    if (FIFO_EMPTY)
++                    if (FIFO_READ_ALL())
+                         break;
+                     fifo = &voodoo->fifo[voodoo->fifo_read_idx & FIFO_MASK];
+                 }
+@@ -308,8 +319,8 @@ voodoo_fifo_run(voodoo_t *voodoo)
+                     if (!(fifo->addr_type & 0x400000))
+                         voodoo_tex_writel(fifo->addr_type & FIFO_ADDR, fifo->val, voodoo);
+                     fifo->addr_type = FIFO_INVALID;
+-                    voodoo->fifo_read_idx++;
+-                    if (FIFO_EMPTY)
++                    FIFO_READ_DONE();
++                    if (FIFO_READ_ALL())
+                         break;
+                     fifo = &voodoo->fifo[voodoo->fifo_read_idx & FIFO_MASK];
+                 }

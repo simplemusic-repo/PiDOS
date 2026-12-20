@@ -1,0 +1,2 @@
+@ECHO OFF
+CALL C:\GAMES\QUAKEFX.BAT -width 512 -height 384 %1 %2

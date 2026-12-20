@@ -88,5 +88,6 @@ if tomb:                                                    # the 3dfx demo of T
 if quakefx:                                                 # Quake on the Voodoo: qdosfx.exe, CWSDPMI.EXE, gl.dxe (fxmesa), glide3x.dxe (sst1), ID1
     folder('/GAMES/QUAKEFX', quakefx)
     put('/GAMES/QUAKEFX.BAT', os.path.join(here, 'quakefx.bat'))
+    put('/GAMES/QFX512.BAT', os.path.join(here, 'qfx512.bat'))
 run('mdir', '-i', img, '::/')
 print(f'{out}: {total * 512 // 1024 // 1024} MB, geometry {SPT} {HEADS} {CYLS}')
