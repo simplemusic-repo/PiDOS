@@ -22,6 +22,12 @@ for r in 3 4; do
 		mv "$C.tmp" "$C"
 	fi
 	(cd "$C" && ./configure -f -r "$r" -p aarch64-none-elf- --kernel-max-size 192 -d ARM_ALLOW_MULTI_CORE >/dev/null)
+	# X18 belongs to the PC's memory (core/fastmem.c)
+	echo 'ARCH += -ffixed-x18' >> "$C/Config.mk"
+	if [[ ! -f $C/.fixed-x18 ]]; then
+		for d in lib lib/usb lib/input lib/fs lib/fs/fat lib/sound lib/sched addon/SDCard addon/fatfs; do make -s -C "$C/$d" clean; done
+		touch "$C/.fixed-x18"
+	fi
 	for d in lib lib/usb lib/input lib/fs lib/fs/fat lib/sound lib/sched addon/SDCard addon/fatfs; do
 		make -s -j"$(nproc)" -C "$C/$d"
 	done

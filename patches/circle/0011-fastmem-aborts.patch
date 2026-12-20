@@ -1,0 +1,71 @@
+--- a/lib/exceptionstub64.S
++++ b/lib/exceptionstub64.S
+@@ -60,13 +60,13 @@
+ VectorTable:
+ 
+ 	/* from current EL with sp_el0 */
+-	vector	SynchronousStub
++	vector	PiDOSSynchronousStub
+ 	vector	IRQStub
+ 	vector	FIQStub
+ 	vector	SErrorStub
+ 
+ 	/* from current EL with sp_elx, x != 0 */
+-	vector	SynchronousStub
++	vector	PiDOSSynchronousStub
+ 	vector	IRQStub
+ 	vector	FIQStub
+ 	vector	SErrorStub
+@@ -91,6 +91,52 @@
+ 	stub	SErrorStub,		EXCEPTION_SYSTEM_ERROR
+ 
+ /*
++ * PiDOS: a data abort of the PC's memory, seen by the processor's page tables
++ * (core/fastmem.c), goes on where pidos_fast_abort() says, any other exception
++ * to SynchronousStub. pidos_fast_abort() uses no SIMD register.
++ */
++	.globl	PiDOSSynchronousStub
++PiDOSSynchronousStub:
++	sub	sp, sp, #160
++	stp	x0, x1, [sp, #0]
++	stp	x2, x3, [sp, #16]
++	stp	x4, x5, [sp, #32]
++	stp	x6, x7, [sp, #48]
++	stp	x8, x9, [sp, #64]
++	stp	x10, x11, [sp, #80]
++	stp	x12, x13, [sp, #96]
++	stp	x14, x15, [sp, #112]
++	stp	x16, x17, [sp, #128]
++	stp	x18, x30, [sp, #144]
++	mrs	x2, esr_el1
++	lsr	x0, x2, #26
++	cmp	x0, #0x25			/* data abort, same level */
++	b.ne	2f
++	mrs	x0, elr_el1
++	mrs	x1, far_el1
++	bl	pidos_fast_abort
++	cbz	x0, 2f
++	msr	elr_el1, x0
++	mov	x0, #1
++2:	mov	x30, x0
++	ldp	x0, x1, [sp, #0]
++	ldp	x2, x3, [sp, #16]
++	ldp	x4, x5, [sp, #32]
++	ldp	x6, x7, [sp, #48]
++	ldp	x8, x9, [sp, #64]
++	ldp	x10, x11, [sp, #80]
++	ldp	x12, x13, [sp, #96]
++	ldp	x14, x15, [sp, #112]
++	ldp	x16, x17, [sp, #128]
++	cbz	x30, 3f
++	ldp	x18, x30, [sp, #144]
++	add	sp, sp, #160
++	eret
++3:	ldp	x18, x30, [sp, #144]
++	add	sp, sp, #160
++	b	SynchronousStub
++
++/*
+  * IRQ stub
+  */
+ 	.globl	IRQStub

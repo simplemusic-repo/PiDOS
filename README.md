@@ -5,7 +5,7 @@ einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
 [86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
 [Circle](https://github.com/rsta2/circle).
 
-> Früher Entwicklungsstand (v0.21). Zum Ausprobieren, noch nicht zum Benutzen.
+> Früher Entwicklungsstand (v0.22). Zum Ausprobieren, noch nicht zum Benutzen.
 
 ## Was schon da ist
 

@@ -11,4 +11,5 @@ for r in ${MODELS:-4 3}; do
 	make -s -j"$(nproc)" -C "$B" -f "$PD_ROOT/kernel/Makefile" SRC="$PD_ROOT/kernel" \
 		CIRCLEHOME="$WORK/circle$r" CORE="$B/core/core.o" VERSION="$VERSION"
 done
+for e in "$WORK"/build/rpi*/kernel8*.elf; do python3 "$PD_ROOT/scripts/check-x18.py" "$TOOLCHAIN/bin/aarch64-none-elf-objdump" "$e"; done
 ls -l "$WORK"/build/rpi*/kernel8*.img

@@ -100,7 +100,8 @@ pass(void)
     settings_pass();
 }
 
-void pidos_core_run(void)   { runctl_thread_run_loop(pass); }
+extern void pidos_fast_core(void); /* fastmem.c */
+void pidos_core_run(void)   { pidos_fast_core(); runctl_thread_run_loop(pass); }
 int  pidos_core_speed(void) { return runctl_speed(); }
 
 void

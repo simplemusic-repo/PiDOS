@@ -23,3 +23,46 @@ char *trim(char *s)
     *e = 0;
     return s;
 }
+
+/* Functions of the C library compiled to use X18, which holds where the PC's
+   memory is seen (fastmem.c): it is put back after them */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+struct _reent;
+extern int __real__svfprintf_r(struct _reent *, FILE *, const char *, va_list);
+extern int __real__vfprintf_r(struct _reent *, FILE *, const char *, va_list);
+int
+__wrap__svfprintf_r(struct _reent *r, FILE *f, const char *format, va_list a)
+{
+    uint64_t x18;
+    int      n;
+
+    __asm__ volatile("mov %0, x18" : "=r"(x18));
+    n = __real__svfprintf_r(r, f, format, a);
+    __asm__ volatile("mov x18, %0" : : "r"(x18));
+    return n;
+}
+int
+__wrap__vfprintf_r(struct _reent *r, FILE *f, const char *format, va_list a)
+{
+    uint64_t x18;
+    int      n;
+
+    __asm__ volatile("mov %0, x18" : "=r"(x18));
+    n = __real__vfprintf_r(r, f, format, a);
+    __asm__ volatile("mov x18, %0" : : "r"(x18));
+    return n;
+}
+extern long double __real___multf3(long double, long double);
+long double
+__wrap___multf3(long double a, long double b)
+{
+    uint64_t    x18;
+    long double n;
+
+    __asm__ volatile("mov %0, x18" : "=r"(x18));
+    n = __real___multf3(a, b);
+    __asm__ volatile("mov x18, %0" : : "r"(x18));
+    return n;
+}

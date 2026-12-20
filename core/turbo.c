@@ -323,6 +323,16 @@ pidos_core_perf(char *out, size_t max)
                       (unsigned) ((uint64_t) (b[0] - busy[0]) * 100 / us), (unsigned) ((uint64_t) (b[1] - busy[1]) * 100 / us),
                       (int) ((p - passed) * 100 / us));
     if (n < (int) max) n += count_text(out + n, max - n);
+#if defined(__aarch64__)
+    {
+        extern unsigned pidos_fast_faults, pidos_fast_patched, pidos_fast_flushes;      /* fastmem.c */
+        static unsigned f, fl;
+
+        if (n < (int) max) n += snprintf(out + n, max - n, "; window: %u faults, %u flushes, %u accesses given up", pidos_fast_faults - f, pidos_fast_flushes - fl, pidos_fast_patched);
+        f = pidos_fast_faults;
+        fl = pidos_fast_flushes;
+    }
+#endif
     if (n < (int) max) snprintf(out + n, max - n, "; DOS: %s", dos);
     last = now; idle = i; compiled = c; frames = f; tris = t; pixels = px; busy[0] = b[0]; busy[1] = b[1]; passed = p;
 }
