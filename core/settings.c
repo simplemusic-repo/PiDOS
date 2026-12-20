@@ -528,6 +528,10 @@ ready_take(int i)
     struct stat st;
 
     if (!set_pc(ready[i].board, ready[i].family, ready[i].mhz, ready[i].mb, ready[i].video, ready[i].sound)) return 0;
+    if (ready[i].turbo == 2) {                           /* the PC as it comes has it, too */
+        val[SET_VOODOO] = 1;
+        set_lists();
+    }
     snprintf(path, sizeof path, "%s/nvr/%s.nvr", pidos_root(), ready[i].board);
     if (ready[i].cmos && stat(path, &st) != 0) {        /* never over what the user has set up himself */
         FILE *f = fopen(path, "wb");

@@ -29,7 +29,7 @@ Strg+Esc, Strg+Tab und Druck lassen sich im Menü abschalten, wenn ein Programm 
 
 ## 3dfx Voodoo
 
-Menü, Bild, *Voodoo*: An, dann *Übernehmen*. Die Karte (Voodoo 1 oder 2, in ihren Einstellungen
+Ab Werk eingeschaltet (Menü, Bild, *Voodoo*). Die Karte (Voodoo 1 oder 2, in ihren Einstellungen
 wählbar) rechnet auf zwei eigenen Kernen des Pi. Reicht deren Tempo nicht, zeigt das Spiel weniger
 Bilder, aber PC und Ton laufen normal weiter. `VDBENCH` in DOS zeigt, ob sie geht und wie schnell.
 DOS-Spiele brauchen ihre eigene 3dfx-Version. Quake gibt es dafür als
@@ -131,14 +131,13 @@ Nach dem ersten Start hat die Karte ein Laufwerk **PIDOS**:
 | `cd` | CDs (`.iso`, `.cue`) |
 | `roms` | ROM-Paket von 86Box, auf Wunsch |
 | `scr` | Bildschirmfotos |
-| `sys` | leere Datei `log.txt` anlegen, dann schreibt PiDOS ein Protokoll, siehe *Protokoll* |
+| `sys` | `log.txt`: das Protokoll, siehe *Protokoll* |
 
 `pidos.cfg` beschreibt den PC, im Format von 86Box. Das Menü schreibt diese Datei.
 
 ## Protokoll
 
-Liegt beim Start eine Datei `sys/log.txt` auf dem Laufwerk PIDOS (leer genügt), schreibt PiDOS dort
-mit: was beim Start passiert, und im Betrieb alle 10 Sekunden Tempo, Takt, Voodoo, das laufende
+PiDOS schreibt in der Datei `sys/log.txt` auf dem Laufwerk PIDOS mit (Datei löschen: aus, leere Datei anlegen: an): was beim Start passiert, und im Betrieb alle 10 Sekunden Tempo, Takt, Voodoo, das laufende
 Programm und die Stellen, an denen die Kerne ihre Zeit verbringen. Jeder Start beginnt die Datei neu.
 Sie ist auch über das Netzwerk und im Browser zu holen. `tools/profile.py` zeigt die Namen der Stellen.
 

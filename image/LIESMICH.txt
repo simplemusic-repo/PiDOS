@@ -11,7 +11,7 @@ Eigenes auf das Laufwerk PIDOS kopieren:
                   video, sound ... gehoeren direkt in roms. Dann gibt es im
                   Menue echte Boards und Karten.
 
-Probleme: leere Datei sys/log.txt anlegen, neu starten, die Datei ansehen.
+Probleme: die Datei sys/log.txt ansehen (fehlt sie: leer anlegen, neu starten).
 
 Achtung: Wird das Image neu geschrieben, ist beim ersten Start alles auf dem
 Laufwerk PIDOS geloescht. Eigene Dateien vorher sichern.

@@ -11,6 +11,7 @@ static const char default_cfg[] =
     "\n"
     "[Video]\n"
     "gfxcard = bochs_svga\n"
+    "voodoo = 1\n"
     "\n"
     "[Input devices]\n"
     "mouse_type = ps2\n"

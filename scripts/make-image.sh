@@ -23,11 +23,11 @@ mcopy -i "$P" "$PD_ROOT"/image/bt/* ::data/sys/bt/
 mcopy -i "$P" "$PD_ROOT"/image/wlan/* ::data/sys/wlan/
 mcopy -i "$P" "$WORK/bios/bios.bin" ::data/roms/pidos/
 mcopy -i "$P" "$WORK/bios/vgabios.bin" ::data/roms/video/bochs/VGABIOS-lgpl-latest.bin
+mcopy -i "$P" /dev/null ::data/sys/log.txt		# the log is on as long as this file is there
 # FreeDOS hard disk, if it was made (scripts/make-freedos.py)
 [[ -f $WORK/freedos/freedos.img ]] && mcopy -i "$P" "$WORK/freedos/freedos.img" ::data/hdd/
-# for tests: TESTFLOPPY=file, TESTLOG=1, TESTCFG=file
+# for tests: TESTFLOPPY=file, TESTCFG=file
 if [[ -n ${TESTFLOPPY:-} ]]; then mcopy -i "$P" "$TESTFLOPPY" ::data/fdd/disk1.img; fi
 if [[ -n ${TESTCFG:-} ]]; then mcopy -o -i "$P" "$TESTCFG" ::data/pidos.cfg; fi
-if [[ -n ${TESTLOG:-} ]]; then mcopy -i "$P" /dev/null ::data/sys/log.txt; fi
 (cd "$OUT" && python3 -c "import zipfile; zipfile.ZipFile('$NAME.zip','w',zipfile.ZIP_DEFLATED,compresslevel=9).write('$NAME.img')")
 ls -l "$IMG" "$OUT/$NAME.zip"
