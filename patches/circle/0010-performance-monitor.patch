@@ -1,0 +1,14 @@
+--- a/lib/startup64.S
++++ b/lib/startup64.S
+@@ -43,6 +43,11 @@
+ 	mov	\xreg1, #0x33ff
+ 	msr	cptr_el2, \xreg1	/* Disable coprocessor traps to EL2 */
+ 	msr	hstr_el2, xzr		/* Disable coprocessor traps to EL2 */
++
++	/* PiDOS: EL1 may use all counters of the performance monitor */
++	mrs	\xreg1, pmcr_el0
++	ubfx	\xreg1, \xreg1, #11, #5
++	msr	mdcr_el2, \xreg1
+ 	mov	\xreg1, #3 << 20
+ 	msr	cpacr_el1, \xreg1	/* Enable FP/SIMD at EL1 */
+ 

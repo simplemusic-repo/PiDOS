@@ -27,6 +27,7 @@
 #define MHZ      1000000u
 #define LOWEST   (25 * MHZ)
 #define HIGHEST  (400 * MHZ)
+#define RESERVE  3000           /* us the PC may be behind before its time goes on by itself */
 #define T386     16             /* sixteenths of the time of a 486 that come on top */
 
 extern void    cpu_update_clock(void);
@@ -107,27 +108,108 @@ pidos_waited(uint64_t *since)
         timer_process();                        /* sound, retrace ... */
 }
 
+/* Turbo 2, after every 100 us of the PC. Its clock is set a little higher than the
+   Pi can do: so the Pi always has something to do, and whatever it is slower than
+   that, the PC's time goes on by here, in steps too small to lose a tick of a timer.
+   For the programs that is a processor whose speed changes a little all the time. */
+static uint64_t skipped;        /* us in all */
+
+void
+pidos_slice(void)
+{
+    extern int64_t  pidos_debt_ns;
+    extern uint64_t pidos_began_us, pidos_began_tsc;
+    double          mhz = cpu_s->rspeed / 1e6;
+    int64_t         behind = pidos_debt_ns / 1000 + (int64_t) (pidos_micros() - pidos_began_us) - (int64_t) ((double) (tsc - pidos_began_tsc) / mhz);
+
+    behind -= RESERVE;                          /* so much stays, or the PC's thread would go to sleep */
+    if (behind < 20) return;
+    if (behind > 2000) behind = 2000;
+    skipped += behind;
+    pidos_passed_ns += behind * 1000;           /* the pacing has this time behind it */
+    runctl_thread_quantum_done(behind);
+    tsc += (uint64_t) (behind * mhz);
+    if (TIMER_VAL_LESS_THAN_VAL(timer_target, tsc))
+        timer_process();
+}
+
 void core_set_turbo(int n) { if (n != pidos_turbo) runctl_call_wait(set_turbo, (void *) (intptr_t) n); }
-int  pidos_core_load(void) { return load; }
-int  pidos_core_mhz(void)  { return cpu_s ? (cpu_s->rspeed + MHZ / 2) / MHZ : 0; }
+int  pidos_core_load(void) { return pidos_turbo == 2 && load > 100 ? 100 : load; }
+int  pidos_core_mhz(void)       /* what comes out, not what is set */
+{
+    if (!cpu_s) return 0;
+    return (cpu_s->rspeed / 100.0 * (pidos_turbo == 2 && load > 100 ? 10000.0 / load : 100) + MHZ / 2) / MHZ;
+}
+
+/* ---------------- what the Pi's core does, for the log ---------------- */
+
+/* cycles and, per cycle or per 1000 instructions: instructions, branches guessed
+   wrong, code and data that were not in the first cache, data not in the second */
+#if defined(__aarch64__) && !defined(__linux__)
+static uint64_t counted[6];
+static void
+count(void)
+{
+    static const uint32_t event[5] = { 0x08, 0x10, 0x01, 0x03, 0x17 };
+    static uint64_t       ticks;
+    static uint32_t       old[5];
+    static int            on;
+    uint64_t              v;
+
+    if (!on) {
+        for (uint64_t i = 0; i < 5; i++) {
+            __asm__ volatile("msr pmselr_el0, %0\n\tisb\n\tmsr pmxevtyper_el0, %1" : : "r"(i), "r"((uint64_t) event[i]));
+        }
+        __asm__ volatile("msr pmccfiltr_el0, xzr\n\tmsr pmcntenset_el0, %0\n\tmsr pmcr_el0, %1\n\tisb" : : "r"(0x8000001Full), "r"(0x47ull));
+        on = 1;
+    }
+    __asm__ volatile("isb\n\tmrs %0, pmccntr_el0" : "=r"(v));
+    counted[0] += v - ticks;
+    ticks = v;
+    for (uint64_t i = 0; i < 5; i++) {
+        __asm__ volatile("msr pmselr_el0, %1\n\tisb\n\tmrs %0, pmxevcntr_el0" : "=r"(v) : "r"(i));
+        counted[i + 1] += (uint32_t) v - old[i];        /* they have 32 bits */
+        old[i] = v;
+    }
+}
+static int
+count_text(char *out, size_t max)
+{
+    static uint64_t last[6];
+    uint64_t        d[6];
+    unsigned        x[5];
+
+    for (int i = 0; i < 6; i++) { d[i] = counted[i] - last[i]; last[i] += d[i]; }
+    if (!d[0] || d[1] < 1000) return 0;
+    x[0] = d[1] * 100 / d[0];
+    for (int i = 1; i < 5; i++) x[i] = d[i + 1] * 100000 / d[1];
+    return snprintf(out, max, "; core: %u Mcycles, %u.%02u instructions each, per 1000: wrong branches %u.%02u, misses code %u.%02u data %u.%02u L2 %u.%02u",
+                    (unsigned) (d[0] / 1000000), x[0] / 100, x[0] % 100, x[1] / 100, x[1] % 100, x[2] / 100, x[2] % 100, x[3] / 100, x[3] % 100, x[4] / 100, x[4] % 100);
+}
+#else
+static void count(void) { }
+static int  count_text(UNUSED(char *out), UNUSED(size_t max)) { return 0; }
+#endif
 
 /* by the PC's thread, after every piece of work */
 void
 turbo_pass(void)
 {
-    static uint64_t     last, idle, waits;
+    static uint64_t     last, idle, waits, skips;
     static run_status_t was;
     static int          calm;                   /* windows before it may go up again */
     uint64_t            now = pidos_micros();
     run_status_t        is;
 
     if (now - last < WINDOW) return;
+    count();
     runctl_status(&is);
-    uint64_t time = now - last, rest = pidos_idle - idle, emu = is.emu_us - was.emu_us, stood = waited - waits;
+    uint64_t time = now - last, rest = pidos_idle - idle, emu = is.emu_us - was.emu_us, stood = waited - waits + skipped - skips;
     int      fine = last && is.state == RUN_RUNNING && was.state == RUN_RUNNING && is.epoch == was.epoch && emu > WINDOW / 20;
     last = now;
     idle = pidos_idle;
     waits = waited;
+    skips = skipped;
     was  = is;
     if (!fine) { calm = 2; return; }            /* the menu was open: the last value stays */
 
@@ -141,7 +223,12 @@ turbo_pass(void)
     if (!pidos_turbo || !cpu_s) return;
 
     uint32_t rated = cpu_f->cpus[cpu_effective].rspeed;
-    double   top   = pidos_turbo == 1 ? rated : HIGHEST, hz = cpu_s->rspeed, want = hz * 95 / (l < 5 ? 5 : l);
+    double   top   = pidos_turbo == 1 ? rated : HIGHEST, hz = cpu_s->rspeed, want = hz * (pidos_turbo == 2 ? 120 : 95) / (l < 5 ? 5 : l);
+    if (pidos_turbo == 2) {                     /* pidos_slice() takes care of what is too much */
+        if (l > 105 && l < 140) return;
+        if (want > hz * 2) want = hz * 2;
+        if (want < hz / 3) want = hz / 3;
+    } else
     if (l > 100) {                              /* too much: down at once */
         calm = 4;
         if (want < hz / 3) want = hz / 3;
@@ -226,7 +313,7 @@ pidos_core_perf(char *out, size_t max)
     if (!us) us = 1;
     if (f < frames) { frames = tris = busy[0] = busy[1] = 0; pixels = 0; }         /* a new card after a reset */
     programs(dos, sizeof dos);
-    n = snprintf(out, max, "PC %d %%, Pi %d %%, %d MHz, Turbo %d, idle %d %%, compiled %u/s", runctl_speed(), load, pidos_core_mhz(), pidos_turbo,
+    n = snprintf(out, max, "PC %d %%, Pi %d %%, %d MHz, Turbo %d, idle %d %%, compiled %u/s", runctl_speed(), pidos_core_load(), pidos_core_mhz(), pidos_turbo,
                  (int) ((i - idle) * 100 / us), (unsigned) ((uint64_t) (c - compiled) * 1000000 / us));
     if (card && n < (int) max)
         n += snprintf(out + n, max - n, "; Voodoo %u.%u pictures/s, %u triangles/s, %u.%u Mpixel/s, painters %u+%u %%, PC waits %d %%",
@@ -235,6 +322,7 @@ pidos_core_perf(char *out, size_t max)
                       (unsigned) ((uint32_t) (px - pixels) / us), (unsigned) ((uint64_t) (uint32_t) (px - pixels) * 10 / us % 10),
                       (unsigned) ((uint64_t) (b[0] - busy[0]) * 100 / us), (unsigned) ((uint64_t) (b[1] - busy[1]) * 100 / us),
                       (int) ((p - passed) * 100 / us));
+    if (n < (int) max) n += count_text(out + n, max - n);
     if (n < (int) max) snprintf(out + n, max - n, "; DOS: %s", dos);
     last = now; idle = i; compiled = c; frames = f; tris = t; pixels = px; busy[0] = b[0]; busy[1] = b[1]; passed = p;
 }

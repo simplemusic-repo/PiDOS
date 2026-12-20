@@ -89,5 +89,8 @@ if quakefx:                                                 # Quake on the Voodo
     folder('/GAMES/QUAKEFX', quakefx)
     put('/GAMES/QUAKEFX.BAT', os.path.join(here, 'quakefx.bat'))
     put('/GAMES/QFX512.BAT', os.path.join(here, 'qfx512.bat'))
+    put('/GAMES/QFXBENCH.BAT', os.path.join(here, 'qfxbench.bat'))
+    put('/GAMES/QUAKEFX/QFXBENCH.CFG', os.path.join(here, 'qfxbench.cfg'))
+    put('/GAMES/QUAKEFX/QFXOWN.BAT', os.path.join(here, 'qfxown.bat'))
 run('mdir', '-i', img, '::/')
 print(f'{out}: {total * 512 // 1024 // 1024} MB, geometry {SPT} {HEADS} {CYLS}')

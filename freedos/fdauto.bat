@@ -13,5 +13,5 @@ ECHO.
 ECHO  PiDOS mit FreeDOS 1.4
 ECHO  Spiele in C:\GAMES: DOOM, DUKE, QUAKE, TURRICAN
 ECHO  Mit Voodoo: QUAKEFX (640x480), QFX512 (512x384), TOMB
-ECHO  BENCH: Benchmarks   PDBENCH: Tempo   VDBENCH: Voodoo   Strg+Esc: Menue
+ECHO  Tempo messen: BENCH, PDBENCH, VDBENCH, QFXBENCH   Strg+Esc: Menue
 ECHO.

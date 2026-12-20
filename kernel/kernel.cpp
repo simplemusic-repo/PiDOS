@@ -495,7 +495,7 @@ void CKernel::MainLoop (void)
 						m_CPUThrottle.GetClockRate () / 1000000, m_CPUThrottle.GetTemperature ());
 			if (nSeconds % 10 == 0 && m_LogBuffer.HasFile () && s_bRunning && !menu_is_open ())
 			{
-				char Text[400];
+				char Text[700];
 				pidos_core_perf (Text, sizeof Text);
 				m_Logger.Write ("speed", LogNotice, "%s", Text);
 				ProfileLog (&m_Logger);

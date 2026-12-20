@@ -1,0 +1,51 @@
+diff --git a/src/cpu/386_dynarec.c b/src/cpu/386_dynarec.c
+index e733262..b97f7fe 100644
+--- a/src/cpu/386_dynarec.c
++++ b/src/cpu/386_dynarec.c
+@@ -1334,6 +1334,10 @@ cpu_irq_drain(void)
+     }
+ }
+ 
++/* PiDOS (core/turbo.c): the Pi was slower than the clock, the time goes on */
++extern int  pidos_turbo;
++extern void pidos_slice(void);
++
+ /* As exec386_dynarec_int_common(): dbg is cpu_debug_regs_486, a constant, and
+    the copy without it carries no debug register test per block. */
+ __attribute__((always_inline)) static inline void
+@@ -1536,6 +1540,8 @@ exec386_dynarec_common(int32_t cycs, const int dbg)
+         }
+ 
+         cycles_main -= (cycles_start - cycles);
++        if (pidos_turbo == 2)
++            pidos_slice();
+     }
+ }
+ 
+diff --git a/src/runctl.c b/src/runctl.c
+index 5c400bb..476bf3b 100644
+--- a/src/runctl.c
++++ b/src/runctl.c
+@@ -621,6 +621,12 @@ runctl_thread_quantum_done(uint32_t us)
+ /* PiDOS: time the guest has spent already, waiting for the Voodoo (core/turbo.c) */
+ int64_t pidos_passed_ns;
+ 
++/* PiDOS: what the PC was behind, and when, as this quantum began (core/turbo.c) */
++int64_t  pidos_debt_ns;
++uint64_t pidos_began_us;
++uint64_t pidos_began_tsc;
++extern uint64_t pidos_micros(void);
++
+ static void
+ idle_hard_reset(void)
+ {
+@@ -671,6 +677,9 @@ runctl_thread_run_loop(void (*pass)(void))
+ #ifdef USE_INSTRUMENT
+             const uint64_t start_ns = plat_get_ns();
+ #endif
++            pidos_debt_ns   = debt_ns;
++            pidos_began_us  = pidos_micros();
++            pidos_began_tsc = tsc;
+             pc_run();
+             automation_quantum();
+             runctl_thread_safe_point(); /* fast forward never idles */
