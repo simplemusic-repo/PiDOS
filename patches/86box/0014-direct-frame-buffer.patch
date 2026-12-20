@@ -1,0 +1,200 @@
+diff --git a/src/mem/mem.c b/src/mem/mem.c
+index ad9ee3d..de57a74 100644
+--- a/src/mem/mem.c
++++ b/src/mem/mem.c
+@@ -759,9 +759,49 @@ flush_read_lookup(void)
+     mem_held_lock_drop();
+ }
+ 
++/* PiDOS: pages of a linear frame buffer that can be written like RAM until the
++   end of the picture (svga_direct_page()). They have their entries in
++   writelookup2[] without taking turns with those of the RAM. */
++#define FB_PAGES 512
++static uint32_t fb_page[FB_PAGES];
++static int      fb_pages = 0;
++
++extern void     svga_writeb_linear(uint32_t addr, uint8_t val, void *priv);
++extern uint8_t *svga_direct_page(uint32_t addr, void *priv);
++
++/* Whoever owns the frame buffer must not find it written behind its back from
++   here on. */
++void
++mem_fb_drop(void)
++{
++    if (!fb_pages)
++        return;
++    while (fb_pages)
++        writelookup2[fb_page[--fb_pages]] = LOOKUP_INV;
++    mmut_hit_w = (uintptr_t) LOOKUP_INV;
++}
++
++/* After a write by the processor to a device, with its translation made. */
++static __inline void
++fb_add(const mem_mapping_t *map, uint32_t virt, uint32_t phys)
++{
++    uint8_t *page;
++
++    if (LIKELY(map->write_b != svga_writeb_linear) || (fb_pages == FB_PAGES) || !is_cpu_thread || cpu_dr_armed || mem_held_num
++        || cpl_override || cpu_state.abrt || ((virt ^ phys) & 0xfff)
++        || (writelookup2[virt >> 12] != (uintptr_t) LOOKUP_INV) || mem_page_lookup(virt >> 12))
++        return;
++    page = svga_direct_page(phys & ~0xfff, map->priv);
++    if (!page)
++        return;
++    writelookup2[virt >> 12] = (uintptr_t) page - (uintptr_t) (virt & ~0xfff);
++    fb_page[fb_pages++]      = virt >> 12;
++}
++
+ static void
+ flush_write_lookup(void)
+ {
++    mem_fb_drop();
+     mem_dev_clear(1);
+     mem_ap_clear();
+     writelookup_ring0_num = 0;
+@@ -870,6 +910,7 @@ void
+ flushmmucache_ring3(void)
+ {
+     MMU_NEW_EPOCH();
++    mem_fb_drop();
+     mem_dev_clear(0);
+     mem_dev_clear(1);
+     mmut_hit_r  = (uintptr_t) LOOKUP_INV;
+@@ -1856,7 +1897,10 @@ writemembl(uint32_t addr, uint8_t val)
+ 
+     map = write_mapping[addr >> MEM_GRANULARITY_BITS];
+     if (map && map->write_b)
++    {
+         map->write_b(addr, val, map->priv);
++        fb_add(map, mem_logical_addr, addr);
++    }
+ }
+ 
+ /* The physical address of an aligned access whose translate step walked
+@@ -2201,6 +2245,7 @@ writememwl(uint32_t addr, uint16_t val)
+         map->write_w(addr, val, map->priv);
+         if ((map->flags & MEM_MAPPING_EXTERNAL) && (cr0 >> 31) && agpgart_is_aperture(map))
+             mem_ap_fill(va, 0);
++        fb_add(map, va, addr);
+         return;
+     }
+ 
+@@ -2534,6 +2579,7 @@ writememll(uint32_t addr, uint32_t val)
+         map->write_l(addr, val, map->priv);
+         if ((map->flags & MEM_MAPPING_EXTERNAL) && (cr0 >> 31) && agpgart_is_aperture(map))
+             mem_ap_fill(va, 0);
++        fb_add(map, va, addr);
+         return;
+     }
+     if (map && map->write_w) {
+diff --git a/src/video/vid_bochs_vbe.c b/src/video/vid_bochs_vbe.c
+index 4d3ed40..5c95f49 100644
+--- a/src/video/vid_bochs_vbe.c
++++ b/src/video/vid_bochs_vbe.c
+@@ -448,6 +448,10 @@ bochs_vbe_outw(const uint16_t addr, const uint16_t val, void *priv)
+ {
+     bochs_vbe_t  *dev  = (bochs_vbe_t *) priv;
+ 
++    extern void   svga_direct_end(svga_t *svga);
++
++    if (addr != 0x1ce)
++        svga_direct_end(&dev->svga);
+     if (addr == 0x1ce)
+         dev->vbe_index = val;
+     else if ((addr == 0x1cf) || (addr == 0x1d0))  switch (dev->vbe_index) {
+@@ -843,6 +847,9 @@ bochs_vbe_init(const device_t *info)
+ 
+     video_inform_card(&dev->svga.timing, &timing_bochs, VIDEO_FLAG_TYPE_SPECIAL, video_monitor_pending);
+ 
++    extern svga_t *svga_direct;
++
++    svga_direct = &dev->svga;
+     svga_init(info, &dev->svga, dev, dev->vram_size,
+               bochs_vbe_recalctimings,
+               bochs_vbe_in, bochs_vbe_out,
+diff --git a/src/video/vid_svga.c b/src/video/vid_svga.c
+index e8462ce..31dab81 100644
+--- a/src/video/vid_svga.c
++++ b/src/video/vid_svga.c
+@@ -193,6 +193,43 @@ svga_set_override(svga_t *svga, int val)
+ #endif
+ }
+ 
++/* PiDOS: the card whose linear frame buffer the processor may write without
++   coming through svga_writeb_linear() and the like, once it has written to a
++   page; the Bochs card's, which nothing but svga_out() and its own ports
++   changes. Such a page counts as written to up to the end of the picture. */
++svga_t      *svga_direct = NULL;
++static int   svga_direct_pages[512];
++static int   svga_direct_nr;
++extern void  mem_fb_drop(void);
++
++void
++svga_direct_end(svga_t *svga)
++{
++    if (svga != svga_direct)
++        return;
++    for (int c = 0; c < svga_direct_nr; c++)
++        svga->changedvram[svga_direct_pages[c]] = svga->monitor->mon_changeframecount;
++    svga_direct_nr = 0;
++    mem_fb_drop();
++}
++
++uint8_t *
++svga_direct_page(uint32_t addr, void *priv)
++{
++    svga_t *svga = (svga_t *) priv;
++
++    if ((svga != svga_direct) || !svga->fast || svga->translate_address || (svga_direct_nr == 512)
++        || video_timing_get(&svga->timing)->write_b || video_timing_get(&svga->timing)->write_l)
++        return NULL;
++    addr &= svga->decode_mask;
++    if ((addr + 0x1000) > svga->vram_max)
++        return NULL;
++    addr &= svga->vram_mask;
++    svga->changedvram[addr >> 12]       = svga->monitor->mon_changeframecount;
++    svga_direct_pages[svga_direct_nr++] = addr >> 12;
++    return &svga->vram[addr];
++}
++
+ void
+ svga_out(uint16_t addr, uint8_t val, void *priv)
+ {
+@@ -208,6 +245,11 @@ svga_out(uint16_t addr, uint8_t val, void *priv)
+             return;
+     }
+ 
++    /* Planes and latches: these decide whether the memory can be written
++       directly */
++    if ((addr == 0x3c5) || (addr == 0x3cf))
++        svga_direct_end(svga);
++
+     switch (addr) {
+         case 0x2ea:
+             if (dev->dac_mask != val)
+@@ -821,6 +863,7 @@ svga_vert_int_active(const svga_t *svga)
+ void
+ svga_recalctimings(svga_t *svga)
+ {
++    svga_direct_end(svga);
+     ibm8514_t       *dev = (ibm8514_t *) svga->dev8514;
+     xga_t           *xga = (xga_t *) svga->xga;
+     uint8_t          set_timer = 0;
+@@ -1912,6 +1955,7 @@ svga_poll(void *priv)
+ 
+             svga->blink = (svga->blink + 1) & 0x7f;
+ 
++            svga_direct_end(svga);
+             for (x = 0; x < ((svga->vram_mask + 1) >> 12); x++) {
+                 if (svga->changedvram[x])
+                     svga->changedvram[x]--;
+@@ -2129,6 +2173,9 @@ svga_init(const device_t *info, svga_t *svga, void *priv, int memsize,
+ void
+ svga_close(svga_t *svga)
+ {
++    svga_direct_end(svga);
++    if (svga == svga_direct)
++        svga_direct = NULL;
+     pidos_lines_forget(svga);
+     free(svga->changedvram);
+     free(svga->vram);

@@ -141,13 +141,13 @@ turbo_pass(void)
     if (!pidos_turbo || !cpu_s) return;
 
     uint32_t rated = cpu_f->cpus[cpu_effective].rspeed;
-    double   top   = pidos_turbo == 1 ? rated : HIGHEST, hz = cpu_s->rspeed, want = hz * 93 / (l < 5 ? 5 : l);
-    if (l > 98) {                               /* too much: down at once */
-        calm = 8;
+    double   top   = pidos_turbo == 1 ? rated : HIGHEST, hz = cpu_s->rspeed, want = hz * 95 / (l < 5 ? 5 : l);
+    if (l > 100) {                              /* too much: down at once */
+        calm = 4;
         if (want < hz / 3) want = hz / 3;
-    } else if (l < 86) {                        /* room: up, step by step */
+    } else if (l < 91) {                        /* room: up, step by step */
         if (calm) { calm--; return; }
-        if (want > hz * 1.25) want = hz * 1.25;
+        if (want > hz * 1.5) want = hz * 1.5;
     } else return;
     if (want < LOWEST) want = LOWEST;
     if (want >= top) {
