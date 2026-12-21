@@ -1,0 +1,28 @@
+diff --git a/src/video/vid_bochs_vbe.c b/src/video/vid_bochs_vbe.c
+index 5c95f49..752e68f 100644
+--- a/src/video/vid_bochs_vbe.c
++++ b/src/video/vid_bochs_vbe.c
+@@ -301,8 +301,21 @@ bochs_vbe_recalctimings(svga_t* svga)
+         /* Logic would dictate that offsets are 0-based, not 1-based. */
+         if (dev->vbe_regs[VBE_DISPI_INDEX_X_OFFSET] >= VBE_DISPI_MAX_XRES)
+             dev->vbe_regs[VBE_DISPI_INDEX_X_OFFSET] = (VBE_DISPI_MAX_XRES - 1);
+-        if (dev->vbe_regs[VBE_DISPI_INDEX_Y_OFFSET] >= VBE_DISPI_MAX_YRES)
+-            dev->vbe_regs[VBE_DISPI_INDEX_Y_OFFSET] = (VBE_DISPI_MAX_YRES - 1);
++        /* PiDOS: the y offset may reach as far as video memory does (page flipping
++           over many pages, Duke 3D in 800x600 uses 8), not only 2047 lines. */
++        {
++            const uint32_t bpp_   = dev->vbe_regs[VBE_DISPI_INDEX_BPP];
++            const uint32_t vwidth = dev->vbe_regs[VBE_DISPI_INDEX_VIRT_WIDTH] ? dev->vbe_regs[VBE_DISPI_INDEX_VIRT_WIDTH] : 1;
++            uint32_t vheight;
++            if (bpp_ == 4)
++                vheight = (svga->vram_max * 2) / vwidth;
++            else
++                vheight = (svga->vram_max / ((bpp_ == 15) ? 2 : ((bpp_ >= 8) ? (bpp_ / 8) : 1))) / vwidth;
++            if (vheight < 1)
++                vheight = 1;
++            if (dev->vbe_regs[VBE_DISPI_INDEX_Y_OFFSET] >= vheight)
++                dev->vbe_regs[VBE_DISPI_INDEX_Y_OFFSET] = vheight - 1;
++        }
+ 
+         if (dev->vbe_regs[VBE_DISPI_INDEX_YRES] == 0)
+             dev->vbe_regs[VBE_DISPI_INDEX_YRES] = 1;
