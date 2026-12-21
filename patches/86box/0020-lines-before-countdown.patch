@@ -1,0 +1,15 @@
+diff --git a/src/video/vid_svga.c b/src/video/vid_svga.c
+index 40deecd..b0f41b5 100644
+--- a/src/video/vid_svga.c
++++ b/src/video/vid_svga.c
+@@ -1955,6 +1955,10 @@ svga_poll(void *priv)
+ 
+             svga->blink = (svga->blink + 1) & 0x7f;
+ 
++            /* PiDOS: the lines still queued for core/lines.c read changedvram[]
++               when they are painted; counted down before that, a page changed
++               in the picture before would be left out and its old lines stay */
++            pidos_lines_finish();
+             svga_direct_end(svga);
+             for (x = 0; x < ((svga->vram_mask + 1) >> 12); x++) {
+                 if (svga->changedvram[x])

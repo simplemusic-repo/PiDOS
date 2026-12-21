@@ -24,10 +24,20 @@
 static void
 blit(int x, int y, int w, int h, monitor_t *monitor)
 {
-    bitmap_t *b = monitor->target_buffer;
+    static int last_w, last_h, shown;
+    bitmap_t  *b = monitor->target_buffer;
 
-    if (x >= 0 && y >= 0 && w > 0 && h > 0 && w <= 2048 && h <= 2048 && b)
-        pidos_picture(&b->line[y][x], (unsigned) (b->line[y + 1] - b->line[y]), w, h);
+    if (x >= 0 && y >= 0 && w > 0 && h > 0 && w <= 2048 && h <= 2048 && b) {
+        /* the first picture at another size is mostly one the mode changed in
+           the middle of: the lines above are still the old mode. A monitor
+           stays dark then, so this one is left out; not if sizes keep changing */
+        int skip = (w != last_w || h != last_h) && (shown >= 10);
+        shown = (w != last_w || h != last_h) ? 0 : shown + 1;
+        last_w = w;
+        last_h = h;
+        if (!skip)
+            pidos_picture(&b->line[y][x], (unsigned) (b->line[y + 1] - b->line[y]), w, h);
+    }
     video_blit_complete_monitor(monitor);
 }
 
