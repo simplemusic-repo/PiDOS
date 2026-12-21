@@ -166,7 +166,7 @@ void *thread_create_named (void (*pFunction) (void *), void *pParam, const char 
 	unsigned nCore = 2 + (s_nNext++ & 1);
 	// the lines of the video card apart from the work that takes long at a time
 	if (!strcmp (pName, "svga_lines") || !strcmp (pName, "ide-read")) nCore = 3;
-	if (!strcmp (pName, "blit_thread") || !strcmp (pName, "snd_worker")) nCore = 2;
+	if (!strcmp (pName, "blit_thread") || !strcmp (pName, "snd_worker") || !strcmp (pName, "voodoo_lines")) nCore = 2;
 	// the Voodoo: each painter has its core, the one that reads the commands is
 	// beside the painter that has no sound to share with
 	if (!strcmp (pName, "voodoo_render_thread_1")) nCore = 2;

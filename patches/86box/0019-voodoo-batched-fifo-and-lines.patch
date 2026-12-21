@@ -1,0 +1,274 @@
+diff --git a/src/include/86box/vid_voodoo_common.h b/src/include/86box/vid_voodoo_common.h
+index 2907b3b..2d67845 100644
+--- a/src/include/86box/vid_voodoo_common.h
++++ b/src/include/86box/vid_voodoo_common.h
+@@ -447,6 +447,11 @@ typedef struct voodoo_t {
+     /* PiDOS: each index on a cache line of its own. One core moves one, another
+        core the other, once for every dword written to the card. */
+     fifo_entry_t fifo[FIFO_SIZE];
++    /* PiDOS: entries the CPU thread has put in but not yet shown in
++       fifo_write_idx (voodoo_push(), voodoo_publish()), on a line the FIFO
++       thread does not read */
++    uint8_t      fifo_pad_p[128];
++    int          fifo_pushed;
+     uint8_t      fifo_pad0[128];
+     ATOMIC_INT   fifo_read_idx;
+     uint8_t      fifo_pad1[124];
+@@ -798,6 +803,19 @@ typedef struct voodoo_t {
+     struct monitor_t *monitor;
+ } voodoo_t;
+ 
++/* PiDOS: the CPU thread shows the FIFO thread what it has put in so far. Only
++   on the CPU thread, before anything there looks at the FIFO or waits for it. */
++static inline void
++voodoo_publish(voodoo_t *voodoo)
++{
++    if (voodoo->fifo_pushed) {
++        atomic_store_explicit(&voodoo->fifo_write_idx,
++                              (int) ((uint32_t) atomic_load_explicit(&voodoo->fifo_write_idx, memory_order_relaxed) + (uint32_t) voodoo->fifo_pushed),
++                              memory_order_release);
++        voodoo->fifo_pushed = 0;
++    }
++}
++
+ static inline int
+ voodoo_fifo_empty(const voodoo_t *voodoo)
+ {
+diff --git a/src/include/86box/vid_voodoo_display.h b/src/include/86box/vid_voodoo_display.h
+index 35df415..f38ad41 100644
+--- a/src/include/86box/vid_voodoo_display.h
++++ b/src/include/86box/vid_voodoo_display.h
+@@ -23,4 +23,6 @@ void voodoo_generate_filter_v2(voodoo_t *voodoo);
+ void voodoo_threshold_check(voodoo_t *voodoo);
+ void voodoo_callback(void *priv);
+ 
++void voodoo_lines_finish(void);  /* PiDOS: the queued lines are in the picture */
++
+ #endif /*VIDEO_VOODOO_DISPLAY_H*/
+diff --git a/src/video/vid_voodoo.c b/src/video/vid_voodoo.c
+index 9b9c5f7..1fa6ed9 100644
+--- a/src/video/vid_voodoo.c
++++ b/src/video/vid_voodoo.c
+@@ -221,6 +221,8 @@ voodoo_readw(uint32_t addr, void *priv)
+ {
+     voodoo_t *voodoo = (voodoo_t *) priv;
+ 
++    voodoo_publish(voodoo);
++
+     addr &= 0xffffff;
+ 
+     if (!pidos_turbo)
+@@ -316,6 +318,7 @@ voodoo_readl(uint32_t addr, void *priv)
+     voodoo_t *voodoo = (voodoo_t *) priv;
+     uint32_t  temp   = 0xffffffff;
+     int       fifo_size;
++    voodoo_publish(voodoo);
+     voodoo->rd_count++;
+     addr &= 0xffffff;
+ 
+@@ -649,6 +652,7 @@ static void
+ voodoo_writew(uint32_t addr, uint16_t val, void *priv)
+ {
+     voodoo_t *voodoo = (voodoo_t *) priv;
++    voodoo_publish(voodoo);
+     voodoo->wr_count++;
+     addr &= 0xffffff;
+ 
+@@ -728,7 +732,7 @@ static const uint8_t voodoo_reg_special[256] = {
+ static __inline int
+ voodoo_push(voodoo_t *voodoo, uint32_t addr, uint32_t val)
+ {
+-    const int idx = atomic_load_explicit(&voodoo->fifo_write_idx, memory_order_relaxed);
++    const int idx = (int) ((uint32_t) atomic_load_explicit(&voodoo->fifo_write_idx, memory_order_relaxed) + (uint32_t) voodoo->fifo_pushed);
+     uint32_t  type;
+ 
+     addr &= 0xffffff;
+@@ -757,7 +761,10 @@ voodoo_push(voodoo_t *voodoo, uint32_t addr, uint32_t val)
+     fifo->val        = val;
+     fifo->addr_type  = addr | type;
+     fifo->target_buf = VOODOO_BUF_NONE;
+-    atomic_store_explicit(&voodoo->fifo_write_idx, (int) ((uint32_t) idx + 1), memory_order_release);
++    /* shown to the FIFO thread eight at a time: its index line then moves
++       between the cores once for eight writes, not for every one */
++    if (++voodoo->fifo_pushed >= 8)
++        voodoo_publish(voodoo);
+     if (voodoo->cmd_status & (1 << 24))
+         voodoo->cmd_status &= ~(1 << 24);
+     return 1;
+@@ -786,6 +793,7 @@ voodoo_writel(uint32_t addr, uint32_t val, void *priv)
+ 
+     if (voodoo_push(voodoo, addr, val))
+         return;
++    voodoo_publish(voodoo);
+ 
+     voodoo->wr_count++;
+ 
+@@ -1806,6 +1814,7 @@ voodoo_init(const device_t *info)
+ void
+ voodoo_card_close(voodoo_t *voodoo)
+ {
++    voodoo_lines_finish();
+     voodoo->fifo_thread_run = 0;
+     thread_set_event(voodoo->wake_fifo_thread);
+     thread_wait(voodoo->fifo_thread);
+diff --git a/src/video/vid_voodoo_display.c b/src/video/vid_voodoo_display.c
+index c124afe..bfd9c8a 100644
+--- a/src/video/vid_voodoo_display.c
++++ b/src/video/vid_voodoo_display.c
+@@ -21,6 +21,7 @@
+ #include <stddef.h>
+ #include <wchar.h>
+ #include <math.h>
++#include <stdatomic.h>
+ #define HAVE_STDARG_H
+ #if defined(__aarch64__)
+ #    include <arm_neon.h>
+@@ -572,6 +573,85 @@ voodoo_doblit(voodoo_t *voodoo, int dirty)
+ 
+ int pidos_voodoo_rate; /* PiDOS: pictures per 1000 s while the monitor shows the Voodoo, else 0 */
+ 
++/* PiDOS: the lines of the picture go from 16 to 32 bits on another core
++   (thread "voodoo_lines"). voodoo_callback() on the PC's core only queues
++   them; before the picture is handed on at its end the queue is empty, the PC
++   painting along instead of waiting. A full queue: the PC paints the line. */
++#define VLINES 2048                     /* a power of two, more than a picture has */
++typedef struct {
++    uint32_t       *p;
++    const uint16_t *src;
++    const voodoo_t *voodoo;
++    int             w;
++} vline_t;
++static vline_t          vlines[VLINES];
++static _Atomic uint32_t vhead, vtail;
++static atomic_flag      vpainting = ATOMIC_FLAG_INIT;
++static _Atomic int      vasleep;
++static event_t         *vwake;
++static thread_t        *vpainter;
++
++static int
++vlines_some(int max)
++{
++    int n = 0;
++
++    if (atomic_flag_test_and_set_explicit(&vpainting, memory_order_acquire))
++        return 0;
++    uint32_t t = atomic_load_explicit(&vtail, memory_order_relaxed);
++    while ((n < max) && (t != atomic_load_explicit(&vhead, memory_order_acquire))) {
++        const vline_t *l = &vlines[t & (VLINES - 1)];
++        voodoo_line_16to32(l->voodoo, l->p, l->src, l->w);
++        atomic_store_explicit(&vtail, ++t, memory_order_release);
++        n++;
++    }
++    atomic_flag_clear_explicit(&vpainting, memory_order_release);
++    return n;
++}
++
++static void
++vlines_thread(UNUSED(void *priv))
++{
++    for (;;) {
++        while (vlines_some(16))
++            ;
++        thread_reset_event(vwake);
++        atomic_store(&vasleep, 1);
++        if (atomic_load(&vtail) == atomic_load(&vhead))
++            thread_wait_event(vwake, -1);
++        atomic_store(&vasleep, 0);
++    }
++}
++
++/* all queued lines are in the picture */
++void
++voodoo_lines_finish(void)
++{
++    while (atomic_load_explicit(&vtail, memory_order_acquire) != atomic_load_explicit(&vhead, memory_order_relaxed))
++        if (!vlines_some(VLINES))
++            ;                           /* the other core is at it: its few lines */
++}
++
++static void
++vlines_put(const voodoo_t *voodoo, uint32_t *p, const uint16_t *src, int w)
++{
++    uint32_t h = atomic_load_explicit(&vhead, memory_order_relaxed);
++
++    if (!vpainter) {
++        vwake    = thread_create_event();
++        vpainter = thread_create_named(vlines_thread, NULL, "voodoo_lines");
++    }
++    if (!vpainter || ((h - atomic_load_explicit(&vtail, memory_order_acquire)) >= VLINES)) {
++        voodoo_lines_finish();
++        voodoo_line_16to32(voodoo, p, src, w);
++        return;
++    }
++    vlines[h & (VLINES - 1)] = (vline_t) { p, src, voodoo, w };
++    atomic_store_explicit(&vhead, h + 1, memory_order_release);
++    if (((h & 15) == 15) && atomic_load(&vasleep))
++        thread_set_event(vwake);
++}
++
+ void
+ voodoo_callback(void *priv)
+ {
+@@ -580,6 +660,8 @@ voodoo_callback(void *priv)
+     int              v_y_add = (monitor->mon_overscan_y >> 1);
+     int              v_x_add = (monitor->mon_overscan_x >> 1);
+ 
++    voodoo_publish(voodoo);    /* PiDOS: at the latest every line */
++
+     if (voodoo->fbiInit0 & FBIINIT0_VGA_PASS) {
+         if (voodoo->line < voodoo->v_disp) {
+             voodoo_t *draw_voodoo;
+@@ -632,7 +714,7 @@ voodoo_callback(void *priv)
+                         p[x] = (voodoo->clutData256[fil[x * 3]].b << 0 | voodoo->clutData256[fil[x * 3 + 1]].g << 8 | voodoo->clutData256[fil[x * 3 + 2]].r << 16);
+                     }
+                 } else {
+-                    voodoo_line_16to32(draw_voodoo, p, src, voodoo->h_disp);
++                    vlines_put(draw_voodoo, p, src, voodoo->h_disp);
+                 }
+ 
+                 /* Draw right overscan. */
+@@ -712,6 +794,7 @@ skip_draw:
+             }
+             thread_release_mutex(voodoo->force_blit_mutex);
+ 
++            voodoo_lines_finish();
+             if (!voodoo->svga) {
+                 if (voodoo->override)
+                     voodoo_doblit(voodoo, voodoo->dirty_line_high > voodoo->dirty_line_low || force_blit);
+diff --git a/src/video/vid_voodoo_fifo.c b/src/video/vid_voodoo_fifo.c
+index 5137886..d9db52f 100644
+--- a/src/video/vid_voodoo_fifo.c
++++ b/src/video/vid_voodoo_fifo.c
+@@ -176,6 +176,8 @@ voodoo_wake_timer(void *priv)
+ {
+     voodoo_t *voodoo = (voodoo_t *) priv;
+ 
++    voodoo_publish(voodoo);
++
+     thread_set_event(voodoo->wake_fifo_thread); /*Wake up FIFO thread if moving from idle*/
+ }
+ 
+@@ -187,11 +189,13 @@ void
+ voodoo_queue_command(voodoo_t *voodoo, uint32_t addr_type, uint32_t val)
+ {
+     uint64_t      since = 0;
+-    fifo_entry_t *fifo = &voodoo->fifo[voodoo->fifo_write_idx & FIFO_MASK];
++    fifo_entry_t *fifo;
+     uint64_t      fifo_wait_start = 0;
+     uint64_t      fifo_wait_spins = 0;
+     int           fifo_wait_active = 0;
+ 
++    voodoo_publish(voodoo);
++    fifo = &voodoo->fifo[voodoo->fifo_write_idx & FIFO_MASK];
+     while (FIFO_FULL) {
+         if (!since)
+             since = pidos_micros();
+@@ -364,6 +368,8 @@ voodoo_flush(voodoo_t *voodoo)
+ {
+     uint64_t since = pidos_micros();
+ 
++    voodoo_publish(voodoo);
++
+     voodoo->flush = 1;
+     if (voodoo->swap_pending)
+         thread_set_event(voodoo->wake_fifo_thread);
