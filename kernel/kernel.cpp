@@ -297,7 +297,7 @@ int CKernel::Rates (void)
 bool CKernel::SetRate (void)
 {
 	static char Text[1024];
-	if (options.rate == RATE_AUTO) strcpy (Text, "# PiDOS, Bildfrequenz: Auto\n");	// as in the image
+	if (options.rate == RATE_AUTO) strcpy (Text, "# PiDOS, picture rate: Auto\n");	// as in the image
 	else if (!m_Display.RateLines (options.rate, Text, sizeof Text)) return false;
 	return StorageHDMI (Text);
 }
