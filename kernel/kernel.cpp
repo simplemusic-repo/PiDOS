@@ -65,7 +65,7 @@ void CKernel::ShowLog (const char *pTitle)
 
 void CKernel::Panic (void)
 {
-	s_pThis->ShowLog ("PiDOS " PIDOS_VERSION " - FEHLER, bitte diesen Bildschirm fotografieren");
+	s_pThis->ShowLog (options.language ? "PiDOS " PIDOS_VERSION " - ERROR, please take a photo of this screen" : "PiDOS " PIDOS_VERSION " - FEHLER, bitte diesen Bildschirm fotografieren");
 }
 
 boolean CKernel::Initialize (void)
@@ -340,20 +340,33 @@ void CKernel::CheckRate (void)
 	if (options.rate == RATE_AUTO && SetRate ()) RestartPi ();
 }
 
-// once a second: the monitor takes the rate of the PC, as soon as that has settled
+// The monitor takes the rate of the PC as soon as that has settled. While a new
+// rate waits, the monitor stays black: a game that ends shows DOS only once the
+// monitor runs at the rate of DOS.
 void CKernel::FollowRate (void)
 {
-	static unsigned s_nSeen, s_nSet;
-	static bool s_bNever;
-	if (s_bNever || menu_is_open ()) return;
+	static unsigned s_nSeen, s_nSet, s_nNow, s_nLast, s_nSince, s_nHeld;
+	static bool s_bNever, s_bFirst = true;
+	unsigned t = m_Timer.GetClockTicks ();
+	if (s_bNever || t - s_nLast < 20000) return;		// every 20 ms
+	s_nLast = t;
+	if (menu_is_open ()) { s_nHeld = 0; m_Display.Hold (false); return; }
 	unsigned nRate = options.follow && options.ratetest == 0 ? pidos_core_refresh () : 0;
 	if (nRate && !m_Display.CanShow (nRate)) nRate = 0;
-	bool bSettled = nRate == s_nSeen;
-	s_nSeen = nRate;
-	if (!bSettled || nRate == s_nSet) return;
+	if (nRate != s_nSeen) { s_nSeen = nRate; s_nSince = t; }
+	if (nRate == s_nSet) { if (s_nHeld) { s_nHeld = 0; m_Display.Hold (false); } return; }
+	// what the monitor would run at; it is never faster than at the start
+	unsigned nBase = m_Display.BaseRate (), nWant = !nRate || nRate >= nBase ? nBase : nRate;
+	bool bChange = !s_bFirst && s_nNow > 1 && (nWant + nWant / 100 < s_nNow || nWant > s_nNow + s_nNow / 100);
+	if (bChange && !s_nHeld) { s_nHeld = t | 1; m_Display.Hold (true); }
+	if (s_nHeld && t - s_nHeld > 3000000) { s_nHeld = 0; m_Display.Hold (false); }	// never settles: show it
+	if (t - s_nSince < (s_bFirst ? 1500000u : 300000u)) return;
+	s_bFirst = false;
 	unsigned nNew = m_Display.Follow (nRate);
+	if (s_nHeld) { s_nHeld = 0; m_Display.Hold (false); }
 	if (!nNew) { s_bNever = true; return; }
 	s_nSet = nRate;
+	s_nNow = nNew;
 	// no question: a monitor that does not take it is what "follow the PC" in the menu is there for
 }
 
@@ -396,7 +409,7 @@ void CKernel::StartPC (void *)
 	// the C++ parts of the core have been set up by Circle already
 	if (!pidos_core_init ())
 	{
-		pidos_message (1, "PiDOS", "Der PC startet nicht. Fehlen Dateien im Ordner roms?");
+		pidos_message (1, "PiDOS", options.language ? "The PC does not start. Are files missing in the folder roms?" : "Der PC startet nicht. Fehlen Dateien im Ordner roms?");
 		return;
 	}
 	s_bRunning = true;
@@ -415,8 +428,8 @@ void CKernel::MainLoop (void)
 	TStorageProgress *pProgress = [] (const char *pText) { s_pThis->m_Display.Status (pText); };
 	if (!m_EMMC.Initialize () || !StorageInit (&m_EMMC, m_EMMC.GetSize (), pProgress))
 	{
-		Message ("Fehler", "Die SD-Karte läßt sich nicht benutzen.\n\n"
-			 "Bitte das Image neu schreiben oder\neine andere Karte versuchen.");
+		Message ("Error / Fehler", "The SD card cannot be used.\nWrite the image again or try another card.\n\n"
+			 "Die SD-Karte läßt sich nicht benutzen.\nBitte das Image neu schreiben oder\neine andere Karte versuchen.");
 		return;
 	}
 	m_LogBuffer.EnableFile ();
@@ -433,7 +446,7 @@ void CKernel::MainLoop (void)
 	ThreadsStartPC (StartPC);
 	if (!CMultiCoreSupport::Initialize ())
 	{
-		Message ("Fehler", "Die Prozessorkerne starten nicht.");
+		Message ("Error / Fehler", "The processor cores do not start.\nDie Prozessorkerne starten nicht.");
 		return;
 	}
 
@@ -461,6 +474,7 @@ void CKernel::MainLoop (void)
 		}
 		else if (bMenu) { bMenu = false; m_Display.Redraw (); }
 		else if (!s_bMessage && !s_bFatal) m_Display.Update ();
+		if (s_bRunning && bFollow && nSeconds >= 3) FollowRate ();
 		if (s_bOff) { m_Timer.MsDelay (500); PowerOff (); }
 		if (s_bMessage)
 		{
@@ -471,10 +485,11 @@ void CKernel::MainLoop (void)
 		if (m_Timer.GetTicks () - nLast >= HZ)
 		{
 			nLast += HZ;
-			if (m_Display.IsSplash () && !s_bFatal && nSeconds == 25) ShowLog ("PiDOS " PIDOS_VERSION " - der PC zeigt kein Bild");
+			if (m_Display.IsSplash () && !s_bFatal && nSeconds == 25) ShowLog (options.language ? "PiDOS " PIDOS_VERSION " - the PC shows no picture" : "PiDOS " PIDOS_VERSION " - der PC zeigt kein Bild");
 			bSecond = true;
-			if (options.ratetest == 2 && !bAsked && s_bRunning && nSeconds >= 2 && !menu_is_open ()) { bAsked = true; menu_ask_rate (); }
-			if (s_bRunning && nSeconds >= 3 && bFollow) FollowRate ();
+			// no question: a picture for 20 seconds says the new rate is right;
+			// switched off before that, the next start goes back to Auto (CheckRate)
+			if (options.ratetest == 2 && !bAsked && s_bRunning && nSeconds >= 20) { bAsked = true; options.ratetest = 0; options_save (); }
 			m_CPUThrottle.Update ();
 			if (!bMenu)
 			{

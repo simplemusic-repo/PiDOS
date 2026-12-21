@@ -70,7 +70,7 @@ static bool GetPanel (const u8 *b, unsigned *pWidth, unsigned *pHeight)
 }
 
 CDisplayPC::CDisplayPC (void)
-:	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_nBlink (0), m_nCornerOld (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
+:	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_bHold (false), m_nBlink (0), m_nCornerOld (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
 	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nSignalWidth (0), m_nSignalHeight (0), m_nBlocks (0), m_nPage (0), m_nPages (0), m_nBaseRate (0), m_nBaseGap (0), m_nLineLength (0)
 {
 	m_Corner[0] = m_Status[0] = 0;
@@ -412,8 +412,17 @@ void CDisplayPC::SetCorner (const char *pText)
 	Redraw ();
 }
 
+void CDisplayPC::Hold (bool bHold)
+{
+	if (bHold == m_bHold) return;
+	m_bHold = bHold;
+	if (bHold && !m_bSplash) memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
+	else Redraw ();
+}
+
 void CDisplayPC::Redraw (void)
 {
+	if (m_bHold) return;
 	const TPicture *p = s_Picture[s_nRead];
 	if (m_nShown && p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h);
 }
@@ -433,6 +442,7 @@ void CDisplayPC::Update (void)
 		if (i == n) return;
 		m_bSplash = false;
 	}
+	if (m_bHold) return;
 	if (p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h);
 	t = CTimer::GetClockTicks () - t;
 	if (t > m_nMaxUs) m_nMaxUs = t;

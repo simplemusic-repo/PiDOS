@@ -21,6 +21,7 @@ public:
 	void Update (void);			// core 0: shows a new picture if there is one
 	void Show (const u32 *pPixels, unsigned w, unsigned h);	// at once, instead of the PC
 	void Redraw (void);			// the last picture of the PC again
+	void Hold (bool bHold);			// black instead of the PC, while the monitor changes its rate
 	void SetCorner (const char *pText);	// up to 5 lines of 12 characters at the top right
 	void Text (const char *pTitle, const char *pText);	// full screen message
 
@@ -49,6 +50,7 @@ private:
 	void FillSplash (unsigned x, unsigned y, unsigned w, unsigned h, u32 nColor);
 
 	volatile bool m_bSplash;
+	bool m_bHold;
 	unsigned m_nBlink;
 	char m_Status[64];
 	CBcmFrameBuffer *m_pFrameBuffer;

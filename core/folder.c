@@ -19,6 +19,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include "menu.h"
 #include <unistd.h>
 #include <86box/86box.h>
 #include <86box/plat.h>
@@ -655,7 +656,7 @@ update(disk_t *d, int force)
         for (int i = 0; i < written; i++) if (t.node[i].write) { tmp_path(d, i, tmp, sizeof tmp); unlink(tmp); }
         if (ok < 0 && !d->complained) {
             d->complained = 1;
-            pidos_message(0, "Ordner als Festplatte", "Die Dateien lassen sich nicht in den Ordner\nschreiben. Ist die Karte voll?");
+            pidos_message(0, options.language ? "Folder as hard disk" : "Ordner als Festplatte", options.language ? "The files cannot be written into the folder.\nIs the card full?" : "Die Dateien lassen sich nicht in den Ordner\nschreiben. Ist die Karte voll?");
         }
         ok = 0;
         goto out;

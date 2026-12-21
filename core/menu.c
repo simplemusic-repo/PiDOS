@@ -22,7 +22,7 @@
 #endif
 
 extern const unsigned char pidos_font[256 * 16];
-pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0, RATE_AUTO, 0, 1, 0, 0, 0, 1, 0, 1,
+pidos_options options = { 1, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 1, RATE_AUTO, 0, 1, 0, 0, 0, 1, 0, 1,
     { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 } };                    /* as in pad.c */
 
 #define T(de, en) (options.language ? (en) : (de))
@@ -35,7 +35,7 @@ pidos_options options = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0, RATE_AUTO, 0, 
 #define COLS   80
 #define ROWS   30
 
-static const pidos_options defaults = { 0, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 0, RATE_AUTO, 0, 1, 0, 0, 0, 1, 0, 1,
+static const pidos_options defaults = { 1, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 1, RATE_AUTO, 0, 1, 0, 0, 0, 1, 0, 1,
     { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 } };                    /* as in pad.c */
 
 /* ---------------- sys/pidos.ini ---------------- */
