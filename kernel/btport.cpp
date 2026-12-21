@@ -79,7 +79,7 @@ void PadsUpdate (CDeviceNameService &rNames)
 			s_bNew[i] = true;
 			p->RegisterRemovedHandler ([] (CDevice *, void *pIndex) { s_pPad[(uintptr) pIndex] = nullptr; s_bNew[(uintptr) pIndex] = true; }, (void *) (uintptr) i);
 			p->RegisterStatusHandler ([] (unsigned n, const TGamePadState *pState) { if (n < 4) { s_State[n] = *pState; s_bNew[n] = true; } });
-			CLogger::Get ()->Write ("pad", LogNotice, "pad %u found, %d buttons, %d axes, properties %x", i + 1, s_State[i].nbuttons, s_State[i].naxes, p->GetProperties ());
+			CLogger::Get ()->Write ("pad", LogNotice, "pad %u found, %d buttons, %d axes, %d hats, properties %x", i + 1, s_State[i].nbuttons, s_State[i].naxes, s_State[i].nhats, p->GetProperties ());
 		}
 		if (!s_bNew[i]) continue;
 		EnterCritical (IRQ_LEVEL);
