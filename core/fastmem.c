@@ -197,7 +197,6 @@ map(uint32_t page)
 }
 
 void pidos_map_begin(void) { __atomic_add_fetch(&batch, 1, __ATOMIC_RELAXED); }
-void pidos_map_end_quiet(void) { __atomic_sub_fetch(&batch, 1, __ATOMIC_RELAXED); if (pidos_fast) { take(); sync_table(); drop(); } }
 void pidos_map_end(void)   { pidos_fast_flushes++; __atomic_sub_fetch(&batch, 1, __ATOMIC_RELAXED); if (pidos_fast) { take(); sync_table(); drop(); } }
 
 void

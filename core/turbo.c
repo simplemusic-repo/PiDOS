@@ -326,15 +326,11 @@ pidos_core_perf(char *out, size_t max)
 #if defined(__aarch64__)
     {
         extern unsigned pidos_fast_faults, pidos_fast_patched, pidos_fast_flushes;      /* fastmem.c */
-        extern unsigned pidos_refills, pidos_refill_pages;                              /* mem.c */
-        static unsigned f, fl, rf, rp;
+        static unsigned f, fl;
 
-        if (n < (int) max) n += snprintf(out + n, max - n, "; window: %u faults, %u flushes, %u refills with %u pages, %u accesses given up",
-                                         pidos_fast_faults - f, pidos_fast_flushes - fl, pidos_refills - rf, pidos_refill_pages - rp, pidos_fast_patched);
+        if (n < (int) max) n += snprintf(out + n, max - n, "; window: %u faults, %u flushes, %u accesses given up", pidos_fast_faults - f, pidos_fast_flushes - fl, pidos_fast_patched);
         f = pidos_fast_faults;
         fl = pidos_fast_flushes;
-        rf = pidos_refills;
-        rp = pidos_refill_pages;
     }
 #endif
     if (n < (int) max) snprintf(out + n, max - n, "; DOS: %s", dos);
