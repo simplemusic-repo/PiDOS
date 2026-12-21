@@ -32,6 +32,7 @@ public:
 	// lines; so never more than at the start. In thousandths of Hz, 0: as at the
 	// start. Returns the new rate, 0: not possible.
 	unsigned Follow (unsigned nRate);
+	void Measure (void);			// the rate the monitor runs at, once
 	unsigned BaseRate (void) const { return m_nBaseRate; }
 	bool CanShow (unsigned nRate) const;	// not too slow for the monitor
 	unsigned MonitorId (void) const;	// 0: not known
@@ -46,6 +47,8 @@ private:
 	void Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h);
 
 	void DrawCorner (u8 *pPage);
+	void WaitShown (void);			// the page to draw into is no longer on the monitor
+	void Flipped (void);			// a new page has been handed to the monitor
 
 	void FillSplash (unsigned x, unsigned y, unsigned w, unsigned h, u32 nColor);
 
@@ -64,6 +67,7 @@ private:
 	u8 m_EDID[256];
 	unsigned m_nPage, m_nPages;
 	unsigned m_nBaseRate, m_nBaseGap, m_nLineLength;	// at the start
+	unsigned m_nFlipTicks, m_nFlipLine;	// when the last page was handed over, and the line then
 };
 
 #endif

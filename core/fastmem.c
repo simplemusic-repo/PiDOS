@@ -316,4 +316,6 @@ pidos_fast_init(void)
 #endif
     pidos_fast = 1;
 }
+#else                                   /* other hosts: no window */
+void pidos_fast_core(void) { }
 #endif

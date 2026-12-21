@@ -71,7 +71,7 @@ static bool GetPanel (const u8 *b, unsigned *pWidth, unsigned *pHeight)
 
 CDisplayPC::CDisplayPC (void)
 :	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_bHold (false), m_nBlink (0), m_nCornerOld (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
-	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nSignalWidth (0), m_nSignalHeight (0), m_nBlocks (0), m_nPage (0), m_nPages (0), m_nBaseRate (0), m_nBaseGap (0), m_nLineLength (0)
+	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nSignalWidth (0), m_nSignalHeight (0), m_nBlocks (0), m_nPage (0), m_nPages (0), m_nBaseRate (0), m_nBaseGap (0), m_nLineLength (0), m_nFlipTicks (0), m_nFlipLine (0)
 {
 	m_Corner[0] = m_Status[0] = 0;
 }
@@ -178,14 +178,41 @@ static unsigned MeasureRate (unsigned nPictures)
 	}
 }
 
+// The monitor takes a new page at the start of a picture. With two pages the
+// next drawing goes into the one it may still be showing: first wait until it
+// has started a picture since the page was changed (its line counter went
+// back), at most 25 ms.
+void CDisplayPC::WaitShown (void)
+{
+	if (!m_nFlipTicks || m_nBaseRate < 20000) return;	// the counter is only read once it has been seen moving (Follow ())
+	u32 nLast = m_nFlipLine;
+	while (CTimer::GetClockTicks () - m_nFlipTicks < 25000)
+	{
+		u32 nLine = read32 (HVS_DISPSTAT1) & 0xFFF;
+		if (nLine < nLast) break;
+		nLast = nLine;
+	}
+	m_nFlipTicks = 0;
+}
+
+void CDisplayPC::Flipped (void)
+{
+	if (m_nBaseRate < 20000) return;
+	m_nFlipLine = read32 (HVS_DISPSTAT1) & 0xFFF;
+	m_nFlipTicks = CTimer::GetClockTicks () | 1;
+}
+
+void CDisplayPC::Measure (void)
+{
+	if (m_nBaseRate) return;
+	m_nBaseRate = MeasureRate (12);
+	if (!m_nBaseRate) { m_nBaseRate = 1; CLogger::Get ()->Write ("display", LogNotice, "rate not measured"); }
+	CLogger::Get ()->Write ("display", LogNotice, "monitor at %u.%03u Hz", m_nBaseRate / 1000, m_nBaseRate % 1000);
+}
+
 unsigned CDisplayPC::Follow (unsigned nRate)
 {
-	if (!m_nBaseRate)
-	{
-		m_nBaseRate = MeasureRate (12);
-		if (!m_nBaseRate) { m_nBaseRate = 1; CLogger::Get ()->Write ("display", LogNotice, "rate not measured"); }
-		CLogger::Get ()->Write ("display", LogNotice, "monitor at %u.%03u Hz", m_nBaseRate / 1000, m_nBaseRate % 1000);
-	}
+	Measure ();
 	if (m_nBaseRate < 20000 || !MeasureRate (1)) return 0;
 	PeripheralEntry ();
 	u32 nPV = read32 (PV_HORZB), nA = read32 (HDMI_HORZA), nB = read32 (HDMI_HORZB);
@@ -248,6 +275,9 @@ unsigned CDisplayPC::Follow (unsigned nRate)
 #else
 
 unsigned CDisplayPC::Follow (unsigned nRate) { return 0; }
+void CDisplayPC::WaitShown (void) { }
+void CDisplayPC::Measure (void) { }
+void CDisplayPC::Flipped (void) { }
 
 #endif
 
@@ -344,6 +374,7 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 		}
 		s_nMapW = w;
 	}
+	if (m_nPages <= 2) WaitShown ();
 	m_nPage = (m_nPage + 1) % m_nPages;
 	unsigned nPitchOut = m_pFrameBuffer->GetPitch ();
 	u8 *pDest = (u8 *) (uintptr) m_pFrameBuffer->GetBuffer ()
@@ -372,6 +403,7 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 	DrawCorner ((u8 *) (uintptr) m_pFrameBuffer->GetBuffer () + (size_t) m_nPage * m_nHeight * nPitchOut);
 	DataSyncBarrier ();
 	m_pFrameBuffer->SetVirtualOffset (0, m_nPage * m_nHeight);
+	Flipped ();
 }
 
 extern "C" const u8 pidos_font[256 * 16];

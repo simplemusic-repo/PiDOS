@@ -350,6 +350,7 @@ void CKernel::FollowRate (void)
 	unsigned t = m_Timer.GetClockTicks ();
 	if (s_bNever || t - s_nLast < 20000) return;		// every 20 ms
 	s_nLast = t;
+	m_Display.Measure ();					// also for drawing (CDisplayPC::WaitShown)
 	if (menu_is_open ()) { s_nHeld = 0; m_Display.Hold (false); return; }
 	unsigned nRate = options.follow && options.ratetest == 0 ? pidos_core_refresh () : 0;
 	if (nRate && !m_Display.CanShow (nRate)) nRate = 0;

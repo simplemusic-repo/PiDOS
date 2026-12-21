@@ -41,9 +41,13 @@ void *pidos_audio_open(int rate)
 void pidos_audio_close(void *s) { if (s) memset(s, 0, sizeof src[0]); }
 void pidos_audio(void *s, const void *b, int n, int g)
 { if (s) ((int *) 0, ((typeof(&src[0])) s)->frames += n); for (int i = 0; i < n * 2; i++) { double v = fabs(((const short *) b)[i] / 32768.0); if (v > loud) loud = v; } }
+static char watch_dir[200]; static volatile int watch_n;
 void pidos_picture(const uint32_t *p, unsigned pitch, unsigned w, unsigned h)
-{ int n = w != pic_w || h != pic_h;
-  for (unsigned y = 0; y < h; y++) { if (memcmp(pic + y * w, p + y * pitch, w * 4)) { n = 1; memcpy(pic + y * w, p + y * pitch, w * 4); } }
+{ int n = w != pic_w || h != pic_h; unsigned lines = 0;
+  for (unsigned y = 0; y < h; y++) { if (memcmp(pic + y * w, p + y * pitch, w * 4)) { n = 1; lines++; memcpy(pic + y * w, p + y * pitch, w * 4); } }
+  if (watch_dir[0] && lines && watch_n < 2000) {                  /* watch: every new picture, a quarter of its size */
+      char f[300]; snprintf(f, sizeof f, "%s/%04d.ppm", watch_dir, watch_n++); FILE *o = fopen(f, "wb");
+      if (o) { fprintf(o, "P6 %u %u 255\n", w / 4, h / 4); for (unsigned y = 0; y < h / 4 * 4; y += 4) for (unsigned x = 0; x < w / 4 * 4; x += 4) { uint32_t c = p[y * pitch + x]; fputc(c >> 16, o); fputc(c >> 8, o); fputc(c, o); } fclose(o); } }
   pic_w = w; pic_h = h; pics++; if (n) news++;
   static uint64_t was; uint64_t t = pidos_micros(); if (n) { unsigned d = (t - was) / 1000; gaps[d > 99 ? 99 : d]++; was = t; } }
 static void key_to_pc(int d, unsigned k) { if (!menu_key(d, k)) keyboard_input(d, k); }
@@ -97,6 +101,9 @@ int main(int argc, char **argv)
         } else if (!strncmp(s, "ready:", 6)) {                  /* ready:n, one of the ready-made PCs */
             int n = atoi(s + 6); core_pause(1); set_begin(); printf("%s: %s\n", ready_name(n), ready_there(n) && ready_take(n) ? "there" : "no ROMs");
             options.turbo = ready_turbo(n); core_set_turbo(options.turbo); set_apply(); core_pause(0);
+        } else if (!strncmp(s, "watch:", 6)) {                  /* watch:dir,seconds  every new picture into dir */
+            char d[200]; double t = 1; sscanf(s + 6, "%199[^,],%lf", d, &t); watch_n = 0; strcpy(watch_dir, d);
+            usleep(t * 1e6); watch_dir[0] = 0; printf("watch: %d new pictures\n", watch_n);
         } else if (!strncmp(s, "fps:", 4)) {                    /* fps:seconds, pictures and how many of them are new */
             int n = atoi(s + 4); memset(gaps, 0, sizeof gaps); unsigned a = pics, b = news; uint64_t end = pidos_micros() + n * 1000000ull;
             while (pidos_micros() < end) usleep(1000);
