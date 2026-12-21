@@ -1,0 +1,128 @@
+diff --git a/src/86box.c b/src/86box.c
+index 7dee6e4..67a690e 100644
+--- a/src/86box.c
++++ b/src/86box.c
+@@ -408,7 +408,11 @@ int unscaled_size_y = SCREEN_RES_Y; /* current unscaled size Y */
+ int efscrnsz_y = SCREEN_RES_Y;
+ #endif
+ 
++#if defined(__aarch64__)
++void *is_cpu_thread_id = (void *) 1;
++#else
+ __thread int is_cpu_thread = 0;
++#endif
+ 
+ 
+ #define LOG_SIZE_BUFFER 8192            /* Log size buffer */
+diff --git a/src/include/86box/86box.h b/src/include/86box/86box.h
+index 0bff5f8..34d287e 100644
+--- a/src/include/86box/86box.h
++++ b/src/include/86box/86box.h
+@@ -295,7 +295,23 @@ extern int fdd_sounds_enabled;              /* (C) Enable floppy drive sounds */
+ 
+ extern int config_changed; /* config has changed */
+ 
++#if defined(__aarch64__)
++/* PiDOS: Circle's compiler has no real __thread, every access was a call;
++   the thread's own pointer in TPIDR_EL0 tells it in one instruction */
++extern void *is_cpu_thread_id;
++static inline int
++is_cpu_thread_now(void)
++{
++    void *p;
++    __asm__("mrs %0, tpidr_el0" : "=r"(p));
++    return p == is_cpu_thread_id;
++}
++#    define is_cpu_thread is_cpu_thread_now()
++#    define is_cpu_thread_set() __asm__ volatile("mrs %0, tpidr_el0" : "=r"(is_cpu_thread_id))
++#else
+ extern __thread int is_cpu_thread; /* Is this the CPU thread? */
++#    define is_cpu_thread_set() (is_cpu_thread = 1)
++#endif
+ 
+ /* Function prototypes. */
+ #ifdef HAVE_STDARG_H
+diff --git a/src/include/86box/vid_voodoo_common.h b/src/include/86box/vid_voodoo_common.h
+index f7c63b8..2907b3b 100644
+--- a/src/include/86box/vid_voodoo_common.h
++++ b/src/include/86box/vid_voodoo_common.h
+@@ -72,7 +72,9 @@ typedef union rgba_u {
+     uint32_t u;
+ } rgba_u;
+ 
+-#define FIFO_SIZE       65536
++/* PiDOS: 65536 and 1024 were 2 MB, more than the Pi's whole second-level
++   cache, which every word written to the card and every triangle went through */
++#define FIFO_SIZE       8192
+ #define FIFO_MASK       (FIFO_SIZE - 1)
+ #define FIFO_ENTRY_SIZE (1 << 31)
+ 
+@@ -102,7 +104,7 @@ enum {
+     FIFO_WRITEL_2DREG = (0x05 << 24)
+ };
+ 
+-#define PARAM_SIZE       1024
++#define PARAM_SIZE       128
+ #define PARAM_MASK       (PARAM_SIZE - 1)
+ #define PARAM_ENTRY_SIZE (1 << 31)
+ 
+diff --git a/src/runctl.c b/src/runctl.c
+index 476bf3b..2b0eb78 100644
+--- a/src/runctl.c
++++ b/src/runctl.c
+@@ -648,7 +648,7 @@ runctl_thread_run_loop(void (*pass)(void))
+     int     turbo_ok_passes = 0;
+     int     nvr_elapsed_ms  = 0;
+ 
+-    is_cpu_thread = 1;
++    is_cpu_thread_set();
+     framecountx   = 0;
+     runctl_thread_started();
+ 
+diff --git a/src/video/vid_voodoo.c b/src/video/vid_voodoo.c
+index a05aca8..9b9c5f7 100644
+--- a/src/video/vid_voodoo.c
++++ b/src/video/vid_voodoo.c
+@@ -466,7 +466,7 @@ voodoo_readl(uint32_t addr, void *priv)
+                             voodoo_wake_fifo_thread(voodoo_other);
+                     }
+ 
+-                    fifo_size = 0xffff - fifo_entries;
++                    fifo_size = 0xffff - fifo_entries * (65536 / FIFO_SIZE); /*PiDOS: as from a FIFO of 64K entries*/
+                     temp      = fifo_size << 12;
+                     if (fifo_size < 0x40)
+                         temp |= fifo_size;
+@@ -739,9 +739,9 @@ voodoo_push(voodoo_t *voodoo, uint32_t addr, uint32_t val)
+     else
+         return 0;
+ 
+-    if (((uint32_t) idx - (uint32_t) voodoo->fifo_read_seen) >= 0xdff0) {
++    if (((uint32_t) idx - (uint32_t) voodoo->fifo_read_seen) >= (FIFO_SIZE - 0x210)) {
+         voodoo->fifo_read_seen = atomic_load_explicit(&voodoo->fifo_read_idx, memory_order_acquire);
+-        if (((uint32_t) idx - (uint32_t) voodoo->fifo_read_seen) >= 0xdff0)
++        if (((uint32_t) idx - (uint32_t) voodoo->fifo_read_seen) >= (FIFO_SIZE - 0x210))
+             return 0;
+     }
+ 
+diff --git a/src/video/vid_voodoo_fifo.c b/src/video/vid_voodoo_fifo.c
+index b89b4f3..5137886 100644
+--- a/src/video/vid_voodoo_fifo.c
++++ b/src/video/vid_voodoo_fifo.c
+@@ -238,7 +238,7 @@ voodoo_queue_command(voodoo_t *voodoo, uint32_t addr_type, uint32_t val)
+     voodoo->fifo_write_idx++;
+     voodoo->cmd_status &= ~(1 << 24);
+ 
+-    if (FIFO_ENTRIES > 0xe000)
++    if (FIFO_ENTRIES > (FIFO_SIZE / 8 * 7))
+         voodoo_wake_fifo_thread(voodoo);
+ }
+ 
+@@ -340,7 +340,7 @@ voodoo_fifo_run(voodoo_t *voodoo)
+                 fatal("Unknown fifo entry %08x\n", fifo->addr_type);
+         }
+ 
+-        if (FIFO_ENTRIES > 0xe000)
++        if (FIFO_ENTRIES > (FIFO_SIZE / 8 * 7))
+             thread_set_event(voodoo->fifo_not_full_event);
+ 
+         end_time = plat_timer_read();
