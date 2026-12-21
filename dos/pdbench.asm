@@ -239,19 +239,19 @@ tests:	dw n1, t_int
 	dw 0
 
 hello:	db 13, 10, ' PDBENCH 1 - PiDOS Benchmark        486DX2-66 = 100', 13, 10, 13, 10
-	db ' Test                   Punkte    Pi-Tempo', 13, 10
+	db ' Test                   Points    Pi speed', 13, 10
 	db ' ------------------------------------------', 13, 10, '$'
-n1:	db ' Rechnen (Ganzzahl)    $'
-n2:	db ' Malnehmen und Teilen  $'
-n3:	db ' Speicher kopieren     $'
-n4:	db ' Kommazahlen (FPU)     $'
-n5:	db ' Grafikspeicher        $'
-sumtext	db ' ------------------------------------------', 13, 10, ' Durchschnitt          $'
+n1:	db ' Integer arithmetic    $'
+n2:	db ' Multiply and divide   $'
+n3:	db ' Memory copy           $'
+n4:	db ' Floating point (FPU)  $'
+n5:	db ' Video memory          $'
+sumtext	db ' ------------------------------------------', 13, 10, ' Average               $'
 gap:	db '    $'
 percent: db ' %$'
 crlf:	db 13, 10, '$'
-bye:	db 13, 10, 13, 10, ' Pi-Tempo unter 100 %: Der Pi ist zu langsam fuer diesen PC.', 13, 10
-	db ' Dann im Menue (Strg+Esc) eine kleinere CPU waehlen.', 13, 10, '$'
+bye:	db 13, 10, 13, 10, ' Pi speed below 100 %: the Pi is too slow for this PC.', 13, 10
+	db ' Then choose a smaller CPU in the menu (Ctrl+Esc).', 13, 10, '$'
 	align 4
 f1:	dd 1.000123
 f2:	dd 3.14159

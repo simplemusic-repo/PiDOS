@@ -240,10 +240,10 @@ void start16(void)
     asm volatile("fninit");
     asm volatile("smsw %%ax\n movzwl %%ax, %%eax" : "=a"(msw));
     print("VDBENCH: 3dfx Voodoo\n");
-    if (msw & 1) print("Bitte ohne EMM386 starten (Startmenue: 1).\nPlease start without EMM386.\n");
+    if (msw & 1) print("Please start without EMM386 (start menu: 1).\n");
     else {
         big();
-        if (!start()) print("Keine Voodoo gefunden. Menue, Bild, Voodoo: An.\nNo Voodoo found.\n");
+        if (!start()) print("No Voodoo found. Menu (Ctrl+Esc), Picture, Voodoo: On.\n");
         else {
             texture();
             if (test) for (int i = 0; i < 4; i++) { picture(i * 37 + 5, i & 1); w(0x128, 1); idle(); getkey(); }
@@ -254,7 +254,7 @@ void start16(void)
             stop();
             video(3);
             if (!test) {
-                print("VDBENCH: 3dfx Voodoo, 640 x 480\n\nRaum und Wuerfel: "); tenths(a); print(" Bilder/s\nMit Rauch:        "); tenths(b); print(" Bilder/s\n");
+                print("VDBENCH: 3dfx Voodoo, 640 x 480\n\nRoom and cubes: "); tenths(a); print(" frames/s\nWith smoke:     "); tenths(b); print(" frames/s\n");
                 while (key()) getkey();
             }
         }

@@ -1,21 +1,58 @@
-# PiDOS
+<p align="center"><img src="docs/logo.svg" width="360" alt="PiDOS"></p>
 
-**Ein PC ohne Betriebssystem auf dem Raspberry Pi 4 / 400.** Der Pi startet direkt in
-einen PC der 486er-Klasse, ohne Linux darunter. Der PC selbst kommt von
-[86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von
-[Circle](https://github.com/rsta2/circle).
+<h3 align="center">Ein 486er-PC ohne Betriebssystem auf dem Raspberry Pi 4 / 400</h3>
+<p align="center"><i>A bare-metal 486 PC for the Raspberry Pi 4 / 400 – DOS games, Sound Blaster and a 3dfx Voodoo</i></p>
 
-> Früher Entwicklungsstand (v0.26). Zum Ausprobieren, noch nicht zum Benutzen.
+<p align="center">
+<a href="releases/v0.27.md"><img src="https://img.shields.io/badge/version-v0.27-2b6cb0" alt="v0.27"></a>
+<img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
+<img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
+<img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL%203-3c873a" alt="GPL 3"></a>
+</p>
+
+Der Pi startet direkt in einen PC der 486er-Klasse, ohne Linux darunter: Karte schreiben,
+einschalten, nach ein paar Sekunden steht FreeDOS bereit. Der PC selbst kommt von
+[86Box](https://github.com/86Box/86Box), der Zugriff auf den Pi von [Circle](https://github.com/rsta2/circle).
+
+> Früher Entwicklungsstand (v0.27). Zum Ausprobieren, noch nicht zum Benutzen.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screens/quakefx.png" alt="Quake mit Voodoo"><br><sub><b>Quake</b> mit 3dfx Voodoo (QDOS)</sub></td>
+<td width="50%"><img src="docs/screens/vdbench.png" alt="VDBENCH"><br><sub><b>VDBENCH</b>: der eigene Benchmark für die Voodoo</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screens/tomb.png" alt="Tomb Raider"><br><sub><b>Tomb Raider</b> (3dfx-Demo)</sub></td>
+<td><img src="docs/screens/doom.png" alt="Doom"><br><sub><b>Doom</b></sub></td>
+</tr>
+<tr>
+<td><img src="docs/screens/menu.png" alt="Menü"><br><sub>Das Menü (<b>Strg+Esc</b>), auf Englisch oder Deutsch</sub></td>
+<td><img src="docs/screens/dos.png" alt="FreeDOS"><br><sub>FreeDOS 1.4 mit Spielen und Benchmarks</sub></td>
+</tr>
+</table>
+
+## Schnellstart
+
+1. Das Image `PiDOSvX.XX.img` (oder selbst gebaut, siehe *Bauen*) auf eine SD-Karte schreiben, z. B. mit dem Raspberry Pi Imager. Was in jeder Version neu ist, steht in [releases](releases)
+2. Karte in den Pi 4 / 400, Monitor an HDMI 0, USB-Tastatur und -Maus anstecken, einschalten
+3. Beim ersten Start richtet der Pi das Laufwerk **PIDOS** ein, dann startet FreeDOS
+4. Spiele starten: `DOOM`, `DUKE`, `QUAKE`, `QUAKEFX`, `TOMB`, `TURRICAN`. Tempo messen: `PDBENCH`, `VDBENCH`, `QFXBENCH`, `BENCH`
+
+Menü und FreeDOS sind ab Werk englisch mit US-Tastatur. Die Sprache stellt das Menü um (System, *Language*),
+die Tastatur in DOS die Zeile `KEYB` in `C:\FDAUTO.BAT` (für Deutsch: `REM` vor `LH KEYB GR` löschen).
 
 ## Was schon da ist
 
-- 486DX2-66 mit 64 MB RAM (im Menü änderbar), Recompiler (JIT) für ARM64
-- freies BIOS ([SeaBIOS](https://www.seabios.org)): startet ohne weitere ROMs
-- Diskette, Festplatte und CD als Image-Datei
-- USB-Tastatur und USB-Maus (im PC als PS/2)
+- 486DX2-66 mit 64 MB RAM (im Menü änderbar), eigener Recompiler (JIT) für ARM64, Turbo bis 400 MHz
+- 3dfx Voodoo 1 / 2 auf zwei eigenen Kernen des Pi
 - Sound Blaster 16, Ton über HDMI, USB oder Klinke
+- freies BIOS ([SeaBIOS](https://www.seabios.org)): startet ohne weitere ROMs, mit dem ROM-Paket von 86Box rund 300 echte Boards
+- Diskette, Festplatte und CD als Image-Datei, Ordner als Festplatte
+- USB-Tastatur und -Maus, Controller über USB und Bluetooth
+- WLAN: die Karte im Heimnetz als Netzlaufwerk und im Browser
 - eigene Benchmarks: `PDBENCH` für den PC, `VDBENCH` für die Voodoo
-- Das Bild wird auf 4:3 skaliert, der Rest der Karte beim ersten Start eingerichtet
+- Bildschirmfotos mit der Taste *Druck*
 
 ## Tasten
 
@@ -39,8 +76,9 @@ DOS-Spiele brauchen ihre eigene 3dfx-Version. Quake gibt es dafür als
 
 Menü, Bild: 50, 60, 70 oder 75 Hz. Standard sind 70 Hz wie bei VGA und DOS, soweit der Monitor
 sie meldet. *Frequenz folgt PC* stellt den Monitor im Betrieb auf die Frequenz, die der PC gerade
-nutzt (nur nach unten, HDMI-Buchse 0 des Pi 4 / 400). Beim ersten Mal fragt PiDOS, ob das Bild in
-Ordnung ist, ohne Antwort geht es zurück.
+nutzt (nur nach unten, HDMI-Buchse 0 des Pi 4 / 400). Während der Monitor umstellt, bleibt das Bild
+schwarz. Kommt nach dem Ändern der Frequenz im Menü kein Bild: den Pi innerhalb von 20 Sekunden
+ausschalten, beim nächsten Start gilt wieder Auto.
 
 ## Controller
 
@@ -149,7 +187,7 @@ Unter Linux (x86_64) mit git, curl, make, gcc, python3, mtools, parted und nasm:
 scripts/setup.sh            # Compiler, Circle, 86Box, SeaBIOS, Firmware
 scripts/build-kernel.sh
 scripts/make-freedos.py FD14LITE.img work/freedos/freedos.img   # auf Wunsch
-scripts/make-image.sh       # work/out/PiDOSv0.08.img
+scripts/make-image.sh       # work/out/PiDOSvX.XX.img
 ```
 
 `FD14LITE.img` ist das LiteUSB-Image von [FreeDOS 1.4](https://www.freedos.org/download/).

@@ -1,0 +1,180 @@
+diff --git a/src/cpu/386_dynarec.c b/src/cpu/386_dynarec.c
+index b97f7fe..ecab8e5 100644
+--- a/src/cpu/386_dynarec.c
++++ b/src/cpu/386_dynarec.c
+@@ -1371,6 +1371,13 @@ exec386_dynarec_common(int32_t cycs, const int dbg)
+                 }
+             }
+ 
++            /* PiDOS: the pages in use before a flush (mem.c) */
++            {
++                extern int  pidos_refill_pending;
++                extern void pidos_refill(void);
++                if (UNLIKELY(pidos_refill_pending) && (cr0 >> 31))
++                    pidos_refill();
++            }
+             cpu_halted      = 0;
+             oldcs           = CS;
+             oldcpl          = CPL;
+diff --git a/src/mem/mem.c b/src/mem/mem.c
+index 0905638..f4f27bd 100644
+--- a/src/mem/mem.c
++++ b/src/mem/mem.c
+@@ -274,7 +274,9 @@ extern void pidos_map(uint32_t page);
+ extern void pidos_map_begin(void);
+ extern void pidos_map_end(void);
+ extern void pidos_map_reset(void);
++extern void pidos_map_end_quiet(void);
+ #else
++#    define pidos_map_end_quiet()
+ #    define pidos_map(page)
+ #    define pidos_map_begin()
+ #    define pidos_map_end()
+@@ -852,6 +854,9 @@ flush_write_lookup(void)
+     mem_held_lock_drop();
+ }
+ 
++/* PiDOS: after a flush the pages in use come back at once (pidos_refill()) */
++static void refill_note(void);
++
+ /* PiDOS: the short way from block to block holds for one epoch
+    (codegen_link.h). */
+ #if defined(USE_DYNAREC) && (defined(__aarch64__) || defined(_M_ARM64))
+@@ -864,6 +869,7 @@ extern void codegen_link_new_epoch(void);
+ void
+ flushmmucache(void)
+ {
++    refill_note();
+     MMU_NEW_EPOCH();
+     flush_read_lookup();
+     flush_write_lookup();
+@@ -902,6 +908,7 @@ flushmmucache_pc(void)
+ void
+ flushmmucache_nopc(void)
+ {
++    refill_note();
+     MMU_NEW_EPOCH();
+     flush_read_lookup();
+     flush_write_lookup();
+@@ -1265,6 +1272,121 @@ mmutranslatereal(uint32_t addr, int rw)
+         return mmutranslatereal_normal(addr, rw);
+ }
+ 
++/* PiDOS: a DOS extender leaves protected mode for every interrupt it reflects
++   to real mode, and each switch flushes all entries; the code that runs after
++   it took every page back one fault at a time. Instead, the pages in use when
++   paging went off come back in one go once it is on again, between two blocks:
++   each through the same walk an access makes, and only where that walk would
++   change nothing in the tables (Accessed, for a write also Dirty, already set)
++   and raise nothing. What it adds is what the first access would have added. */
++#define REFILL_MAX 64
++static uint32_t refill_page[REFILL_MAX];
++static uint8_t  refill_write[REFILL_MAX];
++static int      refill_n;
++int             pidos_refill_pending;
++unsigned pidos_refills, pidos_refill_pages;         /* for the log */
++
++static void
++refill_add(uint32_t page, int write)
++{
++    for (int i = 0; i < refill_n; i++)
++        if (refill_page[i] == page) {
++            refill_write[i] |= write;
++            return;
++        }
++    if (refill_n < REFILL_MAX) {
++        refill_page[refill_n]    = page;
++        refill_write[refill_n++] = write;
++    }
++}
++
++static void
++refill_note(void)
++{
++    int n = 0;
++
++    if (!(cr0 >> 31) || (cr4 & CR4_PAE) || !is_cpu_thread || !cpu_use_exec)
++        return;                             /* only pages of paging; the list stays for the next time */
++    for (int c = 0; c < readl_used[0]; c++)
++        if ((readlookup[c] != (int) 0xffffffff) && (readlookup2[readlookup[c]] != (uintptr_t) LOOKUP_INV))
++            n++;
++    for (int c = 0; c < writel_used; c++)
++        if ((writelookup[c] != (int) 0xffffffff) && ((writelookup2[writelookup[c]] != (uintptr_t) LOOKUP_INV) || page_lookup[writelookup[c]]))
++            n++;
++    if (!n)
++        return;
++    refill_n = 0;
++    for (int c = 0; c < writel_used; c++)
++        if ((writelookup[c] != (int) 0xffffffff) && ((writelookup2[writelookup[c]] != (uintptr_t) LOOKUP_INV) || page_lookup[writelookup[c]]))
++            refill_add(writelookup[c], 1);
++    for (int c = 0; c < readl_used[0]; c++)
++        if ((readlookup[c] != (int) 0xffffffff) && (readlookup2[readlookup[c]] != (uintptr_t) LOOKUP_INV))
++            refill_add(readlookup[c], 0);
++    pidos_refill_pending = 1;
++}
++
++/* 1: the walk for this access changes no bit of the tables and raises nothing */
++static int
++refill_quiet(uint32_t addr, int write)
++{
++    uint32_t pde, pte;
++
++    if (mmutranslate_noabrt(addr, write) > 0xffffffffULL)
++        return 0;
++    pde = rammap((cr3 & ~0xfff) + ((addr >> 20) & 0xffc));
++    if (!(pde & 0x20))
++        return 0;
++    if ((pde & 0x80) && (cr4 & CR4_PSE))
++        return !write || (pde & 0x40);
++    pte = rammap((pde & ~0xfff) + ((addr >> 10) & 0xffc));
++    return (pte & 0x20) && (!write || (pte & 0x40));
++}
++
++void
++pidos_refill(void)
++{
++    uint32_t saved_addr = mem_logical_addr;
++    int      saved_cycles = cycles;
++
++    pidos_refill_pending = 0;
++    if (!(cr0 >> 31) || (cr4 & CR4_PAE) || cpu_state.abrt || cpl_override || cpu_dr_armed || mem_held_num || !cpu_use_exec)
++        return;
++    pidos_refills++;
++    pidos_map_begin();                      /* the window of fastmem.c learns them all at once */
++    for (int i = 0; i < refill_n; i++) {
++        uint32_t       addr = refill_page[i] << 12;
++        const mem_mapping_t *map;
++        uint64_t       a;
++        uint32_t       phys;
++
++        for (int write = 0; write <= refill_write[i]; write++) {
++            if (write ? (writelookup2[refill_page[i]] != (uintptr_t) LOOKUP_INV) || page_lookup[refill_page[i]]
++                      : (readlookup2[refill_page[i]] != (uintptr_t) LOOKUP_INV))
++                continue;
++            if (!refill_quiet(addr, write))
++                continue;
++            a = mmutranslatereal(addr, write);
++            if (cpu_state.abrt) {               /* cannot be: refill_quiet() said so */
++                cpu_state.abrt = 0;
++                break;
++            }
++            phys = (uint32_t) a & rammask;                /* paging is on: no A20 line case */
++            map  = write ? write_mapping[phys >> MEM_GRANULARITY_BITS] : read_mapping[phys >> MEM_GRANULARITY_BITS];
++            if (!map || (write ? (map->write_l != mem_write_raml) : (map->read_l != mem_read_raml)))
++                continue;
++            mem_logical_addr = addr;
++            if (write)
++                addwritelookup(addr, phys);
++            else
++                addreadlookup(addr, phys);
++            pidos_refill_pages++;
++        }
++    }
++    pidos_map_end_quiet();
++    mem_logical_addr = saved_addr;
++    cycles           = saved_cycles;
++}
++
+ /* This is needed because the old recompiler calls this to check for page fault. */
+ uint32_t
+ mmutranslatereal32(uint32_t addr, int rw)

@@ -1,7 +1,7 @@
 MENUDEFAULT=1,3
-MENU 1 - Normal (schnell, fuer Spiele)
-MENU 2 - Mit EMM386 (fuer Programme, die viel DOS-Speicher brauchen)
-COUNTRY=049,858,C:\FREEDOS\BIN\COUNTRY.SYS
+MENU 1 - Normal (fast, for games)
+MENU 2 - With EMM386 (for programs that need much DOS memory)
+COUNTRY=001,437,C:\FREEDOS\BIN\COUNTRY.SYS
 LASTDRIVE=Z
 BUFFERS=20
 FILES=40
