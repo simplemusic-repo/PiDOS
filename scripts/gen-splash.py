@@ -7,6 +7,7 @@ import cairosvg
 from PIL import Image
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 W, H = 960, 720
+SCALE = 0.4         # kernel/display.cpp: the dots and the status line go with it
 src = open(os.path.join(root, 'core/font8x16.c'), encoding='latin-1').read()
 body = re.sub(r'/\*.*?\*/', '', src[src.index('{', src.index('pidos_font')):], flags=re.S)
 font = [int(v, 0) for v in re.findall(r'0x[0-9A-Fa-f]+|\b\d+\b', body)]
@@ -24,7 +25,8 @@ o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}">', '''<defs
 <linearGradient id="side" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d8cdb2"/><stop offset="1" stop-color="#a99d80"/></linearGradient>
 <radialGradient id="tube" cx=".5" cy=".42" r=".75"><stop offset="0" stop-color="#1c4f9c"/><stop offset="1" stop-color="#06183a"/></radialGradient>
 <radialGradient id="back" cx=".5" cy=".4" r=".75"><stop offset="0" stop-color="#1b2a44"/><stop offset="1" stop-color="#000"/></radialGradient>
-</defs>''', f'<rect width="{W}" height="{H}" fill="url(#back)"/>']
+</defs>''', f'<rect width="{W}" height="{H}" fill="url(#back)"/>',
+     f'<g transform="translate({W / 2} {H / 2}) scale({SCALE}) translate({-W / 2} {-H / 2})">']   # the picture at 40 %
 # monitor
 o.append('<ellipse cx="480" cy="494" rx="300" ry="16" fill="#03060c" opacity=".65"/>')
 o.append('<rect x="310" y="72" width="340" height="262" rx="20" fill="url(#case)"/>')
@@ -48,7 +50,7 @@ o.append('<rect x="436" y="384" width="42" height="24" rx="4" fill="#8d8268"/><r
 # name
 word = [ord(c) for c in 'PiDOS']
 o.append(text(word, 324, 512, 8, '#03060c')); o.append(text(word, 320, 508, 8, '#f4ecd8'))
-o.append('</svg>')
+o.append('</g></svg>')
 svg = '\n'.join(o)
 open(os.path.join(root, 'art/splash.svg'), 'w').write(svg)
 im = Image.open(io.BytesIO(cairosvg.svg2png(svg.encode(), output_width=W, output_height=H))).convert('RGB')

@@ -480,8 +480,8 @@ void CDisplayPC::FillSplash (unsigned x, unsigned y, unsigned w, unsigned h, u32
 void CDisplayPC::Blink (void)
 {
 	if (!m_bSplash || m_nBlink++ % 35) return;
-	for (unsigned i = 0; i < 3; i++)
-		FillSplash (428 + i * 44, 640, 16, 16, m_nBlink / 35 % 3 == i ? 0xFFC24A : 0x3A4458);
+	for (unsigned i = 0; i < 3; i++)		// as drawn at 960 x 720: 428 + i * 44, 640, 16 x 16, at 40 % (scripts/gen-splash.py)
+		FillSplash (459 + i * 18, 472, 6, 6, m_nBlink / 35 % 3 == i ? 0xFFC24A : 0x3A4458);
 }
 
 void CDisplayPC::Status (const char *pText)
@@ -495,7 +495,7 @@ void CDisplayPC::Status (const char *pText)
 		u8 ucChar = c >= nFirst && c < nFirst + n ? m_Status[c - nFirst] : ' ';
 		for (unsigned r = 0; r < 16; r++)
 			for (unsigned b = 0; b < 8; b++)
-				FillSplash ((SPLASH_W - nColumns * 8) / 2 + c * 8 + b, 680 + r, 1, 1,
+				FillSplash ((SPLASH_W - nColumns * 8) / 2 + c * 8 + b, 500 + r, 1, 1,
 					    pidos_font[ucChar * 16 + r] & 0x80 >> b ? 0xA8B4CC : 0);
 	}
 }

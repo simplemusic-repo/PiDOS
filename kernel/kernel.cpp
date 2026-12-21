@@ -354,8 +354,7 @@ void CKernel::FollowRate (void)
 	unsigned nNew = m_Display.Follow (nRate);
 	if (!nNew) { s_bNever = true; return; }
 	s_nSet = nRate;
-	int nBit = nNew < 55000 ? 1 : nNew < 65000 ? 2 : 0;
-	if (nNew + nNew / 1000 < m_Display.BaseRate () && nBit && !(options.followok & nBit)) menu_ask_follow ((nNew + 500) / 1000);
+	// no question: a monitor that does not take it is what "follow the PC" in the menu is there for
 }
 
 void CKernel::RestartPi (void)
