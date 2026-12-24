@@ -1,6 +1,6 @@
 # PiDOS kernel. Called by scripts/build-kernel.sh (CIRCLEHOME, VERSION, SRC, CORE).
 VPATH	= $(SRC)
-OBJS	= main.o kernel.o display.o audio.o threads.o switch.o files.o storage.o shot.o profile.o bluetooth.o btport.o logbuffer.o net.o $(CORE)
+OBJS	= main.o kernel.o display.o audio.o threads.o switch.o files.o storage.o shot.o profile.o bluetooth.o btport.o gpiojoy.o logbuffer.o net.o $(CORE)
 
 LIBS	= $(CIRCLEHOME)/addon/fatfs/libfatfs.a \
 	  $(CIRCLEHOME)/addon/SDCard/libsdcard.a \

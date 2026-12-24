@@ -47,7 +47,7 @@ static const struct { const char *name; int *v; int max; } ini[] = {
     { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
     { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 },
     { "turbo", &options.turbo, 2 }, { "rate", &options.rate, RATE_COUNT - 1 }, { "rateset", &options.rateset, 1 }, { "follow", &options.follow, 1 }, { "followok", &options.followok, 3 }, { "ratetest", &options.ratetest, 2 }, { "monitor", &options.monitor, 65535 },
-    { "bluetooth", &options.bluetooth, 1 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 },
+    { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 },
     { "pada", &options.pad[0], 0x3FF }, { "padb", &options.pad[1], 0x3FF }, { "padc", &options.pad[2], 0x3FF }, { "padd", &options.pad[3], 0x3FF }, { "pade", &options.pad[4], 0x3FF }, { "padf", &options.pad[5], 0x3FF }, { "padg", &options.pad[6], 0x3FF }, { "padh", &options.pad[7], 0x3FF }, { "padi", &options.pad[8], 0x3FF }, { "padj", &options.pad[9], 0x3FF }, { "padk", &options.pad[10], 0x3FF }, { "padl", &options.pad[11], 0x3FF }, { "padm", &options.pad[12], 0x3FF }
 };
 
@@ -145,7 +145,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_PAD, A_NET, A_MENU, AREAS,
 
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
-       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDIR, R_PADMAP, R_PADRATE, R_PADHELD,
+       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDIR, R_PADMAP, R_PADRATE, R_PADHELD, R_GPIOJOY,
        R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW };
 static int  rows[32], nrows;
 static char message[100];
@@ -167,6 +167,7 @@ build_rows(void)
     if (area == A_PAD) {
         int n = 0, was = pad[at < 19 ? at : 19];
         pad[n++] = R_PADDIR; pad[n++] = R_PADMAP; pad[n++] = R_PADRATE; pad[n++] = R_PADHELD;
+        pad[n++] = R_GPIOJOY;
         pad[n++] = R_BT;
         if (options.bluetooth) {
             pad[n++] = R_BTSTATE;
@@ -227,6 +228,7 @@ row_label(int r)
         case R_PADMAP:    return T("  Tasten belegen", "  buttons");
         case R_PADRATE:   return T("  Dauerfeuer", "  autofire");
         case R_PADHELD:   return T("  Gedrückt", "  held");
+        case R_GPIOJOY:   return T("Atari-Joysticks (GPIO)", "Atari joysticks (GPIO)");
         case R_FOLLOW:    return T("Frequenz folgt PC", "Rate follows PC");
         case R_RATE:      return T("Bildfrequenz", "Picture rate");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
@@ -327,6 +329,9 @@ row_value(int r)
         }
         case R_SHARE: return "\\\\PIDOS\\pidos";
         case R_SHAREPW: return bm_net_smb_password();
+        case R_GPIOJOY:
+            return options.gpiojoy == 1 ? T("einer: BCM 17 18 27 22 23", "one: BCM 17 18 27 22 23")
+                 : options.gpiojoy == 2 ? T("zwei: dazu BCM 5 6 12 13 19", "two: also BCM 5 6 12 13 19") : T("aus", "off");
         case R_BT:    return onoff(options.bluetooth);
         case R_BTSTATE: bt_status(b, options.language); return b;
         case R_BTSCAN:
@@ -644,6 +649,7 @@ change(int r, int d)
         case R_SPEED: options.speed ^= 1; break;
         case R_WLAN:  bm_wlan_cfg_set_on(!bm_wlan_cfg_on()); break;
         case R_BT:    options.bluetooth ^= 1; build_rows(); break;
+        case R_GPIOJOY: options.gpiojoy = wrap(options.gpiojoy + d, 3); break;
         case R_BTSCAN: if (bt_ready()) bt_scan(); break;
         case R_PADRATE: options.padrate = (options.padrate + d) & 3; break;
         case R_PADDIR: {

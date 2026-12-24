@@ -28,6 +28,7 @@ static const char From[] = "kernel";
 CKernel *CKernel::s_pThis = nullptr;
 void FilesSync (void);
 void PadsUpdate (CDeviceNameService &rNames);
+void GpioJoyUpdate (void);
 
 // a message from the PC, shown by core 0
 static char s_Title[128], s_Text[1024];
@@ -233,6 +234,7 @@ void CKernel::UpdateInput (void)
 		}
 	}
 	PadsUpdate (m_DeviceNameService);
+	GpioJoyUpdate ();
 	static unsigned nRepeat, nRepeatAt;
 	while (s_nKeyOut != s_nKeyIn)
 	{
