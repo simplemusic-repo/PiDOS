@@ -17,7 +17,7 @@ extern "C" {
 /* what a button does, options.pad[]: 0 nothing, 1-4 joystick button, or one of these */
 enum { PADDO_AUTO = 5, PADDO_MENU, PADDO_SIMPLE, PADDO_KEY = 0x200 };   /* KEY + scan code */
 
-#define PAD_SLOTS 10            /* 0-3 USB, 4-7 Bluetooth, 8-9 Atari joysticks on the GPIO pins */
+#define PAD_SLOTS 14            /* 0-3 USB, 4-7 Bluetooth, 8-9 Atari joysticks on the GPIO pins, 10-13 second pads of twin USB adapters */
 void        pad_set(int slot, int there, uint32_t bits, int x, int y);      /* core 0; x, y: left stick, -32768 to 32767 */
 void        pad_poll(void);                                                 /* core 0, often */
 uint32_t    pad_held(void);                                                 /* all pads together */

@@ -57,8 +57,8 @@ void kprintf (const char *pFormat, ...)
 // ---------------- USB pads ----------------
 
 static CUSBGamePadDevice * volatile s_pPad[4];
-static TGamePadState s_State[4];
-static volatile bool s_bNew[4];
+static TGamePadState s_State[8];		// 0-3: the USB pads, 4-7: the second pad of a twin adapter
+static volatile bool s_bNew[8], s_bThere[8];
 
 static int Scale (const TGamePadState &S, int i)
 {
@@ -66,8 +66,23 @@ static int Scale (const TGamePadState &S, int i)
 	return (int) ((s64) (S.axes[i].value - S.axes[i].minimum) * 65535 / (S.axes[i].maximum - S.axes[i].minimum)) - 32768;
 }
 
+static void PadStatus (unsigned n, const TGamePadState *pState)
+{
+	unsigned k = (n & 0xFF) + ((n >> 8) ? 4 : 0);
+	if ((n & 0xFF) < 4 && k < 8) { s_State[k] = *pState; s_bNew[k] = true; s_bThere[k] = true; }
+}
+
+static void PadRemoved (CDevice *, void *pIndex)
+{
+	unsigned i = (unsigned) (uintptr) pIndex;
+	s_pPad[i] = nullptr;
+	s_bNew[i] = s_bNew[i + 4] = true;
+}
+
 void PadsUpdate (CDeviceNameService &rNames)
 {
+	static unsigned s_nLogged;
+	static u32 s_nLast[8];
 	for (unsigned i = 0; i < 4; i++)
 	{
 		if (!s_pPad[i])
@@ -75,17 +90,23 @@ void PadsUpdate (CDeviceNameService &rNames)
 			CUSBGamePadDevice *p = (CUSBGamePadDevice *) rNames.GetDevice ("upad", i + 1, FALSE);
 			if (!p) continue;
 			s_State[i] = *p->GetInitialState ();
+			s_bThere[i + 4] = false;			// a twin's second pad counts once it has spoken
 			s_pPad[i] = p;
 			s_bNew[i] = true;
-			p->RegisterRemovedHandler ([] (CDevice *, void *pIndex) { s_pPad[(uintptr) pIndex] = nullptr; s_bNew[(uintptr) pIndex] = true; }, (void *) (uintptr) i);
-			p->RegisterStatusHandler ([] (unsigned n, const TGamePadState *pState) { if (n < 4) { s_State[n] = *pState; s_bNew[n] = true; } });
+			p->RegisterRemovedHandler (PadRemoved, (void *) (uintptr) i);
+			p->RegisterStatusHandler (PadStatus);
 			CLogger::Get ()->Write ("pad", LogNotice, "pad %u found, %d buttons, %d axes, %d hats, properties %x", i + 1, s_State[i].nbuttons, s_State[i].naxes, s_State[i].nhats, p->GetProperties ());
 		}
-		if (!s_bNew[i]) continue;
+	}
+	for (unsigned k = 0; k < 8; k++)
+	{
+		if (!s_bNew[k]) continue;
+		unsigned i = k & 3;
 		EnterCritical (IRQ_LEVEL);
-		TGamePadState S = s_State[i];
+		TGamePadState S = s_State[k];
 		CUSBGamePadDevice *p = s_pPad[i];
-		s_bNew[i] = false;
+		bool bThere = p != nullptr && (k < 4 || s_bThere[k]);
+		s_bNew[k] = false;
 		LeaveCritical ();
 		u32 nBits = 0;
 		if (p && p->GetProperties () & GamePadPropertyIsKnown)
@@ -104,6 +125,15 @@ void PadsUpdate (CDeviceNameService &rNames)
 			static const u32 Hat[8] = { PAD_UP, PAD_UP | PAD_RIGHT, PAD_RIGHT, PAD_DOWN | PAD_RIGHT, PAD_DOWN, PAD_DOWN | PAD_LEFT, PAD_LEFT, PAD_UP | PAD_LEFT };
 			if (S.nhats && S.hats[0] >= 0 && S.hats[0] < 8) nBits |= Hat[S.hats[0]];
 		}
-		pad_set (i, p != nullptr, nBits, Scale (S, 0), Scale (S, 1));
+		int x = Scale (S, 0), y = Scale (S, 1);
+		u32 nSeen = nBits | (x < -16000 ? PAD_LEFT : 0) | (x > 16000 ? PAD_RIGHT : 0) | (y < -16000 ? PAD_UP : 0) | (y > 16000 ? PAD_DOWN : 0);
+		if (bThere && nSeen != s_nLast[k] && s_nLogged < 200)	// what PiDOS makes of the pad, for the log
+		{
+			s_nLogged++;
+			CLogger::Get ()->Write ("pad", LogNotice, "pad %u%s: buttons %03x, cross %s%s%s%s", i + 1, k >= 4 ? "b" : "", nSeen & 0x1FFF,
+						nSeen & PAD_LEFT ? "left " : "", nSeen & PAD_RIGHT ? "right " : "", nSeen & PAD_UP ? "up " : "", nSeen & PAD_DOWN ? "down" : "");
+		}
+		s_nLast[k] = nSeen;
+		pad_set (k < 4 ? (int) k : 10 + (int) i, bThere, nBits, x, y);
 	}
 }
