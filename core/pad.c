@@ -2,7 +2,7 @@
  * pad.c -- game controllers for the PC
  *
  * All pads together are one joystick with two axes and four buttons, as most DOS
- * games know it, and some keys. options.pad says what each button does.
+ * games know it, or keys. options.padfn says which input each function has (as in Pi4000).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -19,15 +19,40 @@
 #include "pad.h"
 
 #define HOLD_US 60000           /* a short press lasts at least so long: the game looks once a picture */
-#define K(scan) (PADDO_KEY + (scan))
+static const int usual[PADFN_COUNT] = { 1, 2, 3, 4, 14, 15, 16, 17, 8, 9, 13 };    /* R2 autofire, share Esc, home menu */
 
-static const int presets[2][PAD_BUTTONS] = {
-    { 1, 2, 3, 4, K(0x1D), K(0x39), K(0x38), PADDO_AUTO, K(0x01), K(0x1C), 0, 0, PADDO_MENU },
-    { K(0x1D), K(0x38), K(0x39), K(0x1C), K(0x2A), K(0x0F), K(0x33), PADDO_AUTO, K(0x01), K(0x1C), 0, 0, PADDO_MENU }
-};
+int
+pad_source(int fn)
+{
+    if (fn < 0 || fn >= PADFN_COUNT) return 0;
+    int v = options.padfn[fn];
+    return v == 0 ? usual[fn] : v >= PADIN_COUNT ? 0 : v;           /* stored: 0 as usual, 31 none */
+}
 
-void pad_preset(int keys)    { memcpy(options.pad, presets[!!keys], sizeof options.pad); }
-int  pad_is_preset(int keys) { return !memcmp(options.pad, presets[!!keys], sizeof options.pad); }
+void
+pad_set_source(int fn, int in)
+{
+    if (fn < 0 || fn >= PADFN_COUNT || in < 0 || in >= PADIN_COUNT) return;
+    if (in)
+        for (int f = 0; f < PADFN_COUNT; f++) if (f != fn && pad_source(f) == in) options.padfn[f] = usual[f] == 0 ? 0 : 31;
+    options.padfn[fn] = in == usual[fn] ? 0 : in ? in : 31;
+}
+
+int
+pad_input(uint32_t bits)
+{
+    for (int b = 0; b < PAD_BUTTONS; b++) if (bits >> b & 1) return b + 1;
+    return bits & PAD_UP ? 14 : bits & PAD_DOWN ? 15 : bits & PAD_LEFT ? 16 : bits & PAD_RIGHT ? 17 : 0;
+}
+
+static int
+on(uint32_t bits, int fn)
+{
+    int in = pad_source(fn);
+    if (in >= 1 && in <= PAD_BUTTONS) return bits >> (in - 1) & 1;
+    static const uint32_t dir[4] = { PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT };
+    return in >= 14 && in <= 17 ? !!(bits & dir[in - 14]) : 0;
+}
 
 static struct { int there, x, y; uint32_t bits; char name[32]; } pads[PAD_SLOTS];
 static uint32_t held;
@@ -153,26 +178,31 @@ pad_poll(void)
     if (open) { if (bits & 0x1FFF) return; open = 0; }      /* the press that has closed the menu is not for the game */
 
     static const int rates[4] = { 5, 8, 12, 20 };
+    static int menu_was;
     int pulse = now / (500000 / rates[options.padrate & 3]) & 1;
-    for (int b = 0; b < PAD_BUTTONS; b++) {
-        int what = options.pad[b];
-        if (!(bits >> b & 1)) continue;
-        if (what == PADDO_MENU) { if (hit >> b & 1) { menu_open_setup(); return; } continue; }
-        if (what == PADDO_AUTO) { what = pulse ? options.pad[0] : 0; if (what == PADDO_AUTO || what == PADDO_MENU) what = 0; }
-        if (what >= 1 && what <= 4) button[what - 1] = 1;
-        else if (what > PADDO_KEY) keys[n++] = what - PADDO_KEY;
-    }
-    if (options.paddir == 1) {
-        if (bits & PAD_LEFT) keys[n++] = 0x14B;
-        if (bits & PAD_RIGHT) keys[n++] = 0x14D;
-        if (bits & PAD_UP) keys[n++] = 0x148;
-        if (bits & PAD_DOWN) keys[n++] = 0x150;
+    int m = on(bits, PADFN_MENU);
+    if (m && !menu_was) { menu_was = 1; menu_open_setup(); return; }
+    menu_was = m;
+    int up = on(bits, PADFN_UP), down = on(bits, PADFN_DOWN), left = on(bits, PADFN_LEFT), right = on(bits, PADFN_RIGHT);
+    for (int i = 0; i < 4; i++) button[i] = on(bits, PADFN_B1 + i);
+    if (on(bits, PADFN_AUTO) && pulse) button[0] = 1;
+    if (on(bits, PADFN_ESC)) keys[n++] = 0x01;
+    if (options.paddir == 1) {                                  /* keys instead of the joystick */
+        static const unsigned fire[4] = { 0x1D, 0x38, 0x39, 0x1C };   /* Ctrl, Alt, Space, Enter */
+        for (int i = 0; i < 4; i++) if (button[i]) keys[n++] = fire[i];
+        if (left) keys[n++] = 0x14B;
+        if (right) keys[n++] = 0x14D;
+        if (up) keys[n++] = 0x148;
+        if (down) keys[n++] = 0x150;
+        for (int i = 0; i < 4; i++) button[i] = 0;
     }
     keys_out(keys, n);
 
     js->plat_joystick_nr = options.paddir == 0 && pad_there();
-    js->axis[0] = bits & PAD_LEFT && x > -16000 ? -32767 : bits & PAD_RIGHT && x < 16000 ? 32767 : abs(x) > 5000 ? x : 0;
-    js->axis[1] = bits & PAD_UP && y > -16000 ? -32767 : bits & PAD_DOWN && y < 16000 ? 32767 : abs(y) > 5000 ? y : 0;
+    int analog = pad_source(PADFN_UP) == 14 && pad_source(PADFN_DOWN) == 15 && pad_source(PADFN_LEFT) == 16 && pad_source(PADFN_RIGHT) == 17;
+    if (!analog) x = y = 0;                                     /* directions on other inputs: only those count */
+    js->axis[0] = left && x > -16000 ? -32767 : right && x < 16000 ? 32767 : abs(x) > 5000 ? x : 0;
+    js->axis[1] = up && y > -16000 ? -32767 : down && y < 16000 ? 32767 : abs(y) > 5000 ? y : 0;
     for (int i = 0; i < 4; i++) js->button[i] = button[i];
 }
 

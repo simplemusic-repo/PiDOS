@@ -48,7 +48,8 @@ static const struct { const char *name; int *v; int max; } ini[] = {
     { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 },
     { "turbo", &options.turbo, 2 }, { "rate", &options.rate, RATE_COUNT - 1 }, { "rateset", &options.rateset, 1 }, { "follow", &options.follow, 1 }, { "followok", &options.followok, 3 }, { "ratetest", &options.ratetest, 2 }, { "monitor", &options.monitor, 65535 },
     { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 },
-    { "pada", &options.pad[0], 0x3FF }, { "padb", &options.pad[1], 0x3FF }, { "padc", &options.pad[2], 0x3FF }, { "padd", &options.pad[3], 0x3FF }, { "pade", &options.pad[4], 0x3FF }, { "padf", &options.pad[5], 0x3FF }, { "padg", &options.pad[6], 0x3FF }, { "padh", &options.pad[7], 0x3FF }, { "padi", &options.pad[8], 0x3FF }, { "padj", &options.pad[9], 0x3FF }, { "padk", &options.pad[10], 0x3FF }, { "padl", &options.pad[11], 0x3FF }, { "padm", &options.pad[12], 0x3FF }
+    { "pada", &options.pad[0], 0x3FF }, { "padb", &options.pad[1], 0x3FF }, { "padc", &options.pad[2], 0x3FF }, { "padd", &options.pad[3], 0x3FF }, { "pade", &options.pad[4], 0x3FF }, { "padf", &options.pad[5], 0x3FF }, { "padg", &options.pad[6], 0x3FF }, { "padh", &options.pad[7], 0x3FF }, { "padi", &options.pad[8], 0x3FF }, { "padj", &options.pad[9], 0x3FF }, { "padk", &options.pad[10], 0x3FF }, { "padl", &options.pad[11], 0x3FF }, { "padm", &options.pad[12], 0x3FF },
+    { "pfn0", &options.padfn[0], 31 }, { "pfn1", &options.padfn[1], 31 }, { "pfn2", &options.padfn[2], 31 }, { "pfn3", &options.padfn[3], 31 }, { "pfn4", &options.padfn[4], 31 }, { "pfn5", &options.padfn[5], 31 }, { "pfn6", &options.padfn[6], 31 }, { "pfn7", &options.padfn[7], 31 }, { "pfn8", &options.padfn[8], 31 }, { "pfn9", &options.padfn[9], 31 }, { "pfna", &options.padfn[10], 31 }
 };
 
 void
@@ -135,7 +136,7 @@ window(int w, int h, int *x, int *y)
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, PADMAP, PADKEY, NETS, NETPW };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, NETS, NETPW };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
@@ -145,9 +146,9 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_PAD, A_NET, A_MENU, AREAS,
 
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
-       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADMAP, R_PADRATE, R_PADHELD, R_GPIOJOY,
+       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADF0, R_PADFLAST = R_PADF0 + PADFN_COUNT - 1, R_PADRATE, R_PADHELD, R_GPIOJOY,
        R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW };
-static int  rows[32], nrows;
+static int  rows[40], nrows, rtop;
 static char message[100];
 
 static void
@@ -158,15 +159,17 @@ build_rows(void)
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
     static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, -1 };
-    static int       pad[20];
+    static int       pad[40];
     static const int net[]   = { R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, -1 };
     static const int *const all[] = { pc, video, sound, drv, pad, net, men };
 
     nrows = 0;
     if (area >= AREAS) return;
     if (area == A_PAD) {
-        int n = 0, was = pad[at < 19 ? at : 19];
-        pad[n++] = R_PADDEV; pad[n++] = R_PADDIR; pad[n++] = R_PADMAP; pad[n++] = R_PADRATE; pad[n++] = R_PADHELD;
+        int n = 0, was = pad[at < 39 ? at : 39];
+        pad[n++] = R_PADDEV; pad[n++] = R_PADDIR;
+        for (int f = 0; f < PADFN_COUNT; f++) pad[n++] = R_PADF0 + f;
+        pad[n++] = R_PADRATE; pad[n++] = R_PADHELD;
         pad[n++] = R_GPIOJOY;
         pad[n++] = R_BT;
         if (options.bluetooth) {
@@ -187,6 +190,14 @@ build_rows(void)
 static const char *
 row_label(int r)
 {
+    if (r >= R_PADF0 && r <= R_PADFLAST) {                  /* as in Pi4000: what the input does */
+        static const char *const jde[PADFN_COUNT] = { "  Joystick-Knopf 1", "  Joystick-Knopf 2", "  Joystick-Knopf 3", "  Joystick-Knopf 4", "  hoch", "  runter", "  links", "  rechts", "  Dauerfeuer", "  Taste Esc", "  PiDOS-Menü" };
+        static const char *const jen[PADFN_COUNT] = { "  joystick button 1", "  joystick button 2", "  joystick button 3", "  joystick button 4", "  up", "  down", "  left", "  right", "  autofire", "  key Esc", "  PiDOS menu" };
+        static const char *const kde[4] = { "  Taste Strg", "  Taste Alt", "  Leertaste", "  Taste Enter" }, *const ken[4] = { "  key Ctrl", "  key Alt", "  key Space", "  key Enter" };
+        int f = r - R_PADF0;
+        if (options.paddir == 1) { if (f < 4) return T(kde, ken)[f]; if (f >= PADFN_UP && f <= PADFN_RIGHT) { static const char *const ade[4] = { "  Pfeil hoch", "  Pfeil runter", "  Pfeil links", "  Pfeil rechts" }, *const aen[4] = { "  arrow up", "  arrow down", "  arrow left", "  arrow right" }; return T(ade, aen)[f - PADFN_UP]; } }
+        return T(jde, jen)[f];
+    }
     static char b[24];
     if (r >= R_BTDEV && r < R_BTPAIRED) return T("  gefunden", "  found");
     if (r >= R_OPTS && r < R_MEDIA) return T("  Einstellungen ...", "  options ...");
@@ -225,9 +236,8 @@ row_label(int r)
         case R_BTSCAN:    return T("  Controller suchen", "  search");
         case R_BTPAIRED:  return T("  Gekoppelt", "  paired");
         case R_PADDEV:    return "Controller";
-        case R_PADDIR:    return T("  Richtungen", "  directions");
-        case R_PADMAP:    return T("  Tasten belegen", "  buttons");
-        case R_PADRATE:   return T("  Dauerfeuer", "  autofire");
+        case R_PADDIR:    return T("  Steuerung", "  works as");
+        case R_PADRATE:   return T("  Dauerfeuer-Tempo", "  autofire speed");
         case R_PADHELD:   return T("  Gedrückt", "  held");
         case R_GPIOJOY:   return T("Atari an GPIO", "Atari via GPIO");
         case R_FOLLOW:    return T("Frequenz folgt PC", "Rate follows PC");
@@ -265,26 +275,16 @@ rate_name(int r)
     return n[r];
 }
 
-#define PADROWS 7                           /* joystick buttons 1-4, autofire, menu, a key */
-static const int pad_row_does[PADROWS - 1] = { 1, 2, 3, 4, PADDO_AUTO, PADDO_MENU };
+static int plearn;                          /* waiting for an input for this function (+ 1) */
 
 static const char *
-pad_button(int b)
+pad_input_name(int in)
 {
-    static const char *const de[] = { "Unten (Kreuz, B)", "Rechts (Kreis, A)", "Links (Quadrat, Y)", "Oben (Dreieck, X)", "L1", "R1", "L2", "R2",
-                                      "Share, -", "Options, +", "linker Stick", "rechter Stick", "PS, Home" };
-    static const char *const en[] = { "south (cross, B)", "east (circle, A)", "west (square, Y)", "north (triangle, X)", "L1", "R1", "L2", "R2",
-                                      "share, -", "options, +", "left stick", "right stick", "PS, home" };
-    return T(de, en)[b];
-}
-
-static const char *
-pad_does(int what)
-{
-    static char b[40];
-    if (what > PADDO_KEY) { snprintf(b, sizeof b, "%s %s", T("Taste", "key"), pad_key_name(what - PADDO_KEY, options.language)); return b; }
-    if (what >= 1 && what <= 4) { snprintf(b, sizeof b, T("Joystick-Knopf %d", "joystick button %d"), what); return b; }
-    return what == PADDO_AUTO ? T("Dauerfeuer", "autofire") : what == PADDO_MENU ? T("PiDOS-Menü", "PiDOS menu") : T("nichts", "nothing");
+    static char b[24];
+    static const char *const de[4] = { "Kreuz hoch", "Kreuz runter", "Kreuz links", "Kreuz rechts" }, *const en[4] = { "cross up", "cross down", "cross left", "cross right" };
+    if (in >= 1 && in <= PAD_BUTTONS) { snprintf(b, sizeof b, T("Taste %d", "button %d"), in); return b; }
+    if (in >= 14 && in <= 17) return T(de, en)[in - 14];
+    return T("keine", "none");
 }
 
 static const char *
@@ -307,6 +307,10 @@ static int bt_sure;                         /* Gekoppelt: the second Enter forge
 static const char *
 row_value(int r)
 {
+    if (r >= R_PADF0 && r <= R_PADFLAST) {
+        if (plearn == r - R_PADF0 + 1) return T("Taste drücken ...", "press a button ...");
+        return pad_input_name(pad_source(r - R_PADF0));
+    }
     static char b[80];
     if (r >= R_BTDEV && r < R_BTPAIRED) return bt_found_name(r - R_BTDEV);
     if (r < SET_COUNT) return word(set_name(r, set_get(r)), r);
@@ -347,8 +351,7 @@ row_value(int r)
             snprintf(b, sizeof b, "%d", bt_paired());
             return b;
         case R_PADDEV: return pad_there() ? pad_names() : T("kein Controller", "no controller");
-        case R_PADDIR: return options.paddir ? T("Tastatur (Pfeiltasten)", "keyboard (arrow keys)") : "Joystick";
-        case R_PADMAP: return "...";
+        case R_PADDIR: return options.paddir ? T("Tastatur", "keyboard") : "Joystick";
         case R_PADRATE: {
             static const int n[] = { 5, 8, 12, 20 };
             snprintf(b, sizeof b, T("%d mal pro Sekunde", "%d a second"), n[options.padrate & 3]);
@@ -359,9 +362,11 @@ row_value(int r)
             int      n = 0;
             if (!pad_there()) return T("kein Controller", "no controller");
             b[0] = 0;
-            for (int i = 0; i < PAD_BUTTONS; i++)
-                if (h >> i & 1 && n < 40) n += snprintf(b + n, sizeof b - n, "%s%s", n ? ", " : "", pad_button(i));
-            if (h >> 16 && n < 50) n += snprintf(b + n, sizeof b - n, "%s%s%s%s%s", n ? ", " : "", h & PAD_LEFT ? T("links ", "left ") : "", h & PAD_RIGHT ? T("rechts ", "right ") : "", h & PAD_UP ? T("hoch ", "up ") : "", h & PAD_DOWN ? T("runter ", "down ") : "");
+            for (int in = 1; in < PADIN_COUNT; in++) {
+                static const uint32_t dir[4] = { PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT };
+                int is = in <= PAD_BUTTONS ? (int) (h >> (in - 1) & 1) : !!(h & dir[in - 14]);
+                if (is && n < 44) n += snprintf(b + n, sizeof b - n, "%s%s", n ? ", " : "", pad_input_name(in));
+            }
             return b[0] ? b : "-";
         }
         case R_OUT: {
@@ -398,7 +403,6 @@ static char    folder[300];                 /* below the root, without "/" at th
 static int     target;                      /* row that gets the file */
 static int     lrow, lopt, lat, ltop;       /* list: of a row, or of option lopt */
 static int     oat, otop;                   /* options */
-static int     prow, plearn, pbtn;          /* buttons of the controller: row, waiting for a button (row + 1), the button for a key */
 static int     question;
 static int     disks_only;                  /* opened with Ctrl+Tab */
 static char    typed[24];                   /* name of a new folder */
@@ -639,7 +643,12 @@ change(int r, int d)
         return;
     }
     if (r == R_SHAREPW) { net_share = 1; snprintf(net_pw, sizeof net_pw, "%s", bm_net_smb_password()); push(NETPW); return; }
-    if (r == R_PADMAP) { prow = plearn = 0; push(PADMAP); return; }
+    if (r >= R_PADF0 && r <= R_PADFLAST) {                  /* <>: the next input; Enter: wait for one */
+        int f = r - R_PADF0;
+        if (d == 0) { plearn = plearn == f + 1 ? 0 : f + 1; return; }
+        pad_set_source(f, wrap(pad_source(f) + d, PADIN_COUNT));
+        return;
+    }
     if (r == R_BTPAIRED) { if (bt_sure) bt_forget(); bt_sure = !bt_sure && bt_paired(); return; }
     if (r == R_READY) {
         for (int i = ready_count(); i--;) ready_ok[i] = ready_there(i);
@@ -658,12 +667,7 @@ change(int r, int d)
         case R_GPIOJOY: options.gpiojoy = wrap(options.gpiojoy + d, 3); break;
         case R_BTSCAN: if (bt_ready()) bt_scan(); break;
         case R_PADRATE: options.padrate = (options.padrate + d) & 3; break;
-        case R_PADDIR: {
-            int usual = pad_is_preset(options.paddir);
-            options.paddir ^= 1;
-            if (usual) pad_preset(options.paddir);
-            break;
-        }
+        case R_PADDIR: options.paddir ^= 1; break;
         case R_FOLLOW: options.follow ^= 1; options.followok = 0; break;
         case R_OUT:   options.sound = wrap(options.sound + d, SND_COUNT); break;
         case R_TONE:
@@ -814,6 +818,7 @@ key(unsigned k)
     if (top() != SETUP) message[0] = 0;
     switch (top()) {
         case SETUP:
+            if (plearn) { plearn = 0; if (k == K_ESC || k == K_ENTER) break; }
             if (k == K_ESC) { if (in_rows) in_rows = 0; else leave_setup(); break; }
             if (!in_rows) {
                 area = move(area, A_END, k);
@@ -833,7 +838,7 @@ key(unsigned k)
                 if (k == K_ENTER || k == K_RIGHT) open_files(n);
             } else if (k == K_LEFT) change(n, -1);
             else if (k == K_RIGHT) change(n, 1);
-            else if (k == K_ENTER) { if (n < SET_COUNT && set_count(n) > 2) open_list(n, -1); else change(n, 1); }
+            else if (k == K_ENTER) { if (n < SET_COUNT && set_count(n) > 2) open_list(n, -1); else change(n, n >= R_PADF0 && n <= R_PADFLAST ? 0 : 1); }
             break;
         case LIST:
             n = lcount();
@@ -965,12 +970,6 @@ key(unsigned k)
                 if (n + strlen(c) <= 63) strcat(net_pw, c);
             }
             break;
-        case PADMAP:                            /* as in Pi4000: a row, Enter, then the button on the controller */
-            if (k == K_ESC || k == K_BACK) { if (plearn) plearn = 0; else depth--; break; }
-            if (plearn) break;
-            prow = move(prow, PADROWS, k);
-            if (k == K_ENTER) plearn = prow + 1;
-            break;
         case READY:
             if (k == K_ESC || k == K_BACK) { depth--; break; }
             lat = move(lat, ready_count(), k);
@@ -1006,12 +1005,6 @@ menu_key(int down, unsigned scan)
         eaten[scan] = 0;
         return e;                               /* the PC gets the release of every key it has seen */
     }
-    if (top() == PADKEY) {                      /* the key for a button of the pad, whatever it is */
-        if (scan != 0x15B && scan != 0x15C && !eaten[scan]) { options.pad[pbtn] = PADDO_KEY + scan; depth--; }
-        eaten[scan] = 1;
-        dirty = 1;
-        return 1;
-    }
     int want = (scan == K_F11 && ctrl) || (scan == K_ESC && (gui || (ctrl && options.hotkeys))) ? SETUP
              : (scan == K_F12 && ctrl) || (scan == K_TAB && (gui || (ctrl && options.hotkeys))) ? FILES : NONE;
     if (want) {
@@ -1041,22 +1034,11 @@ menu_pad(uint32_t hit)
 {
     if (!depth) return;
     dirty = 1;
-    if (top() == PADMAP && plearn && (hit & 0x1FFF)) {     /* the button for the row that waits */
-        int b = 0;
-        while (!(hit >> b & 1)) b++;
-        if (plearn - 1 < PADROWS - 1) {
-            int what = pad_row_does[plearn - 1];
-            for (int i = 0; i < PAD_BUTTONS; i++) if (options.pad[i] == what) options.pad[i] = 0;   /* one button for each */
-            options.pad[b] = what;
-            plearn = 0;
-        } else {
-            pbtn = b;
-            plearn = 0;
-            push(PADKEY);
-        }
+    if (top() == SETUP && plearn) {                     /* the input for the function that waits */
+        int in = pad_input(hit);
+        if (in) { pad_set_source(plearn - 1, in); plearn = 0; }
         return;
     }
-    if (top() == PADKEY) { if (hit & 0x1FFF) depth--; return; }
     if (hit & PAD_UP) key(K_UP);
     if (hit & PAD_DOWN) key(K_DOWN);
     if (hit & PAD_LEFT) key(K_LEFT);
@@ -1104,8 +1086,11 @@ draw_setup(void)
         bar(x, yy, 15, T(de, en)[i], i == area && !in_rows, i == area && in_rows ? BLUE : i < AREAS ? WHITE : LIGHT);
     }
     box(x + 17 * 8 - 6, y + 28, 1, 20 * 16, LIGHT);
-    for (int i = 0; i < nrows; i++) {
-        int yy = y + 32 + i * 20, sel = in_rows && i == at, r = rows[i];
+    scroll(&rtop, at, nrows, 15);                           /* long lists scroll */
+    if (rtop) print(x + 72 * 8, y + 32, "^", LIGHT, 1);
+    if (nrows > rtop + 15) print(x + 72 * 8, y + 32 + 14 * 20, "v", LIGHT, 1);
+    for (int i = rtop; i < nrows && i < rtop + 15; i++) {
+        int yy = y + 32 + (i - rtop) * 20, sel = in_rows && i == at, r = rows[i];
         const char *v = row_value(r);
         if (sel) box(x + 17 * 8, yy - 1, 57 * 8 + 4, 18, WHITE);
         print(x + 18 * 8, yy, row_label(r), sel ? BLUE : LIGHT, 19);
@@ -1192,39 +1177,6 @@ draw_files(void)
     print(x, y + 23 * 16 + 4, message[0] ? message : disks_only ? T("<> Laufwerk  Enter einlegen  Rück hoch  Esc schließen", "<> drive  Enter insert  Backspace up  Esc close")
                           : for_disk() ? T("Enter einbauen  Rechts Ordner öffnen  Rück hoch  Esc zurück", "Enter use  Right open folder  Backspace up  Esc back")
                                                  : T("Enter wählen   Rück hoch   Esc zurück", "Enter choose   Backspace up   Esc back"), message[0] ? ORANGE : LIGHT, 60);
-}
-
-static void
-draw_padmap(int ask)
-{
-    int  x, y;
-    char b[80];
-    window(64, 28, &x, &y);
-    print(x, y, T("Tasten des Controllers", "Buttons of the controller"), WHITE, 64);
-    box(x, y + 20, 64 * 8, 2, ORANGE);
-    for (int r = 0; r < PADROWS; r++) {
-        int yy = y + 32 + r * 18, sel = !ask && r == prow;
-        const char *what = r < PADROWS - 1 ? pad_does(pad_row_does[r]) : T("Taste der Tastatur ...", "key of the keyboard ...");
-        if (sel) box(x - 4, yy - 1, 64 * 8 + 8, 18, WHITE);
-        print(x, yy, what, sel ? BLUE : WHITE, 24);
-        b[0] = 0;
-        if (sel && plearn) snprintf(b, sizeof b, "%s", T("jetzt am Controller drücken ...", "now press it on the controller ..."));
-        else if (r < PADROWS - 1)
-            for (int i = 0; i < PAD_BUTTONS; i++)
-                if (options.pad[i] == pad_row_does[r] && strlen(b) + strlen(pad_button(i)) + 3 < 38)
-                    snprintf(b + strlen(b), sizeof b - strlen(b), "%s%s", b[0] ? ", " : "", pad_button(i));
-        print(x + 26 * 8, yy, b[0] || r == PADROWS - 1 ? b : "-", sel ? BLUE : LIGHT, 38);
-    }
-    print(x, y + 164, T("Was die Tasten tun", "What the buttons do"), LIGHT, 64);
-    for (int i = 0; i < PAD_BUTTONS; i++) {
-        int yy = y + 182 + i * 16, sel = ask && i == pbtn;
-        if (sel) box(x - 4, yy - 1, 64 * 8 + 8, 17, WHITE);
-        print(x, yy, pad_button(i), sel ? BLUE : LIGHT, 24);
-        print(x + 26 * 8, yy, sel ? T("jetzt auf der Tastatur drücken", "now press it on the keyboard") : pad_does(options.pad[i]), sel ? BLUE : WHITE, 38);
-    }
-    print(x, y + 400, plearn ? T("Taste am Controller drücken   Esc abbrechen", "press a button on the controller   Esc cancel")
-                             : T("Zeile wählen, Enter, dann die Taste am Controller drücken", "choose a row, Enter, then press the button on the controller"), LIGHT, 64);
-    print(x, y + 420, T("Esc zurück", "Esc back"), LIGHT, 64);
 }
 
 static void
@@ -1403,9 +1355,7 @@ menu_draw(uint32_t *pixels)
             case RATE:  draw_rate(); break;
             case RATE_OK: draw_rate_ok(); break;
             case HELP:  draw_help(); break;
-            case PADMAP: draw_padmap(0); break;
             case NETS:  draw_nets(); break;
             case NETPW: draw_netpw(); break;
-            case PADKEY: draw_padmap(1); i = depth; break;
         }
 }

@@ -17,6 +17,14 @@ extern "C" {
 /* what a button does, options.pad[]: 0 nothing, 1-4 joystick button, or one of these */
 enum { PADDO_AUTO = 5, PADDO_MENU, PADDO_SIMPLE, PADDO_KEY = 0x200 };   /* KEY + scan code */
 
+/* functions (options.padfn), as in Pi4000: each takes one input of the controllers */
+enum { PADFN_B1, PADFN_B2, PADFN_B3, PADFN_B4, PADFN_UP, PADFN_DOWN, PADFN_LEFT, PADFN_RIGHT, PADFN_AUTO, PADFN_ESC, PADFN_MENU, PADFN_COUNT };
+/* inputs: 0 none, 1-13 button 1-13 (bit 0-12), 14-17 the cross (or stick) up, down, left, right */
+#define PADIN_COUNT 18
+int         pad_source(int fn);                                             /* the input of a function */
+void        pad_set_source(int fn, int in);                                 /* and no other function keeps that input */
+int         pad_input(uint32_t bits);                                       /* the first input in bits, 0 none */
+
 #define PAD_SLOTS 14            /* 0-3 USB, 4-7 Bluetooth, 8-9 Atari joysticks on the GPIO pins, 10-13 second pads of twin USB adapters */
 void        pad_set_name(int slot, const char *name);                       /* the device's own name */
 const char *pad_names(void);                                                /* the names of those there */
@@ -24,8 +32,6 @@ void        pad_set(int slot, int there, uint32_t bits, int x, int y);      /* c
 void        pad_poll(void);                                                 /* core 0, often */
 uint32_t    pad_held(void);                                                 /* all pads together */
 int         pad_there(void);
-void        pad_preset(int keys);                                           /* options.pad for a joystick or for keys */
-int         pad_is_preset(int keys);
 const char *pad_key_name(int scan, int english);
 
 /* kernel/bluetooth.c */
