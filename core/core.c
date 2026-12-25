@@ -117,7 +117,13 @@ int  pidos_core_speed(void) { return runctl_speed(); }
 void
 pidos_mouse(int dx, int dy, int wheel, int buttons)
 {
-    mouse_scale(dx, dy);
+    static int restx, resty;            /* hundredths of a step, so that slow moves are not lost */
+
+    restx += dx * options.mousespeed;
+    resty += dy * options.mousespeed;
+    mouse_scale(restx / 100, resty / 100);
+    restx %= 100;
+    resty %= 100;
     if (wheel)
         mouse_set_z(wheel);
     mouse_set_buttons_ex(buttons);

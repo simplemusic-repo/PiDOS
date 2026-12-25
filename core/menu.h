@@ -31,6 +31,7 @@ typedef struct {
     int pad[13];                /* what its buttons do, see pad.h */
     int gpiojoy;                /* 0, 1 or 2 Atari joysticks on the GPIO pins (as in Pi4000 and BMC64) */
     int padfn[11];              /* which input each function has, see pad.h; 0: none */
+    int mousespeed;             /* 10..200 percent, in steps of 10 */
     char padname[32];           /* the controller the PC uses, by its name; empty: none */
 } pidos_options;
 extern pidos_options options;   /* sys/pidos.ini */

@@ -23,7 +23,7 @@
 
 extern const unsigned char pidos_font[256 * 16];
 pidos_options options = { 1, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 1, RATE_AUTO, 0, 1, 0, 0, 0, 1, 0, 1,
-    { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 } };                    /* as in pad.c */
+    { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 }, .mousespeed = 100 };                    /* as in pad.c */
 
 #define T(de, en) (options.language ? (en) : (de))
 #define BLUE   0x0055AA
@@ -36,7 +36,7 @@ pidos_options options = { 1, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 1, RATE_AUTO, 0, 
 #define ROWS   30
 
 static const pidos_options defaults = { 1, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 1, RATE_AUTO, 0, 1, 0, 0, 0, 1, 0, 1,
-    { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 } };                    /* as in pad.c */
+    { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 }, .mousespeed = 100 };                    /* as in pad.c */
 
 /* ---------------- sys/pidos.ini ---------------- */
 
@@ -47,7 +47,7 @@ static const struct { const char *name; int *v; int max; } ini[] = {
     { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
     { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 },
     { "turbo", &options.turbo, 2 }, { "rate", &options.rate, RATE_COUNT - 1 }, { "rateset", &options.rateset, 1 }, { "follow", &options.follow, 1 }, { "followok", &options.followok, 3 }, { "ratetest", &options.ratetest, 2 }, { "monitor", &options.monitor, 65535 },
-    { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 },
+    { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 }, { "mousespeed", &options.mousespeed, 200 },
     { "pada", &options.pad[0], 0x3FF }, { "padb", &options.pad[1], 0x3FF }, { "padc", &options.pad[2], 0x3FF }, { "padd", &options.pad[3], 0x3FF }, { "pade", &options.pad[4], 0x3FF }, { "padf", &options.pad[5], 0x3FF }, { "padg", &options.pad[6], 0x3FF }, { "padh", &options.pad[7], 0x3FF }, { "padi", &options.pad[8], 0x3FF }, { "padj", &options.pad[9], 0x3FF }, { "padk", &options.pad[10], 0x3FF }, { "padl", &options.pad[11], 0x3FF }, { "padm", &options.pad[12], 0x3FF },
     { "pfn0", &options.padfn[0], 31 }, { "pfn1", &options.padfn[1], 31 }, { "pfn2", &options.padfn[2], 31 }, { "pfn3", &options.padfn[3], 31 }, { "pfn4", &options.padfn[4], 31 }, { "pfn5", &options.padfn[5], 31 }, { "pfn6", &options.padfn[6], 31 }, { "pfn7", &options.padfn[7], 31 }, { "pfn8", &options.padfn[8], 31 }, { "pfn9", &options.padfn[9], 31 }, { "pfna", &options.padfn[10], 31 }
 };
@@ -67,6 +67,8 @@ options_load(void)
             for (unsigned i = 0; i < sizeof ini / sizeof *ini; i++)
                 if (!strcmp(name, ini[i].name) && v >= 0 && v <= ini[i].max) *ini[i].v = v;
     fclose(f);
+    options.mousespeed = options.mousespeed / 10 * 10;
+    if (options.mousespeed < 10) options.mousespeed = 100;
 }
 
 void
@@ -151,14 +153,14 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_PAD, A_NET, A_MENU, AREAS,
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
        R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADF0, R_PADFLAST = R_PADF0 + PADFN_COUNT - 1, R_PADRATE, R_PADHELD, R_GPIOJOY,
-       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW };
+       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE };
 static int  rows[40], nrows, rtop;
 static char message[100];
 
 static void
 build_rows(void)
 {
-    static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, R_TURBO, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_OPTS + SET_MOUSE, -1 };
+    static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, R_TURBO, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_MOUSE, R_OPTS + SET_MOUSE, -1 };
     static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_RATE, R_FOLLOW, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
@@ -219,6 +221,7 @@ row_label(int r)
         case SET_SOUND:   return T("Soundkarte 1", "Sound card 1");
         case SET_SOUND2:  return T("Soundkarte 2", "Sound card 2");
         case SET_MOUSE:   return T("Maus", "Mouse");
+        case R_MOUSE:     return T("  Geschwindigkeit", "  speed");
         case SET_FDD_A:   return T("Laufwerk A:", "Drive A:");
         case SET_FDD_B:   return T("Laufwerk B:", "Drive B:");
         case SET_CD:      return T("CD-Laufwerk", "CD drive");
@@ -398,6 +401,7 @@ row_value(int r)
         }
         case R_TONE:  return menu_sound();
         case R_VOL:   snprintf(b, sizeof b, "%d", options.volume); return b;
+        case R_MOUSE: snprintf(b, sizeof b, "%d %%", options.mousespeed); return b;
         default:      return "";
     }
 }
@@ -685,6 +689,7 @@ change(int r, int d)
             break;
         case R_TURBO: options.turbo = wrap(options.turbo + d, 3); core_set_turbo(options.turbo); break;
         case R_BORDER: options.border = wrap(options.border + d, 3); break;
+        case R_MOUSE: options.mousespeed += 10 * d; if (options.mousespeed < 10) options.mousespeed = 10; if (options.mousespeed > 200) options.mousespeed = 200; break;
         case R_SHAPE: options.shape = wrap(options.shape + d, SHAPE_COUNT); break;
         case R_VOL:   options.volume += d; if (options.volume < 0) options.volume = 0; if (options.volume > 10) options.volume = 10; break;
     }
