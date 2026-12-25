@@ -1,0 +1,63 @@
+diff --git a/src/codegen/codegen_backend_arm64_ops.c b/src/codegen/codegen_backend_arm64_ops.c
+index 63a4116..b9fe66a 100644
+--- a/src/codegen/codegen_backend_arm64_ops.c
++++ b/src/codegen/codegen_backend_arm64_ops.c
+@@ -2378,13 +2378,23 @@ extern int  codegen_flags_is_rebuild_zpna(const void *p);
+ extern int  codegen_flags_is_rebuild_c(const void *p);
+ 
+ /*Functions that only work on the flags*/
++extern int x87_dyn_fdiv(uint32_t imm);
+ static int
+ codegen_call_is_pure(const void *func)
+ {
+     return (func == (const void *) jit_CF_SET) || (func == (const void *) jit_NF_SET)
+         || (func == (const void *) jit_PF_SET) || (func == (const void *) jit_VF_SET)
+         || (func == (const void *) jit_ZF_SET) || (func == (const void *) jit_flags_rebuild)
+-        || codegen_flags_is_rebuild_zpna(func) || codegen_flags_is_rebuild_c(func);
++        || codegen_flags_is_rebuild_zpna(func) || codegen_flags_is_rebuild_c(func)
++        /*PiDOS: memory beyond the lookup tables (pages not looked up yet, video
++          memory, code pages) and the divide of the x87. None of them loads a
++          segment, changes the mode or reads the TSC; an interrupt they raise
++          (picint) or a timer they move (timer.c) takes the long way itself*/
++        || (func == (const void *) writemembl) || (func == (const void *) writememwl)
++        || (func == (const void *) writememll) || (func == (const void *) writememql)
++        || (func == (const void *) readmembl) || (func == (const void *) readmemwl)
++        || (func == (const void *) readmemll) || (func == (const void *) readmemql)
++        || (func == (const void *) x87_dyn_fdiv);
+ }
+ 
+ void
+diff --git a/src/pic.c b/src/pic.c
+index 3fcc1bc..2ef5ac7 100644
+--- a/src/pic.c
++++ b/src/pic.c
+@@ -1185,6 +1185,13 @@ picint_lines(uint16_t num, int level, int set, uint8_t *irq_state, int to_ioapic
+     uint16_t w;
+     pic_t   *dev;
+ 
++#if defined(USE_DYNAREC) && (defined(__aarch64__) || defined(_M_ARM64))
++    /* PiDOS: an interrupt raised by a C function a block called without the
++       long way (codegen_call_is_pure) is looked at at the next change of block */
++    if (set)
++        cpu_state.link_key = 0x100ull;
++#endif
++
+     /*
+        Do this because some emulated cards will, for whatever reason, attempt to
+        raise an IRQ at init when the PIC has not yet been properly initialized.
+diff --git a/src/timer.c b/src/timer.c
+index 246bcc1..f570874 100644
+--- a/src/timer.c
++++ b/src/timer.c
+@@ -45,6 +45,11 @@ timer_new_target(void)
+                 target = last;
+         }
+     }
++#if defined(USE_DYNAREC) && (defined(__aarch64__) || defined(_M_ARM64))
++    /* PiDOS: the short way from block to block took its limit from the old one */
++    if (target != timer_target)
++        cpu_state.link_key = 0x100ull;
++#endif
+     timer_target = target;
+ }
+ 
