@@ -29,7 +29,7 @@ static const int presets[2][PAD_BUTTONS] = {
 void pad_preset(int keys)    { memcpy(options.pad, presets[!!keys], sizeof options.pad); }
 int  pad_is_preset(int keys) { return !memcmp(options.pad, presets[!!keys], sizeof options.pad); }
 
-static struct { int there, x, y; uint32_t bits; } pads[PAD_SLOTS];
+static struct { int there, x, y; uint32_t bits; char name[32]; } pads[PAD_SLOTS];
 static uint32_t held;
 
 void
@@ -43,6 +43,33 @@ pad_set(int slot, int there, uint32_t bits, int x, int y)
 }
 
 uint32_t pad_held(void) { return held; }
+
+/* what a slot is called (the device's own name); "" forgets it */
+void
+pad_set_name(int slot, const char *name)
+{
+    if (slot < 0 || slot >= PAD_SLOTS) return;
+    int i = 0;
+    for (; name && name[i] && i < 31; i++) pads[slot].name[i] = name[i];
+    pads[slot].name[i] = 0;
+}
+
+/* the names of the controllers there, one after another */
+const char *
+pad_names(void)
+{
+    static char b[80];
+    int n = 0;
+    b[0] = 0;
+    for (int i = 0; i < PAD_SLOTS && n < 60; i++) {
+        if (!pads[i].there) continue;
+        const char *nm = pads[i].name[0] ? pads[i].name : "?";
+        int dup = 0;                                    /* a twin adapter is one name for two pads */
+        for (int j = 0; j < i; j++) if (pads[j].there && !strcmp(pads[j].name[0] ? pads[j].name : "?", nm)) dup = 1;
+        if (!dup) n += snprintf(b + n, sizeof b - n, "%s%s", n ? ", " : "", nm);
+    }
+    return b;
+}
 int      pad_there(void) { for (int i = 0; i < PAD_SLOTS; i++) if (pads[i].there) return 1; return 0; }
 
 /* the pads together; opposite directions at once do not exist */

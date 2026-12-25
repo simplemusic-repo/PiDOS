@@ -11,6 +11,8 @@
 #include <circle/string.h>
 #include <circle/synchronize.h>
 #include <circle/timer.h>
+#include <circle/usb/usbdevice.h>
+#include <circle/usb/usbfunction.h>
 #include <circle/util.h>
 #include <circle/usb/usbgamepad.h>
 #include <stdarg.h>
@@ -134,6 +136,12 @@ void PadsUpdate (CDeviceNameService &rNames)
 						nSeen & PAD_LEFT ? "left " : "", nSeen & PAD_RIGHT ? "right " : "", nSeen & PAD_UP ? "up " : "", nSeen & PAD_DOWN ? "down" : "");
 		}
 		s_nLast[k] = nSeen;
+		if (p && bThere)
+		{
+			CUSBFunction *pFunc = p;
+			const char *pName = pFunc->GetDevice () ? pFunc->GetDevice ()->GetProductName () : "";
+			pad_set_name (k < 4 ? (int) k : 10 + (int) i, pName[0] ? pName : "USB");
+		}
 		pad_set (k < 4 ? (int) k : 10 + (int) i, bThere, nBits, x, y);
 	}
 }

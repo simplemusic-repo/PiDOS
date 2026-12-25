@@ -36,6 +36,7 @@ void GpioJoyUpdate (void)
 			if (s_pPin[j][k] && s_pPin[j][k]->Read () == LOW) nBits |= Bits[k];
 		if ((nBits & PAD_UP) && (nBits & PAD_DOWN)) nBits &= ~(PAD_UP | PAD_DOWN);	// a broken stick or wiring
 		if ((nBits & PAD_LEFT) && (nBits & PAD_RIGHT)) nBits &= ~(PAD_LEFT | PAD_RIGHT);
+		pad_set_name (8 + j, "Atari joystick (GPIO)");
 		pad_set (8 + j, 1, nBits, 0, 0);
 	}
 }

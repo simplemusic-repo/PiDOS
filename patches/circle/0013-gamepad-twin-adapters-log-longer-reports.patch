@@ -1,3 +1,24 @@
+diff --git a/include/circle/usb/usbdevice.h b/include/circle/usb/usbdevice.h
+index d188be66..f0aa4579 100644
+--- a/include/circle/usb/usbdevice.h
++++ b/include/circle/usb/usbdevice.h
+@@ -95,6 +95,8 @@ public:
+ 	}
+ #endif
+ 
++	const char *GetProductName (void) const	{ return m_szProduct; }	// PiDOS: "" if it has none
++
+ protected:
+ 	void SetAddress (u8 ucAddress);		// xHCI: set slot ID
+ 
+@@ -104,6 +106,7 @@ private:
+ #endif
+ 
+ private:
++	char m_szProduct[40];			// PiDOS
+ 	CUSBHostController *m_pHost;
+ 	CUSBHCIRootPort	   *m_pRootPort;	// the root port, this device is connected to
+ 	CUSBStandardHub	   *m_pHub;		// alternatively the hub, this device is connected to
 diff --git a/include/circle/usb/usbgamepad.h b/include/circle/usb/usbgamepad.h
 index 8d4b88eb..897c9dda 100644
 --- a/include/circle/usb/usbgamepad.h
@@ -33,6 +54,36 @@ index c7e0cf94..43988183 100644
  };
  
  #endif
+diff --git a/lib/usb/usbdevice.cpp b/lib/usb/usbdevice.cpp
+index dbc710c3..2282daa9 100644
+--- a/lib/usb/usbdevice.cpp
++++ b/lib/usb/usbdevice.cpp
+@@ -53,6 +53,7 @@ CUSBDevice::CUSBDevice (CUSBHostController *pHost, TUSBSpeed Speed, CUSBHCIRootP
+ 	m_pConfigDesc (0),
+ 	m_pConfigParser (0)
+ {
++	m_szProduct[0] = '\0';
+ 	assert (m_pHost != 0);
+ 	assert (m_pRootPort != 0);
+ 
+@@ -84,6 +85,7 @@ CUSBDevice::CUSBDevice (CUSBHostController *pHost, TUSBSpeed Speed,
+ 	m_pConfigDesc (0),
+ 	m_pConfigParser (0)
+ {
++	m_szProduct[0] = '\0';
+ 	assert (m_pHost != 0);
+ 	assert (m_pHub != 0);
+ 
+@@ -371,6 +373,9 @@ boolean CUSBDevice::Initialize (void)
+ 		SerialNumber = USBString.Get ();
+ 	}
+ 
++	strncpy (m_szProduct, Product.GetLength () > 0 ? Product.c_str () : Vendor.c_str (), sizeof m_szProduct - 1);	// PiDOS
++	m_szProduct[sizeof m_szProduct - 1] = '\0';
++
+ 	if (   Vendor.GetLength () > 0
+ 	    || Product.GetLength () > 0)
+ 	{
 diff --git a/lib/usb/usbgamepad.cpp b/lib/usb/usbgamepad.cpp
 index f423357f..728ba256 100644
 --- a/lib/usb/usbgamepad.cpp

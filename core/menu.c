@@ -145,7 +145,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_PAD, A_NET, A_MENU, AREAS,
 
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
-       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDIR, R_PADMAP, R_PADRATE, R_PADHELD, R_GPIOJOY,
+       R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADMAP, R_PADRATE, R_PADHELD, R_GPIOJOY,
        R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW };
 static int  rows[32], nrows;
 static char message[100];
@@ -166,7 +166,7 @@ build_rows(void)
     if (area >= AREAS) return;
     if (area == A_PAD) {
         int n = 0, was = pad[at < 19 ? at : 19];
-        pad[n++] = R_PADDIR; pad[n++] = R_PADMAP; pad[n++] = R_PADRATE; pad[n++] = R_PADHELD;
+        pad[n++] = R_PADDEV; pad[n++] = R_PADDIR; pad[n++] = R_PADMAP; pad[n++] = R_PADRATE; pad[n++] = R_PADHELD;
         pad[n++] = R_GPIOJOY;
         pad[n++] = R_BT;
         if (options.bluetooth) {
@@ -224,11 +224,12 @@ row_label(int r)
         case R_BTSTATE:   return T("  Zustand", "  state");
         case R_BTSCAN:    return T("  Controller suchen", "  search");
         case R_BTPAIRED:  return T("  Gekoppelt", "  paired");
-        case R_PADDIR:    return "Controller";
+        case R_PADDEV:    return "Controller";
+        case R_PADDIR:    return T("  Richtungen", "  directions");
         case R_PADMAP:    return T("  Tasten belegen", "  buttons");
         case R_PADRATE:   return T("  Dauerfeuer", "  autofire");
         case R_PADHELD:   return T("  Gedrückt", "  held");
-        case R_GPIOJOY:   return T("Atari-Joysticks (GPIO)", "Atari joysticks (GPIO)");
+        case R_GPIOJOY:   return T("Atari an GPIO", "Atari via GPIO");
         case R_FOLLOW:    return T("Frequenz folgt PC", "Rate follows PC");
         case R_RATE:      return T("Bildfrequenz", "Picture rate");
         case R_SHAPE:     return T("Monitorform", "Monitor shape");
@@ -263,6 +264,9 @@ rate_name(int r)
     static const char *const n[] = { "Auto", "50 Hz", "60 Hz", "70 Hz", "75 Hz" };
     return n[r];
 }
+
+#define PADROWS 7                           /* joystick buttons 1-4, autofire, menu, a key */
+static const int pad_row_does[PADROWS - 1] = { 1, 2, 3, 4, PADDO_AUTO, PADDO_MENU };
 
 static const char *
 pad_button(int b)
@@ -342,6 +346,7 @@ row_value(int r)
             if (bt_sure) return T("Enter: alle vergessen", "Enter: forget them all");
             snprintf(b, sizeof b, "%d", bt_paired());
             return b;
+        case R_PADDEV: return pad_there() ? pad_names() : T("kein Controller", "no controller");
         case R_PADDIR: return options.paddir ? T("Tastatur (Pfeiltasten)", "keyboard (arrow keys)") : "Joystick";
         case R_PADMAP: return "...";
         case R_PADRATE: {
@@ -393,6 +398,7 @@ static char    folder[300];                 /* below the root, without "/" at th
 static int     target;                      /* row that gets the file */
 static int     lrow, lopt, lat, ltop;       /* list: of a row, or of option lopt */
 static int     oat, otop;                   /* options */
+static int     prow, plearn, pbtn;          /* buttons of the controller: row, waiting for a button (row + 1), the button for a key */
 static int     question;
 static int     disks_only;                  /* opened with Ctrl+Tab */
 static char    typed[24];                   /* name of a new folder */
@@ -633,7 +639,7 @@ change(int r, int d)
         return;
     }
     if (r == R_SHAREPW) { net_share = 1; snprintf(net_pw, sizeof net_pw, "%s", bm_net_smb_password()); push(NETPW); return; }
-    if (r == R_PADMAP) { oat = 0; push(PADMAP); return; }
+    if (r == R_PADMAP) { prow = plearn = 0; push(PADMAP); return; }
     if (r == R_BTPAIRED) { if (bt_sure) bt_forget(); bt_sure = !bt_sure && bt_paired(); return; }
     if (r == R_READY) {
         for (int i = ready_count(); i--;) ready_ok[i] = ready_there(i);
@@ -959,15 +965,11 @@ key(unsigned k)
                 if (n + strlen(c) <= 63) strcat(net_pw, c);
             }
             break;
-        case PADMAP:
-            if (k == K_ESC || k == K_BACK) { depth--; break; }
-            oat = move(oat, PAD_BUTTONS, k);
-            if (k == K_LEFT || k == K_RIGHT) {
-                int v = options.pad[oat];
-                v = v > PADDO_KEY ? (k == K_RIGHT ? 0 : PADDO_MENU) : wrap(v + (k == K_RIGHT ? 1 : -1), PADDO_MENU + 1);
-                options.pad[oat] = v;
-            }
-            if (k == K_ENTER) push(PADKEY);
+        case PADMAP:                            /* as in Pi4000: a row, Enter, then the button on the controller */
+            if (k == K_ESC || k == K_BACK) { if (plearn) plearn = 0; else depth--; break; }
+            if (plearn) break;
+            prow = move(prow, PADROWS, k);
+            if (k == K_ENTER) plearn = prow + 1;
             break;
         case READY:
             if (k == K_ESC || k == K_BACK) { depth--; break; }
@@ -1005,7 +1007,7 @@ menu_key(int down, unsigned scan)
         return e;                               /* the PC gets the release of every key it has seen */
     }
     if (top() == PADKEY) {                      /* the key for a button of the pad, whatever it is */
-        if (scan != 0x15B && scan != 0x15C && !eaten[scan]) { options.pad[oat] = PADDO_KEY + scan; depth--; }
+        if (scan != 0x15B && scan != 0x15C && !eaten[scan]) { options.pad[pbtn] = PADDO_KEY + scan; depth--; }
         eaten[scan] = 1;
         dirty = 1;
         return 1;
@@ -1039,8 +1041,19 @@ menu_pad(uint32_t hit)
 {
     if (!depth) return;
     dirty = 1;
-    if (top() == PADMAP && (hit & 0x1FFF)) {
-        for (int i = 0; i < PAD_BUTTONS; i++) if (hit >> i & 1) oat = i;
+    if (top() == PADMAP && plearn && (hit & 0x1FFF)) {     /* the button for the row that waits */
+        int b = 0;
+        while (!(hit >> b & 1)) b++;
+        if (plearn - 1 < PADROWS - 1) {
+            int what = pad_row_does[plearn - 1];
+            for (int i = 0; i < PAD_BUTTONS; i++) if (options.pad[i] == what) options.pad[i] = 0;   /* one button for each */
+            options.pad[b] = what;
+            plearn = 0;
+        } else {
+            pbtn = b;
+            plearn = 0;
+            push(PADKEY);
+        }
         return;
     }
     if (top() == PADKEY) { if (hit & 0x1FFF) depth--; return; }
@@ -1184,18 +1197,34 @@ draw_files(void)
 static void
 draw_padmap(int ask)
 {
-    int x, y;
-    window(64, 21, &x, &y);
+    int  x, y;
+    char b[80];
+    window(64, 28, &x, &y);
     print(x, y, T("Tasten des Controllers", "Buttons of the controller"), WHITE, 64);
     box(x, y + 20, 64 * 8, 2, ORANGE);
-    for (int i = 0; i < PAD_BUTTONS; i++) {
-        int yy = y + 32 + i * 18, sel = i == oat;
+    for (int r = 0; r < PADROWS; r++) {
+        int yy = y + 32 + r * 18, sel = !ask && r == prow;
+        const char *what = r < PADROWS - 1 ? pad_does(pad_row_does[r]) : T("Taste der Tastatur ...", "key of the keyboard ...");
         if (sel) box(x - 4, yy - 1, 64 * 8 + 8, 18, WHITE);
-        print(x, yy, pad_button(i), sel ? BLUE : LIGHT, 24);
-        print(x + 26 * 8, yy, sel && ask ? T("jetzt auf der Tastatur drücken", "now press it on the keyboard") : pad_does(options.pad[i]), sel ? BLUE : WHITE, 38);
+        print(x, yy, what, sel ? BLUE : WHITE, 24);
+        b[0] = 0;
+        if (sel && plearn) snprintf(b, sizeof b, "%s", T("jetzt am Controller drücken ...", "now press it on the controller ..."));
+        else if (r < PADROWS - 1)
+            for (int i = 0; i < PAD_BUTTONS; i++)
+                if (options.pad[i] == pad_row_does[r] && strlen(b) + strlen(pad_button(i)) + 3 < 38)
+                    snprintf(b + strlen(b), sizeof b - strlen(b), "%s%s", b[0] ? ", " : "", pad_button(i));
+        print(x + 26 * 8, yy, b[0] || r == PADROWS - 1 ? b : "-", sel ? BLUE : LIGHT, 38);
     }
-    print(x, y + 18 * 16, T("Am Controller drücken wählt die Zeile.", "Press a button on the controller to go to its row."), LIGHT, 64);
-    print(x, y + 20 * 16 + 4, T("<> Wirkung   Enter Taste der Tastatur   Esc zurück", "<> action   Enter key of the keyboard   Esc back"), LIGHT, 64);
+    print(x, y + 164, T("Was die Tasten tun", "What the buttons do"), LIGHT, 64);
+    for (int i = 0; i < PAD_BUTTONS; i++) {
+        int yy = y + 182 + i * 16, sel = ask && i == pbtn;
+        if (sel) box(x - 4, yy - 1, 64 * 8 + 8, 17, WHITE);
+        print(x, yy, pad_button(i), sel ? BLUE : LIGHT, 24);
+        print(x + 26 * 8, yy, sel ? T("jetzt auf der Tastatur drücken", "now press it on the keyboard") : pad_does(options.pad[i]), sel ? BLUE : WHITE, 38);
+    }
+    print(x, y + 400, plearn ? T("Taste am Controller drücken   Esc abbrechen", "press a button on the controller   Esc cancel")
+                             : T("Zeile wählen, Enter, dann die Taste am Controller drücken", "choose a row, Enter, then press the button on the controller"), LIGHT, 64);
+    print(x, y + 420, T("Esc zurück", "Esc back"), LIGHT, 64);
 }
 
 static void

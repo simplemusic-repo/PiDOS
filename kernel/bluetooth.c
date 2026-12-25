@@ -564,6 +564,7 @@ static conn_t *pad_cur;                           /* the controller being read *
 static void pad_publish(uint32_t raw, int left, int right, int up, int down, int x, int y)
 {
     if (!pad_cur) return;
+    pad_set_name(4 + (int)(pad_cur - conns), pad_cur->name[0] ? pad_cur->name : "Bluetooth");
     pad_set(4 + (int)(pad_cur - conns), 1,
             (raw & 0x1fffu) | (left ? PAD_LEFT : 0u) | (right ? PAD_RIGHT : 0u) | (up ? PAD_UP : 0u) | (down ? PAD_DOWN : 0u), x, y);
 }
