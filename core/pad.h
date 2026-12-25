@@ -27,7 +27,8 @@ int         pad_input(uint32_t bits);                                       /* t
 
 #define PAD_SLOTS 14            /* 0-3 USB, 4-7 Bluetooth, 8-9 Atari joysticks on the GPIO pins, 10-13 second pads of twin USB adapters */
 void        pad_set_name(int slot, const char *name);                       /* the device's own name */
-const char *pad_names(void);                                                /* the names of those there */
+int         pad_chosen_there(void);                                         /* the one of options.padname */
+void        pad_choose(int d);                                              /* the next or previous one, or none */
 void        pad_set(int slot, int there, uint32_t bits, int x, int y);      /* core 0; x, y: left stick, -32768 to 32767 */
 void        pad_poll(void);                                                 /* core 0, often */
 uint32_t    pad_held(void);                                                 /* all pads together */

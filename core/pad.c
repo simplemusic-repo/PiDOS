@@ -19,7 +19,7 @@
 #include "pad.h"
 
 #define HOLD_US 60000           /* a short press lasts at least so long: the game looks once a picture */
-static const int usual[PADFN_COUNT] = { 1, 2, 3, 4, 14, 15, 16, 17, 8, 9, 13 };    /* R2 autofire, share Esc, home menu */
+static const int usual[PADFN_COUNT];      /* nothing is set up until the user sets it (all 0: none) */
 
 int
 pad_source(int fn)
@@ -79,27 +79,40 @@ pad_set_name(int slot, const char *name)
     pads[slot].name[i] = 0;
 }
 
-/* the names of the controllers there, one after another */
-const char *
-pad_names(void)
+static const char *name_of(int i) { return pads[i].name[0] ? pads[i].name : "?"; }
+static int chosen(int i) { return pads[i].there && options.padname[0] && !strcmp(name_of(i), options.padname); }
+
+int
+pad_chosen_there(void)
 {
-    static char b[80];
-    int n = 0;
-    b[0] = 0;
-    for (int i = 0; i < PAD_SLOTS && n < 60; i++) {
-        if (!pads[i].there) continue;
-        const char *nm = pads[i].name[0] ? pads[i].name : "?";
-        int dup = 0;                                    /* a twin adapter is one name for two pads */
-        for (int j = 0; j < i; j++) if (pads[j].there && !strcmp(pads[j].name[0] ? pads[j].name : "?", nm)) dup = 1;
-        if (!dup) n += snprintf(b + n, sizeof b - n, "%s%s", n ? ", " : "", nm);
-    }
-    return b;
+    for (int i = 0; i < PAD_SLOTS; i++) if (chosen(i)) return 1;
+    return 0;
 }
+
+/* none, then every controller there (a twin adapter is one name for two pads), then none again */
+void
+pad_choose(int d)
+{
+    const char *list[PAD_SLOTS + 1];
+    int n = 1, at = 0;
+    list[0] = "";
+    for (int i = 0; i < PAD_SLOTS; i++) {
+        int dup = 0;
+        if (!pads[i].there) continue;
+        for (int k = 1; k < n; k++) dup |= !strcmp(list[k], name_of(i));
+        if (!dup) list[n++] = name_of(i);
+    }
+    for (int k = 1; k < n; k++) if (!strcmp(list[k], options.padname)) at = k;
+    at = (at + (d < 0 ? n - 1 : 1)) % n;
+    if (!strcmp(list[at], options.padname)) return;
+    snprintf(options.padname, sizeof options.padname, "%s", list[at]);
+}
+
 int      pad_there(void) { for (int i = 0; i < PAD_SLOTS; i++) if (pads[i].there) return 1; return 0; }
 
 /* the pads together; opposite directions at once do not exist */
 static uint32_t
-collect(int *x, int *y)
+collect(int *x, int *y, int all)
 {
     static uint64_t since[20];
     uint64_t now = pidos_micros();
@@ -107,7 +120,7 @@ collect(int *x, int *y)
 
     *x = *y = 0;
     for (int i = 0; i < PAD_SLOTS; i++) {
-        if (!pads[i].there) continue;
+        if (all ? !pads[i].there : !chosen(i)) continue;       /* the menu listens to all, the PC to the chosen one */
         want |= pads[i].bits;
         if (abs(pads[i].x) > abs(*x)) *x = pads[i].x;
         if (abs(pads[i].y) > abs(*y)) *y = pads[i].y;
@@ -160,7 +173,7 @@ pad_poll(void)
     joystick_state_t *js = &joystick_state[0][0];
     unsigned keys[24];
     int      x, y, n = 0, button[4] = { 0, 0, 0, 0 };
-    uint32_t bits = collect(&x, &y), hit = bits & ~seen;
+    uint32_t bits = collect(&x, &y, menu_is_open()), hit = bits & ~seen;
     uint64_t now = pidos_micros();
 
     seen = bits;
@@ -198,7 +211,7 @@ pad_poll(void)
     }
     keys_out(keys, n);
 
-    js->plat_joystick_nr = options.paddir == 0 && pad_there();
+    js->plat_joystick_nr = options.paddir == 0 && pad_chosen_there();
     int analog = pad_source(PADFN_UP) == 14 && pad_source(PADFN_DOWN) == 15 && pad_source(PADFN_LEFT) == 16 && pad_source(PADFN_RIGHT) == 17;
     if (!analog) x = y = 0;                                     /* directions on other inputs: only those count */
     js->axis[0] = left && x > -16000 ? -32767 : right && x < 16000 ? 32767 : abs(x) > 5000 ? x : 0;

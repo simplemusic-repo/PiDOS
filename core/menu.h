@@ -29,8 +29,9 @@ typedef struct {
     int paddir;                 /* 0: the pad is a joystick, 1: its directions are the arrow keys */
     int padrate;                /* 0..3: autofire */
     int pad[13];                /* what its buttons do, see pad.h */
-    int gpiojoy;
-    int padfn[11];              /* which input each function has, see pad.h; 0: as usual */                /* 0, 1 or 2 Atari joysticks on the GPIO pins (as in Pi4000 and BMC64) */
+    int gpiojoy;                /* 0, 1 or 2 Atari joysticks on the GPIO pins (as in Pi4000 and BMC64) */
+    int padfn[11];              /* which input each function has, see pad.h; 0: none */
+    char padname[32];           /* the controller the PC uses, by its name; empty: none */
 } pidos_options;
 extern pidos_options options;   /* sys/pidos.ini */
 void options_load(void);

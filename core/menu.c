@@ -60,7 +60,10 @@ options_load(void)
     FILE *f = fopen(root_path("sys/pidos.ini", path, sizeof path), "r");
     if (!f) return;
     while (fgets(line, sizeof line, f))
-        if (sscanf(line, "%39[a-z] = %d", name, &v) == 2)
+        if (!strncmp(line, "controller = ", 13)) {
+            line[strcspn(line, "\r\n")] = 0;
+            snprintf(options.padname, sizeof options.padname, "%.31s", line + 13);
+        } else if (sscanf(line, "%39[a-z0-9] = %d", name, &v) == 2)
             for (unsigned i = 0; i < sizeof ini / sizeof *ini; i++)
                 if (!strcmp(name, ini[i].name) && v >= 0 && v <= ini[i].max) *ini[i].v = v;
     fclose(f);
@@ -73,6 +76,7 @@ options_save(void)
     FILE *f = fopen(root_path("sys/pidos.ini", path, sizeof path), "w");
     if (!f) return;
     for (unsigned i = 0; i < sizeof ini / sizeof *ini; i++) fprintf(f, "%s = %d\n", ini[i].name, *ini[i].v);
+    fprintf(f, "controller = %s\n", options.padname);
     fclose(f);
 }
 
@@ -350,7 +354,11 @@ row_value(int r)
             if (bt_sure) return T("Enter: alle vergessen", "Enter: forget them all");
             snprintf(b, sizeof b, "%d", bt_paired());
             return b;
-        case R_PADDEV: return pad_there() ? pad_names() : T("kein Controller", "no controller");
+        case R_PADDEV:
+            if (!options.padname[0]) return T("keiner", "nothing");
+            if (pad_chosen_there()) return options.padname;
+            snprintf(b, sizeof b, "%.16s %s", options.padname, T("(nicht da)", "(not there)"));
+            return b;
         case R_PADDIR: return options.paddir ? T("Tastatur", "keyboard") : "Joystick";
         case R_PADRATE: {
             static const int n[] = { 5, 8, 12, 20 };
@@ -667,6 +675,7 @@ change(int r, int d)
         case R_GPIOJOY: options.gpiojoy = wrap(options.gpiojoy + d, 3); break;
         case R_BTSCAN: if (bt_ready()) bt_scan(); break;
         case R_PADRATE: options.padrate = (options.padrate + d) & 3; break;
+        case R_PADDEV: pad_choose(d); break;
         case R_PADDIR: options.paddir ^= 1; break;
         case R_FOLLOW: options.follow ^= 1; options.followok = 0; break;
         case R_OUT:   options.sound = wrap(options.sound + d, SND_COUNT); break;
