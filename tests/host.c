@@ -1,5 +1,5 @@
 /* host.c -- runs the PC on a Linux computer without a window, for tests.
-   host <root> step...   step: seconds, shot:FILE.ppm, key:XX[,XX..] (hex scan codes), speed */
+   host <root> step...   step: seconds, shot:FILE.ppm, key:XX[,XX..] (hex scan codes), mouse:DX,DY,CLICKS, speed */
 #include <math.h>
 #include <stdarg.h>
 #include <pthread.h>
@@ -83,6 +83,10 @@ int main(int argc, char **argv)
         } else if (!strncmp(s, "follow:", 7)) { menu_ask_follow(atoi(s + 7));
         } else if (!strncmp(s, "pad:", 4)) {                    /* pad:bits,x,y  as the pad now is; polled until the next step and after */
             unsigned b; int x = 0, y = 0; sscanf(s + 4, "%x,%d,%d", &b, &x, &y); pad_set(0, 1, b, x, y); usleep(100000);
+        } else if (!strncmp(s, "mouse:", 6)) {                  /* mouse:dx,dy,clicks (left button) */
+            int x = 0, y = 0, c = 0; sscanf(s + 6, "%d,%d,%d", &x, &y, &c);
+            while (x || y) { int a = x > 20 ? 20 : x < -20 ? -20 : x, b = y > 20 ? 20 : y < -20 ? -20 : y; pidos_mouse(a, b, 0, 0); x -= a; y -= b; usleep(15000); }
+            while (c--) { usleep(150000); pidos_mouse(0, 0, 0, 1); usleep(150000); pidos_mouse(0, 0, 0, 0); }
         } else if (!strncmp(s, "key:", 4)) {
             unsigned k[8], n = 0; for (char *p = strtok(s + 4, ","); p && n < 8; p = strtok(0, ",")) k[n++] = strtoul(p, 0, 16);
             for (unsigned j = 0; j < n; j++) { key_to_pc(1, k[j]); usleep(40000); }

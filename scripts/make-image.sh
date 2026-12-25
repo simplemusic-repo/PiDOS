@@ -31,7 +31,7 @@ if [[ -f $WORK/freedos/freedos.img ]]; then
 	sed 's/\r$//; s/$/\r/' "$PD_ROOT/freedos/fdauto.bat" > "$FT/FDAUTO.BAT"; mcopy -o -i "$FI" "$FT/FDAUTO.BAT" ::/FDAUTO.BAT
 	sed 's/\r$//; s/$/\r/' "$PD_ROOT/freedos/fdconfig.sys" > "$FT/FDCONFIG.SYS"; mcopy -o -i "$FI" "$FT/FDCONFIG.SYS" ::/FDCONFIG.SYS
 	for f in bench:/BENCH.BAT doom:/GAMES/DOOM.BAT quake:/GAMES/QUAKE.BAT duke:/GAMES/DUKE.BAT turrican:/GAMES/TURRICAN.BAT \
-		 tomb:/GAMES/TOMB.BAT quakefx:/GAMES/QUAKEFX.BAT qfx512:/GAMES/QFX512.BAT qfxbench:/GAMES/QFXBENCH.BAT; do
+		 tomb:/GAMES/TOMB.BAT quakefx:/GAMES/QUAKEFX.BAT qfx512:/GAMES/QFX512.BAT qfxbench:/GAMES/QFXBENCH.BAT cc:/GAMES/CC.BAT; do
 		mdir -i "$FI" "::${f#*:}" >/dev/null 2>&1 && mcopy -o -i "$FI" "$PD_ROOT/freedos/${f%%:*}.bat" "::${f#*:}"
 	done
 	mdir -i "$FI" ::/GAMES/QUAKEFX >/dev/null 2>&1 && mcopy -o -i "$FI" "$PD_ROOT/freedos/qfxbench.cfg" ::/GAMES/QUAKEFX/QFXBENCH.CFG \

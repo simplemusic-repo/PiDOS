@@ -4,7 +4,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="releases/v0.38.md"><img src="https://img.shields.io/badge/version-v0.38-2b6cb0" alt="v0.38"></a>
+<a href="releases/v0.39.md"><img src="https://img.shields.io/badge/version-v0.39-2b6cb0" alt="v0.39"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
@@ -15,20 +15,23 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.38). For trying out, not yet for daily use.
+> Early stage of development (v0.39). For trying out, not yet for daily use.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screens/quakefx.png" alt="Quake with Voodoo"><br><sub><b>Quake</b> with a 3dfx Voodoo (QDOS)</sub></td>
-<td width="50%"><img src="docs/screens/vdbench.png" alt="VDBENCH"><br><sub><b>VDBENCH</b>: PiDOS's own benchmark for the Voodoo</sub></td>
+<td width="33%"><img src="docs/screens/quakefx.png" alt="Quake with a 3dfx Voodoo (QDOS)"><br><sub><b>Quake</b> with a 3dfx Voodoo (QDOS)</sub></td>
+<td width="33%"><img src="docs/screens/tomb.png" alt="Tomb Raider (3dfx demo)"><br><sub><b>Tomb Raider</b> (3dfx demo)</sub></td>
+<td width="33%"><img src="docs/screens/cc.png" alt="Command &amp; Conquer (German demo)"><br><sub><b>Command &amp; Conquer</b> (German demo)</sub></td>
 </tr>
 <tr>
-<td><img src="docs/screens/tomb.png" alt="Tomb Raider"><br><sub><b>Tomb Raider</b> (3dfx demo)</sub></td>
-<td><img src="docs/screens/doom.png" alt="Doom"><br><sub><b>Doom</b></sub></td>
+<td width="33%"><img src="docs/screens/duke.png" alt="Duke Nukem 3D (shareware)"><br><sub><b>Duke Nukem 3D</b> (shareware)</sub></td>
+<td width="33%"><img src="docs/screens/doom.png" alt="Doom"><br><sub><b>Doom</b></sub></td>
+<td width="33%"><img src="docs/screens/turrican.png" alt="Turrican II (demo)"><br><sub><b>Turrican II</b> (demo)</sub></td>
 </tr>
 <tr>
-<td><img src="docs/screens/menu.png" alt="Menu"><br><sub>The menu (<b>Ctrl+Esc</b>), in English or German</sub></td>
-<td><img src="docs/screens/dos.png" alt="FreeDOS"><br><sub>FreeDOS 1.4 with games and benchmarks</sub></td>
+<td width="33%"><img src="docs/screens/vdbench.png" alt="VDBENCH: PiDOS"><br><sub><b>VDBENCH</b>: PiDOS's own benchmark for the Voodoo</sub></td>
+<td width="33%"><img src="docs/screens/dos.png" alt="FreeDOS 1.4 with games and benchmarks"><br><sub>FreeDOS 1.4 with games and benchmarks</sub></td>
+<td width="33%"><img src="docs/screens/menu.png" alt="The menu (Ctrl+Esc), in English or German"><br><sub>The menu (<b>Ctrl+Esc</b>), in English or German</sub></td>
 </tr>
 </table>
 
@@ -37,7 +40,7 @@ card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes f
 1. Write the image `PiDOSvX.XX.img` (or one you built yourself, see *Building*) to an SD card, for example with the Raspberry Pi Imager. What is new in each version is in [releases](releases)
 2. Put the card into the Pi 4 / 400, connect a monitor to HDMI 0 and a USB keyboard and mouse, switch on
 3. At the first start the Pi sets up the drive **PIDOS**, then FreeDOS starts
-4. Start a game: `DOOM`, `DUKE`, `QUAKE`, `QUAKEFX`, `TOMB`, `TURRICAN`. Measure the speed: `PDBENCH`, `VDBENCH`, `QFXBENCH`, `BENCH`
+4. Start a game: `CC` (Command & Conquer, German demo), `DOOM`, `DUKE`, `QUAKE`, `QUAKEFX`, `TOMB`, `TURRICAN`. Measure the speed: `PDBENCH`, `VDBENCH`, `QFXBENCH`, `BENCH`
 
 The menu and FreeDOS are in English with a US keyboard. The menu switches its language under System, *Language*.
 The keyboard in DOS is the line `KEYB` in `C:\FDAUTO.BAT` (German: delete the `REM` before `LH KEYB GR`).

@@ -1,0 +1,5 @@
+@ECHO OFF
+C:
+CD \GAMES\CC
+C&C.EXE %1 %2 %3 %4
+CD \

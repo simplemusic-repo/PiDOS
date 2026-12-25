@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""make-freedos.py FD14LITE.img out.img [bench [duke [turrican [tomb [quakefx]]]]] -- a hard disk with FreeDOS, ready to start,
+"""make-freedos.py FD14LITE.img out.img [bench [duke [turrican [tomb [quakefx [cc]]]]]] -- a hard disk with FreeDOS, ready to start,
    made from the FreeDOS 1.4 "LiteUSB" image. Needs mtools and nasm.
    bench: unpacked DOSBench, goes to C:\\BENCH; its Doom shareware to C:\\GAMES.
    duke: unpacked DN3DSW13.SHR of the Duke Nukem 3D shareware, turrican: unpacked demo
-   of Turrican II, tomb: unpacked 3dfx demo of Tomb Raider,
+   of Turrican II, tomb: unpacked 3dfx demo of Tomb Raider, cc: WESTWOOD/DEMO/INSTALL and
+   DEMOM.MIX of the Command & Conquer demo in one folder,
    quakefx: QDOS for the Voodoo with ID1\\PAK0.PAK of the Quake shareware, all go to C:\\GAMES."""
 import os, struct, subprocess, sys, tempfile, zipfile
 src, out = sys.argv[1], sys.argv[2]
@@ -60,7 +61,7 @@ def put(where, *f): run('mcopy', '-i', img, *f, '::' + where)
 def folder(where, src):
     run('mmd', '-i', img, '::' + where)
     run('mcopy', '-s', '-Q', '-i', img, *[os.path.join(src, n) for n in sorted(os.listdir(src))], '::' + where + '/')
-bench, duke, turrican, tomb, quakefx = args(3), args(4), args(5), args(6), args(7)
+bench, duke, turrican, tomb, quakefx, cc = args(3), args(4), args(5), args(6), args(7), args(8)
 run('mmd', '-i', img, '::/GAMES')
 if bench:
     put('/BENCH.BAT', os.path.join(here, 'bench.bat'))
@@ -81,6 +82,10 @@ if duke:                                                    # unpacked DN3DSW13.
 if turrican:                                                # the demo of Turrican II; does not run with EMM386
     folder('/GAMES/TURRICAN', turrican)
     put('/GAMES/TURRICAN.BAT', os.path.join(here, 'turrican.bat'))
+if cc:                                                      # the demo of Command & Conquer, set up for the Sound Blaster 16
+    folder('/GAMES/CC', cc)
+    put('/GAMES/CC.BAT', os.path.join(here, 'cc.bat'))
+    put('/GAMES/CC/CONQUER.INI', os.path.join(here, 'conquer.ini'))
 if tomb:                                                    # the 3dfx demo of Tomb Raider, set up for the Sound Blaster
     folder('/GAMES/TOMB', tomb)
     put('/GAMES/TOMB.BAT', os.path.join(here, 'tomb.bat'))
