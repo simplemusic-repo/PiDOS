@@ -1,0 +1,370 @@
+diff --git a/src/codegen/codegen_backend_arm64.c b/src/codegen/codegen_backend_arm64.c
+index 947dbbc..639da77 100644
+--- a/src/codegen/codegen_backend_arm64.c
++++ b/src/codegen/codegen_backend_arm64.c
+@@ -78,7 +78,7 @@ static void *codegen_gpf_charged[EXIT_CHARGED_GPF];
+ static void *codegen_ss_charged[EXIT_CHARGED_SS];
+ 
+ #    ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
+-codegen_link_slot_t codegen_link_slots[BLOCK_SIZE][CODEGEN_LINK_SLOTS];
++codegen_link_slot_t codegen_link_slots[BLOCK_SIZE][CODEGEN_LINK_SLOTS]; /*aligned to a cache line by its type*/
+ #    endif
+ #    ifdef CODEGEN_BACKEND_HAS_BLOCK_LINK
+ int codegen_link_entry_offset;
+@@ -1953,12 +1953,12 @@ _Static_assert(offsetof(codeblock_t, runs_left) == offsetof(codeblock_t, used) +
+ _Static_assert(offsetof(codegen_link_slot_t, exit_cs) == offsetof(codegen_link_slot_t, exit_pc) + 4
+                    && offsetof(codegen_link_slot_t, entry) == offsetof(codegen_link_slot_t, exit_pc) + 8,
+                "exit_pc/exit_cs and entry are loaded as one pair");
+-_Static_assert(offsetof(codegen_link_slot_t, status) == offsetof(codegen_link_slot_t, gen) + 4
+-                   && offsetof(codegen_link_slot_t, npxc) == offsetof(codegen_link_slot_t, gen) + 6,
+-               "gen and status/npxc are loaded as one pair");
+-_Static_assert(offsetof(codegen_link_slot_t, phys_page) == offsetof(codegen_link_slot_t, cr0_bits) + 8
+-                   && !(offsetof(codegen_link_slot_t, cr0_bits) & 7),
+-               "cr0_bits and phys_page are the low halves of one pair");
++_Static_assert(offsetof(codegen_link_slot_t, key) == offsetof(codegen_link_slot_t, entry) + 8
++                   && offsetof(codegen_link_slot_t, genp) == offsetof(codegen_link_slot_t, gen) + 8,
++               "entry and key, gen (with short_top) and genp are loaded as pairs");
++_Static_assert(offsetof(codegen_link_slot_t, npxc) == offsetof(codegen_link_slot_t, status) + 2
++                   && !(offsetof(codegen_link_slot_t, status) & 3),
++               "status and npxc are loaded as one word");
+ _Static_assert(offsetof(codegen_link_slot_t, xlat_val) == offsetof(codegen_link_slot_t, xlat) + 8
+                    && offsetof(codegen_link_slot_t, hash) == offsetof(codegen_link_slot_t, mem_exec) + 8
+                    && offsetof(codegen_link_slot_t, dirty_mask) == offsetof(codegen_link_slot_t, page_mask) + 8,
+@@ -2058,14 +2058,14 @@ build_link_fast_routine(codeblock_t *block)
+     host_arm64_CCMPX_REG_EQ(block, REG_X6, REG_X7, 0);
+     slow[0] = host_arm64_BNE_SHORT_(block);
+     found   = &block_write_data[block_pos];
+-    /*W8 = gen (with status and npxc above it)*/
+-    host_arm64_LDP_IMM_X(block, REG_X16, REG_X8, REG_X0, LINK_SLOT(block));
++    /*W8 = gen, with short_top above it; X16 = where the target's is*/
++    host_arm64_LDP_IMM_X(block, REG_X8, REG_X16, REG_X0, LINK_SLOT(gen));
+     host_arm64_LDP_IMM_X(block, REG_X10, REG_X13, REG_X0, LINK_SLOT(page_mask));
+     host_arm64_LDR_IMM_W(block, REG_W14, REG_CPUSTATE, CPU_OFFSET(_cycles));
+     host_arm64_LDR_IMM_W(block, REG_W11, REG_CPUSTATE, CPU_OFFSET(link_limit));
+-    host_arm64_LDR_IMM_W(block, REG_W4, REG_X16, offsetof(codeblock_t, link_gen));
++    host_arm64_LDR_IMM_W(block, REG_W4, REG_X16, 0);
+     host_arm64_LDR_IMM_X(block, REG_X13, REG_X13, 0);
+-    host_arm64_LDRH_IMM(block, REG_W9, REG_X0, LINK_SLOT(top_mask));
++    host_arm64_LDRH_IMM(block, REG_W9, REG_X0, LINK_SLOT(short_top));
+     host_arm64_LDR_IMM_W(block, REG_W12, REG_CPUSTATE, CPU_OFFSET(TOP));
+     host_arm64_CMP_REG(block, REG_W14, REG_W11);
+     slow[1] = host_arm64_BLE_SHORT_(block);
+@@ -2086,7 +2086,8 @@ build_link_fast_routine(codeblock_t *block)
+ 
+     /*The block reaches into a second chunk, of this page or the next*/
+     host_arm64_short_branch_set_offset(second, &block_write_data[block_pos]);
+-    host_arm64_LDR_IMM_X(block, REG_X4, REG_X0, LINK_SLOT(dirty_mask2));
++    host_arm64_LDR_IMM_X(block, REG_X4, REG_X0, LINK_SLOT(block));
++    host_arm64_LDR_IMM_X(block, REG_X4, REG_X4, offsetof(codeblock_t, dirty_mask2));
+     host_arm64_LDR_IMM_X(block, REG_X4, REG_X4, 0);
+     host_arm64_TSTX_REG(block, REG_X4, REG_X3);
+     host_arm64_short_branch_set_offset(host_arm64_BEQ_SHORT_(block), second_done);
+@@ -2096,9 +2097,8 @@ build_link_fast_routine(codeblock_t *block)
+ 
+     /*Always the same pc, and CS is the block's own, or the key is gone*/
+     codegen_link_direct_rout = &block_write_data[block_pos];
+-    host_arm64_LDR_IMM_X(block, REG_X6, REG_X0, LINK_SLOT(key));
++    host_arm64_LDP_IMM_X(block, REG_X15, REG_X6, REG_X0, LINK_SLOT(entry));
+     host_arm64_LDR_IMM_X(block, REG_X7, REG_CPUSTATE, CPU_OFFSET(link_key));
+-    host_arm64_LDR_IMM_X(block, REG_X15, REG_X0, LINK_SLOT(entry));
+     host_arm64_CMPX_REG(block, REG_X6, REG_X7);
+     host_arm64_short_branch_set_offset(host_arm64_BEQ_SHORT_(block), found);
+     host_arm64_B(block, link_slow_branch);
+@@ -2229,8 +2229,9 @@ build_link_routine(codeblock_t *block)
+     /*Target not freed or changed since the slot was filled. X16 = the
+       target block, W6 = the slot's status | npxc << 16*/
+     host_arm64_LDR_IMM_X(block, REG_X16, REG_X1, LINK_SLOT(block));
+-    host_arm64_LDP_IMM_W(block, REG_W5, REG_W6, REG_X1, LINK_SLOT(gen));
+-    host_arm64_LDR_IMM_W(block, REG_W4, REG_X16, offsetof(codeblock_t, link_gen));
++    host_arm64_LDP_IMM_X(block, REG_X5, REG_X4, REG_X1, LINK_SLOT(gen));
++    host_arm64_LDR_IMM_W(block, REG_W6, REG_X1, LINK_SLOT(status));
++    host_arm64_LDR_IMM_W(block, REG_W4, REG_X4, 0);
+     host_arm64_CMP_REG(block, REG_W4, REG_W5);
+     miss[nr_miss++] = host_arm64_BNE_SHORT_(block);
+ 
+@@ -2318,8 +2319,10 @@ build_link_routine(codeblock_t *block)
+     miss[nr_miss++] = host_arm64_BLE_SHORT_(block);
+ 
+     /*Paging and cache-disable bits as when the slot was filled. W9 = them,
+-      W12 = phys_page (the upper halves hold virt and rammask)*/
+-    host_arm64_LDP_IMM_X(block, REG_X9, REG_X12, REG_X1, LINK_SLOT(cr0_bits));
++      W12 = phys_page*/
++    host_arm64_LDR_IMM_W(block, REG_W9, REG_X1, LINK_SLOT(state));
++    host_arm64_LDR_IMM_W(block, REG_W12, REG_X1, LINK_SLOT(phys_page));
++    host_arm64_AND_IMM(block, REG_W9, REG_W9, 0xc0000000);
+     host_arm64_AND_IMM(block, REG_W10, REG_W13, 0xc0000000);
+     host_arm64_CMP_REG(block, REG_W10, REG_W9);
+     miss[nr_miss++] = host_arm64_BNE_SHORT_(block);
+@@ -2479,7 +2482,7 @@ build_link_routine(codeblock_t *block)
+     byte_mask = host_arm64_TBZ_SHORT_(block, REG_W13, 5);
+     host_arm64_SUB_IMM(block, REG_W10, REG_W10, 0x400 - 0x40);
+     host_arm64_short_branch_set_offset(byte_mask, &block_write_data[block_pos]);
+-    host_arm64_LDR_IMM_W(block, REG_W13, REG_X1, LINK_SLOT(cr0_bits));
++    host_arm64_LDR_IMM_W(block, REG_W13, REG_X1, LINK_SLOT(state)); /*bit 31: that of cr0*/
+     no_paging_2 = host_arm64_TBZ_SHORT_(block, REG_W13, 31);
+     link_addr_exact(block, REG_X13, readlookup2);
+     host_arm64_UBFX(block, REG_W17, REG_W10, 12, 20);
+@@ -2513,10 +2516,10 @@ build_link_routine(codeblock_t *block)
+         host_arm64_short_branch_set_offset(miss[c], miss_dest);
+ }
+ 
+-_Static_assert(offsetof(codegen_link_slot_t, set) == 86 && offsetof(codegen_link_slot_t, page_mask) == 88
+-                   && offsetof(codegen_link_slot_t, key) == 104
+-                   && offsetof(codegen_link_slot_t, page_mask2) == 120
+-                   && sizeof(codegen_link_slot_t) == 136 && sizeof(codegen_link_set_t) == 448,
++_Static_assert(offsetof(codegen_link_slot_t, key) == 16 && offsetof(codegen_link_slot_t, short_top) == 28
++                   && offsetof(codegen_link_slot_t, genp) == 32 && offsetof(codegen_link_slot_t, page_mask) == 40
++                   && offsetof(codegen_link_slot_t, page_mask2) == 56 && offsetof(codegen_link_slot_t, block) == 64
++                   && sizeof(codegen_link_slot_t) == 128 && sizeof(codegen_link_set_t) == 448,
+                "the set lookup copies a slot as the words below, and finds a set as 448 * its number");
+ #        define LINK_SET_E(n) ((int) offsetof(codegen_link_set_t, e[n]))
+ 
+@@ -2587,45 +2590,17 @@ build_link_set_routine(codeblock_t *block)
+     host_arm64_LDRB_REG(block, REG_W3, REG_X6, REG_X3);
+     host_arm64_STRB_IMM(block, REG_W3, REG_X5, offsetof(codegen_link_set_t, order));
+ 
+-    /*The two records trade places, bytes 0-47 first. X15 = the slot's new
+-      entry*/
+-    host_arm64_LDP_IMM_X(block, REG_X3, REG_X5, REG_X10, 0);
+-    host_arm64_LDP_IMM_X(block, REG_X6, REG_X7, REG_X10, 16);
+-    host_arm64_LDP_IMM_X(block, REG_X8, REG_X9, REG_X10, 32);
+-    host_arm64_LDP_IMM_X(block, REG_X11, REG_X12, REG_X0, 0);
+-    host_arm64_LDP_IMM_X(block, REG_X13, REG_X14, REG_X0, 16);
+-    host_arm64_LDP_IMM_X(block, REG_X16, REG_X17, REG_X0, 32);
+-    host_arm64_STP_IMM_X(block, REG_X3, REG_X5, REG_X0, 0);
+-    host_arm64_STP_IMM_X(block, REG_X6, REG_X7, REG_X0, 16);
+-    host_arm64_STP_IMM_X(block, REG_X8, REG_X9, REG_X0, 32);
+-    host_arm64_STP_IMM_X(block, REG_X11, REG_X12, REG_X10, 0);
+-    host_arm64_STP_IMM_X(block, REG_X13, REG_X14, REG_X10, 16);
+-    host_arm64_STP_IMM_X(block, REG_X16, REG_X17, REG_X10, 32);
+-    host_arm64_MOVX_REG(block, REG_X15, REG_X5, 0);
+-    host_arm64_LDP_IMM_X(block, REG_X3, REG_X5, REG_X10, 48);
+-    host_arm64_LDP_IMM_X(block, REG_X6, REG_X7, REG_X10, 64);
+-    host_arm64_LDR_IMM_X(block, REG_X8, REG_X10, 80);
+-    host_arm64_LDP_IMM_X(block, REG_X9, REG_X11, REG_X10, 88);
+-    host_arm64_LDP_IMM_X(block, REG_X12, REG_X13, REG_X0, 48);
+-    host_arm64_LDP_IMM_X(block, REG_X14, REG_X16, REG_X0, 64);
+-    host_arm64_LDR_IMM_X(block, REG_X17, REG_X0, 80);
+-    host_arm64_LDP_IMM_X(block, REG_X1, REG_X4, REG_X0, 88);
+-    host_arm64_STP_IMM_X(block, REG_X3, REG_X5, REG_X0, 48);
+-    host_arm64_STP_IMM_X(block, REG_X6, REG_X7, REG_X0, 64);
+-    host_arm64_STR_IMM_Q(block, REG_X8, REG_X0, 80);
+-    host_arm64_STP_IMM_X(block, REG_X9, REG_X11, REG_X0, 88);
+-    host_arm64_STP_IMM_X(block, REG_X12, REG_X13, REG_X10, 48);
+-    host_arm64_STP_IMM_X(block, REG_X14, REG_X16, REG_X10, 64);
+-    host_arm64_STR_IMM_Q(block, REG_X17, REG_X10, 80);
+-    host_arm64_STP_IMM_X(block, REG_X1, REG_X4, REG_X10, 88);
+-    host_arm64_LDP_IMM_X(block, REG_X3, REG_X5, REG_X10, 104);
+-    host_arm64_LDP_IMM_X(block, REG_X6, REG_X7, REG_X0, 104);
+-    host_arm64_STP_IMM_X(block, REG_X3, REG_X5, REG_X0, 104);
+-    host_arm64_STP_IMM_X(block, REG_X6, REG_X7, REG_X10, 104);
+-    host_arm64_LDP_IMM_X(block, REG_X3, REG_X5, REG_X10, 120);
+-    host_arm64_LDP_IMM_X(block, REG_X6, REG_X7, REG_X0, 120);
+-    host_arm64_STP_IMM_X(block, REG_X3, REG_X5, REG_X0, 120);
+-    host_arm64_STP_IMM_X(block, REG_X6, REG_X7, REG_X10, 120);
++    /*The two records trade places*/
++    for (int c = 0; c < (int) sizeof(codegen_link_slot_t); c += 32) {
++        host_arm64_LDP_IMM_X(block, REG_X3, REG_X5, REG_X10, c);
++        host_arm64_LDP_IMM_X(block, REG_X6, REG_X7, REG_X10, c + 16);
++        host_arm64_LDP_IMM_X(block, REG_X11, REG_X12, REG_X0, c);
++        host_arm64_LDP_IMM_X(block, REG_X13, REG_X14, REG_X0, c + 16);
++        host_arm64_STP_IMM_X(block, REG_X3, REG_X5, REG_X0, c);
++        host_arm64_STP_IMM_X(block, REG_X6, REG_X7, REG_X0, c + 16);
++        host_arm64_STP_IMM_X(block, REG_X11, REG_X12, REG_X10, c);
++        host_arm64_STP_IMM_X(block, REG_X13, REG_X14, REG_X10, c + 16);
++    }
+     /*The slot holds the key now: from the start, the short way first*/
+     host_arm64_B(block, codegen_link_fast_rout);
+ 
+diff --git a/src/codegen/codegen_block.c b/src/codegen/codegen_block.c
+index 5d7b453..8728b91 100644
+--- a/src/codegen/codegen_block.c
++++ b/src/codegen/codegen_block.c
+@@ -378,6 +378,9 @@ int codegen_block_link = 1;
+ /*Last link_gen handed out. Values only grow between wraps, so a block never
+   gets back a value a slot may still hold for it.*/
+ static uint32_t link_gen_last = 0;
++#    if defined(__aarch64__) || defined(_M_ARM64)
++uint32_t codegen_link_gen[BLOCK_SIZE] __attribute__((aligned(64)));
++#    endif
+ 
+ #    ifdef CODEGEN_BACKEND_HAS_LINK_SETS
+ codegen_link_set_t codegen_link_sets[CODEGEN_LINK_SETS] __attribute__((aligned(64)));
+@@ -493,10 +496,10 @@ codegen_link_block_changed(codeblock_t *block)
+           given out before the wrap can come back to the same block.*/
+         codegen_link_reset();
+         for (int c = 0; c < BLOCK_SIZE; c++)
+-            codeblock[c].link_gen = ++link_gen_last;
++            CODEGEN_LINK_GEN(&codeblock[c]) = ++link_gen_last;
+         link_gen_last++;
+     }
+-    block->link_gen = link_gen_last;
++    CODEGEN_LINK_GEN(block) = link_gen_last;
+ }
+ 
+ /*Empty the slots used by the block's own exits.*/
+@@ -510,6 +513,11 @@ link_slots_clear(codeblock_t *block)
+     memset(codegen_link_slots[get_block_nr(block)], 0, sizeof(codegen_link_slots[0]));
+ }
+ 
++#    if defined(__aarch64__) || defined(_M_ARM64)
++#        define LINK_SLOT_CR0(slot) ((slot)->state & 0xc0000000)
++#    else
++#        define LINK_SLOT_CR0(slot) ((slot)->cr0_bits)
++#    endif
+ void
+ codegen_link_patch(codegen_link_slot_t *from, codeblock_t *block, uint32_t phys)
+ {
+@@ -547,8 +555,8 @@ codegen_link_patch(codegen_link_slot_t *from, codeblock_t *block, uint32_t phys)
+        event checks. The block generation covers the target's compiled state;
+        current CPU and translation guards still have to match the record. */
+     if (slot->entry && slot->exit_pc == cpu_state.pc && slot->exit_cs == cs &&
+-        slot->block == block && slot->gen == block->link_gen && slot->status == cpu_cur_status &&
+-        slot->npxc == npxc && slot->cr0_bits == cr0_bits && slot->phys_page == page &&
++        slot->block == block && slot->gen == CODEGEN_LINK_GEN(block) && slot->status == cpu_cur_status &&
++        slot->npxc == npxc && LINK_SLOT_CR0(slot) == cr0_bits && slot->phys_page == page &&
+         slot->rammask == rammask && slot->xlat == xlat && slot->xlat_val == xlat_val)
+         return;
+ #    ifdef CODEGEN_BACKEND_HAS_LINK_SETS
+@@ -560,11 +568,13 @@ codegen_link_patch(codegen_link_slot_t *from, codeblock_t *block, uint32_t phys)
+     slot->exit_pc    = cpu_state.pc;
+     slot->exit_cs    = cs;
+     slot->block      = block;
+-    slot->gen        = block->link_gen;
++    slot->gen        = CODEGEN_LINK_GEN(block);
+     slot->status     = cpu_cur_status;
+     slot->npxc       = npxc;
++#if !defined(__aarch64__) && !defined(_M_ARM64)
+     slot->cr0_bits   = cr0_bits;
+     slot->virt       = virt;
++#endif
+     slot->phys_page  = page;
+     slot->rammask    = rammask;
+     slot->xlat       = xlat;
+@@ -580,7 +590,8 @@ codegen_link_patch(codegen_link_slot_t *from, codeblock_t *block, uint32_t phys)
+ #if defined(__aarch64__) || defined(_M_ARM64)
+     slot->key         = 0;
+     slot->page_mask2  = block->page_mask2;
+-    slot->dirty_mask2 = block->dirty_mask2;
++    slot->short_top   = slot->top_mask | (slot->top << 8);
++    slot->genp        = &CODEGEN_LINK_GEN(block);
+     slot->state      = (cpu_cur_status & ~(CPU_STATUS_FPU_PC24 | CPU_STATUS_FPU_RC_NZ)) | ((uint32_t) npxc << 16) | cr0_bits;
+ #endif
+     slot->entry      = &block->data[BLOCK_START + CODEGEN_LINK_ENTRY_OFFSET];
+diff --git a/src/codegen/codegen_link.h b/src/codegen/codegen_link.h
+index d8f7d68..42f6490 100644
+--- a/src/codegen/codegen_link.h
++++ b/src/codegen/codegen_link.h
+@@ -20,6 +20,60 @@
+   exit shares the first.*/
+ #define CODEGEN_LINK_SLOTS 3
+ 
++#if defined(__aarch64__) || defined(_M_ARM64)
++/*PiDOS: 128 bytes. The first cache line holds all the short way from block to
++  block looks at (build_link_fast_routine), so that a change of block costs
++  one line of the slot, one shared by the numbers of 16 blocks and one of the
++  page's dirty words. Spread over the record and the target's codeblock_t it
++  was four or five, and Quake lost more than a quarter of its misses in the
++  second level cache there.
++
++  key: once the long way has found everything in order, the epoch in which it
++  did, in the upper half what status, npxc and cr0 have to be. Equal to
++  cpu_state.link_key, only pc, the block, timers, TOP and the dirty bits are
++  left to look at. The epoch changes whenever a mapping or a translation may
++  have (codegen_link_new_epoch); any call of a C function from a block clears
++  the low byte in cpu_state, unless it is one codegen_call_is_pure() knows*/
++typedef struct codegen_link_slot_t {
++    uint32_t     exit_pc;     /*cpu_state.pc at the exit*/
++    uint32_t     exit_cs;     /*CS base at the exit*/
++    uint8_t     *entry;       /*Link entry of the target; NULL = empty slot*/
++    uint64_t     key;
++    uint32_t     gen;         /*the target's codegen_link_gen when the slot was filled*/
++    uint16_t     short_top;   /*top_mask | top << 8*/
++    uint16_t     pad;
++    uint32_t    *genp;        /*&codegen_link_gen[block_nr]*/
++    uint64_t     page_mask;   /*block->page_mask*/
++    uint64_t    *dirty_mask;  /*block->dirty_mask*/
++    uint64_t     page_mask2;  /*block->page_mask2*/
++
++    codeblock_t *block;       /*Target block*/
++    uint16_t     status;      /*cpu_cur_status after the FPU refresh*/
++    uint16_t     npxc;        /*cpu_state.npxc & 0x0f00*/
++    uint32_t     state;       /*for key; bits 30 and 31 are those of cr0*/
++    uint32_t     phys_page;   /*get_phys(exit_cs + exit_pc) & ~0xfff*/
++    uint32_t     rammask;     /*rammask, compared when paging is off*/
++    uintptr_t   *xlat;        /*&readlookup2[virt >> 12], compared when paging is on*/
++    uintptr_t    xlat_val;    /*readlookup2[virt >> 12], never (int)-1*/
++    uint8_t    **mem_exec;    /*&_mem_exec[phys >> MEM_GRANULARITY_BITS]*/
++    uint32_t    *hash;        /*&codeblock_hash[HASH(phys)]*/
++    /*Fits 16 bits (BLOCK_SIZE 0x10000); the routine loads it with the three
++      fields after it as one word*/
++    uint16_t     block_nr;    /*get_block_nr(block)*/
++    uint8_t      top_mask;    /*7 if the block has a static TOP, otherwise 0*/
++    uint8_t      top;         /*block->TOP if top_mask is 7, otherwise 0*/
++    uint8_t      two_page;    /*1 if block->page_mask2 is set*/
++    /*In the padding of the word block_nr starts, which the routine's hit
++      path tests only below bit 33. Every slot record of a set holds the
++      set's number, so a record keeps it right wherever it is copied*/
++    uint16_t     set;         /*the exit's set in codegen_link_sets, 0 = none*/
++} __attribute__((aligned(64))) codegen_link_slot_t;
++
++/*What link_gen is to the other backends: changes whenever the block is freed,
++  recompiled or has a field a slot relies on changed; never 0 once it did*/
++extern uint32_t codegen_link_gen[BLOCK_SIZE];
++#    define CODEGEN_LINK_GEN(block) codegen_link_gen[get_block_nr(block)]
++#else
+ typedef struct codegen_link_slot_t {
+     uint32_t     exit_pc;     /*cpu_state.pc at the exit*/
+     uint32_t     exit_cs;     /*CS base at the exit*/
+@@ -36,40 +90,15 @@ typedef struct codegen_link_slot_t {
+     uintptr_t    xlat_val;    /*readlookup2[virt >> 12], never (int)-1*/
+     uint8_t    **mem_exec;    /*&_mem_exec[phys >> MEM_GRANULARITY_BITS]*/
+     uint32_t    *hash;        /*&codeblock_hash[HASH(phys)]*/
+-#if defined(__aarch64__) || defined(_M_ARM64)
+-    /*Fits 16 bits there (BLOCK_SIZE 0x10000); the arm64 routine loads it with
+-      the three fields after it as one word*/
+-    uint16_t     block_nr;    /*get_block_nr(block)*/
+-#else
+     uint32_t     block_nr;    /*get_block_nr(block)*/
+-#endif
+     uint8_t      top_mask;    /*7 if the block has a static TOP, otherwise 0*/
+     uint8_t      top;         /*block->TOP if top_mask is 7, otherwise 0*/
+     uint8_t      two_page;    /*1 if block->page_mask2 is set*/
+-#if defined(CODEGEN_BACKEND_HAS_LINK_SETS) && (defined(__aarch64__) || defined(_M_ARM64))
+-    /*In the padding of the word block_nr starts, which the routine's hit
+-      path tests only below bit 33. Every slot record of a set holds the
+-      set's number, so a record keeps it right wherever it is copied. There
+-      is no room for it on x86-64, whose routine reads
+-      codegen_link_site_set.*/
+-    uint16_t     set;         /*the exit's set in codegen_link_sets, 0 = none*/
+-#endif
+     uint64_t     page_mask;   /*block->page_mask*/
+     uint64_t    *dirty_mask;  /*block->dirty_mask*/
+-#if defined(__aarch64__) || defined(_M_ARM64)
+-    /*The short way (PiDOS): once the long way has found everything in order,
+-      the epoch in which it did, in the upper half what status, npxc and cr0
+-      have to be. Equal to cpu_state.link_key, only pc, the block, timers,
+-      TOP and the dirty bits are left to look at. The epoch changes whenever
+-      a mapping or a translation may have (codegen_link_new_epoch); any call
+-      of a C function from a block clears the low byte in cpu_state*/
+-    uint64_t     key;
+-    uint32_t     state;
+-    uint32_t     pad;
+-    uint64_t     page_mask2;  /*block->page_mask2*/
+-    uint64_t    *dirty_mask2; /*block->dirty_mask2*/
+-#endif
+ } codegen_link_slot_t;
++#    define CODEGEN_LINK_GEN(block) (block)->link_gen
++#endif
+ 
+ /*Loop-top state of exec386_dynarec(), stored by the link routine.*/
+ extern int32_t  cycles_old;
+@@ -92,7 +121,7 @@ extern codegen_link_slot_t codegen_link_slots[BLOCK_SIZE][CODEGEN_LINK_SLOTS];
+ typedef struct codegen_link_set_t {
+     uint8_t             order;   /*codegen_link_set_mtf state*/
+ #if defined(__aarch64__) || defined(_M_ARM64)
+-    uint8_t             pad[7 + 32]; /*448 bytes in all*/
++    uint8_t             pad[7 + 56]; /*448 bytes in all*/
+ #else
+     uint8_t             pad[7];
+ #endif
