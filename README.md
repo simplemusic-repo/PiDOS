@@ -4,7 +4,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="releases/v0.43.md"><img src="https://img.shields.io/badge/version-v0.43-2b6cb0" alt="v0.43"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.43-2b6cb0" alt="v0.43"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
@@ -37,7 +37,7 @@ card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes f
 
 ## Quick start
 
-1. Write the image `PiDOSvX.XX.img` (or one you built yourself, see *Building*) to an SD card, for example with the Raspberry Pi Imager. What is new in each version is in [releases](releases)
+1. **[Download the latest image](https://github.com/simplemusic-repo/PiDOS/releases/latest)** (`PiDOSvX.XX.zip`), unpack it and write the `.img` to an SD card, for example with the Raspberry Pi Imager. This erases the whole card. What is new in each version is in [releases](releases)
 2. Put the card into the Pi 4 / 400, connect a monitor to HDMI 0 and a USB keyboard and mouse, switch on
 3. At the first start the Pi sets up the drive **PIDOS**, then FreeDOS starts
 4. Start a game: `CC` (Command & Conquer, German demo), `DOOM`, `DUKE`, `QUAKE`, `QUAKEFX`, `TOMB`, `TURRICAN`. Measure the speed: `PDBENCH`, `VDBENCH`, `QFXBENCH`, `BENCH`
@@ -84,12 +84,19 @@ picture after changing the rate in the menu: switch the Pi off within 20 seconds
 
 ## Controllers
 
-Plug in a USB controller, done. PS4 and Switch Pro controllers also work over the Pi's Bluetooth: menu,
-Controller, *search*, pair the one found with Enter. After that it connects by itself.
+Menu, Controller:
 
-The PC sees a joystick with four buttons. Instead, the menu can choose the keyboard (arrow keys) and
-give every button of the controller its own job: joystick button, autofire or a key of the keyboard. The
-PS or Home button opens the menu.
+1. Plug in a USB controller. PS4 and Switch Pro controllers also work over the Pi's Bluetooth: *search*, pair
+   the one found with Enter. After that it connects by itself
+2. Choose it in the row *Controller* with left and right. The PC uses a controller only when it is chosen,
+   *nothing* takes it away again without unplugging it
+3. Set it up, nothing is assigned from the start: go to a row (joystick buttons 1 to 4, the directions,
+   autofire, Esc, PiDOS menu), press Enter and then the button on the controller
+
+The PC sees a joystick with four buttons, or the controller works as a keyboard (arrow keys, Ctrl, Alt, Space,
+Enter): row *works as*. Atari / Commodore joysticks straight on the GPIO pins work too, wired like
+BMC64's GPIO Config 1: row *Atari via GPIO*. Switch the Pi off before connecting one, 3.3 V only, and leave the
+supply pin of the joystick socket unconnected.
 
 ## Network
 
