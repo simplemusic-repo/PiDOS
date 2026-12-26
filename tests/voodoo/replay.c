@@ -1,6 +1,7 @@
 /* Replays triangles (voodoo_params_t, as queued by voodoo_queue_triangle) through vid_voodoo_render.c for ARM64 under
    qemu-aarch64, with the recompiler or the interpreter, and writes a checksum for each: h FILE interp|jit OUT.
-   EVERY=n takes every n-th one, MUT=1 changes random mode bits. Build: aarch64-linux-gnu-gcc -static -DRENDER=\"...\" */
+   EVERY=n takes every n-th one, BENCH=1 only draws (for counting instructions), MUT=1 changes random mode bits. Build: aarch64-linux-gnu-gcc -static -DRENDER=\"...\" */
+#include <stdio.h>
 #include RENDER
 #include <stdio.h>
 #include <sys/mman.h>
@@ -24,10 +25,11 @@ int main(int c, char **a)
     voodoo_codegen_init(&v);
     while (fread(&p, sizeof p, 1, f) == 1) {
         if (n++ % skip) continue;
-        uint32_t *w = (uint32_t *) v.fb_mem; seed = 88172645463325252ull + n * 7919ull + (getenv("SEED") ? atoi(getenv("SEED")) * 104729ull : 0); rnd(); rnd(); rnd(); for (int i = 0; i < (1 << 20); i += 16) { uint64_t q = (uint64_t) rnd() << 32 | rnd(); for (int j = 0; j < 16; j += 2) { *(uint64_t *) (w + i + j) = q; q = q * 6364136223846793005ull + 1442695040888963407ull; } }
+        uint32_t *w = (uint32_t *) v.fb_mem; seed = 88172645463325252ull + n * 7919ull + (getenv("SEED") ? atoi(getenv("SEED")) * 104729ull : 0); rnd(); rnd(); rnd(); if (!getenv("BENCH") || n == 1) for (int i = 0; i < (1 << 20); i += 16) { uint64_t q = (uint64_t) rnd() << 32 | rnd(); for (int j = 0; j < 16; j += 2) { *(uint64_t *) (w + i + j) = q; q = q * 6364136223846793005ull + 1442695040888963407ull; } }
         if (getenv("MUT")) for (int mm = getenv("MUTN") ? atoi(getenv("MUTN")) : 1; mm; mm--) { uint32_t m = rnd(); if (m & 1) p.alphaMode ^= 1 << (rnd() % 24); if (m & 2) p.fbzColorPath ^= 1 << (rnd() % 26); if (m & 4) p.fogMode ^= 1 << (rnd() % 6); if (m & 8) p.fbzMode ^= 1 << (rnd() % 20); if (m & 16) p.textureMode[0] ^= 1 << (rnd() % 30);
             if (m & 64) p.tLOD[0] ^= 1 << (18 + rnd() % 12); if (m & 128) p.textureMode[1] = p.textureMode[0] ^ 1 << (rnd() % 30); for (int i = 0; i < 64; i++) { p.fogTable[i].fog = rnd(); p.fogTable[i].dfog = rnd(); } p.fogColor.r = rnd(); p.zaColor = rnd(); p.color0 = rnd(); p.color1 = rnd(); p.tmu[1] = p.tmu[0]; p.tLOD[1] = p.tLOD[0]; memcpy(p.tex_w_mask[1], p.tex_w_mask[0], sizeof p.tex_w_mask[0]); memcpy(p.tex_h_mask[1], p.tex_h_mask[0], sizeof p.tex_h_mask[0]); memcpy(p.tex_lod[1], p.tex_lod[0], sizeof p.tex_lod[0]); memcpy(p.tex_shift[1], p.tex_shift[0], sizeof p.tex_shift[0]); p.fbzMode &= ~(1 << 17); }
         v.params = p; for (int e = 0; e < 2; e++) voodoo_triangle(&v, &p, e);
+        if (getenv("BENCH")) { px = v.pixel_count[0] + v.pixel_count[1]; continue; }
         uint64_t h = 14695981039346656037ull; for (int i = 0; i < (1 << 19); i++) h = (h ^ ((uint64_t *) v.fb_mem)[i]) * 1099511628211ull;
         uint32_t now = v.pixel_count[0] + v.pixel_count[1]; uint32_t r[10] = { n, h, h >> 32, now - (uint32_t) px, p.fbzMode, p.fbzColorPath, p.alphaMode, p.fogMode, p.textureMode[0], p.textureMode[1] }; px = now; fwrite(r, sizeof r, 1, o);
         if (getenv("FBDUMP") && atoi(getenv("FBDUMP")) == n) { FILE *g = fopen(getenv("FBFILE"), "wb"); fwrite(v.fb_mem, 1, 4 << 20, g); fclose(g); }

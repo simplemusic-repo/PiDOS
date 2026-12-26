@@ -1,0 +1,785 @@
+diff --git a/src/include/86box/vid_voodoo_fast4_arm64.h b/src/include/86box/vid_voodoo_fast4_arm64.h
+new file mode 100644
+index 0000000..5b7cbe6
+--- /dev/null
++++ b/src/include/86box/vid_voodoo_fast4_arm64.h
+@@ -0,0 +1,347 @@
++/*
++ * vid_voodoo_fast4_arm64.h -- PiDOS: four pixels at a time for the most common modes of the Voodoo
++ *
++ * For textures with perspective and bilinear filter, for plain colours, with the usual ways
++ * to combine and blend them. Everything else is left to vid_voodoo_fast_arm64.h, see v4_can().
++ * The result is that of the interpreter, bit by bit. A line is drawn from left to right in
++ * groups of four that begin at a multiple of 4, whatever direction the triangle has.
++ *
++ * Colours are halfwords: blue and green of the four pixels in one register, red and alpha in another.
++ */
++#ifndef VIDEO_VOODOO_FAST4_ARM64_H
++#define VIDEO_VOODOO_FAST4_ARM64_H
++#include <arm_neon.h>
++
++enum { V4_TEX, V4_MOD, V4_I };                                      /* the colour: texture, texture * (1 + I), I */
++enum { V4_NOBLEND, V4_LIGHT, V4_BLEND };                            /* LIGHT: picture * (1 - colour), as for lightmaps */
++
++/* A line is done in several short loops, one after the other, for up to V4_GROUPS groups: the depth test, the
++   reciprocals, the coordinates in the texture and the rest. One pixel needs hundreds of clocks from the first to
++   the last, and the processor only looks ahead by 128 steps; in short loops it has several groups under way. */
++#define V4_GROUPS 32
++
++typedef struct v4_ctx_t {
++    /* for every line */
++    int64_t        s, t, w, dw;                 /* at the group's first pixel */
++    int32x4_t      rgba;
++    uint16_t      *fb, *aux;
++    int32_t        x, xl, xr, z;                /* x: the first pixel of the first group; xl to xr are drawn */
++    uint16x4_t     dith;
++    /* for every LOD */
++    int32x4_t      lod, w_mask, h_mask, shift;
++    int32x4_t      s_and, t_and;                /* ~0 with clamping, which then does it alone */
++    const uint32_t *tex;
++    /* for every triangle */
++    int64_t        dsdx, dtdx, dwdx, ddwdx;
++    int32x4_t      drgba, fixed;                /* fixed: I where it is a register, color0 or color1 */
++    uint32x4_t     iterated;                    /* where it is not */
++    int32_t        dzdx;
++    int            level;                       /* LOD of all pixels, -1: varies */
++    int16_t        bias;
++    uint16_t       flip, dwrite;                /* the depth test and its write: 0 or ffff; new ^ flip <= old ^ flip */
++    uint16_t       lt, eq, gt;                  /* if it is none of <=, >= and always */
++    uint16_t       alt, aeq, agt, aref;
++    uint8_t        clamp_s, clamp_t, col, a_kind, atest, chroma, dithers, odd_depth, sf, df;
++    uint32_t       key;
++    /* what the loops leave to each other */
++    uint16x4_t     pass[V4_GROUPS], depth[V4_GROUPS];
++    int32x2_t      q[V4_GROUPS][2];             /* 1 / W */
++    uint32_t       row[V4_GROUPS + 2][2][4];        /* where the left texels are, in the upper and in the lower row */
++    int32x4_t      part[V4_GROUPS];             /* their weights: S and, 16 bits higher, T */
++    int32x4_t      column[V4_GROUPS];           /* S of the left texels */
++    uint64_t       edge[V4_GROUPS];             /* not 0: S is at the border of the texture */
++    uint16x8_t     i[V4_GROUPS][2];             /* I: blue and green, red and alpha */
++    uint8_t        seen[V4_GROUPS + 1];         /* the groups with something to draw */
++} v4_ctx_t;
++
++static const struct {
++    double  k[2];
++    int32_t eight[4], fifteen[4], ones[4];
++} v4_const __attribute__((aligned(64))) = {
++    { 281474976710656.0 * (1.0 + 1.0 / 1125899906842624.0), 281474976710656.0 * (1.0 + 1.0 / 1125899906842624.0) },
++    { 8, 8, 8, 8 }, { 15, 15, 15, 15 }, { 1, 1, 1, 1 }
++};
++
++static const uint16_t v4_heads[4][4] = { { 0xffff, 0xffff, 0xffff, 0xffff }, { 0, 0xffff, 0xffff, 0xffff }, { 0, 0, 0xffff, 0xffff }, { 0, 0, 0, 0xffff } };
++static const uint16_t v4_tails[4][4] = { { 0xffff, 0, 0, 0 }, { 0xffff, 0xffff, 0, 0 }, { 0xffff, 0xffff, 0xffff, 0 }, { 0xffff, 0xffff, 0xffff, 0xffff } };
++
++/* 2^48 / w for 2^17 < w < 2^52, rounded down as an integer division does it. From an estimate of 8 bits
++   in three steps to 51 bits; k is 2^48 and 2^-50 of it more, so that whole results are never too small,
++   and all others are farther from the next integer than that (1 / w of 2^48 / w). */
++static inline __attribute__((always_inline)) int32x2_t
++v4_reciprocal(int64x2_t w, float64x2_t k)
++{
++    const float64x2_t d = vcvtq_f64_s64(w);
++    float64x2_t       e = vrecpeq_f64(d);
++
++    e = vmulq_f64(e, vrecpsq_f64(d, e));
++    e = vmulq_f64(e, vrecpsq_f64(d, e));
++    return vmovn_s64(vcvtq_s64_f64(vmulq_f64(vmulq_f64(e, k), vrecpsq_f64(d, e))));
++}
++
++/* a * b / 255 as (n + 1 + (n >> 8)) >> 8 */
++static inline __attribute__((always_inline)) uint16x4_t
++v4_mul255(uint16x4_t a, uint16x4_t b)
++{
++    const uint16x4_t n = vmul_u16(a, b);
++    return vshr_n_u16(vsra_n_u16(vadd_u16(n, vdup_n_u16(1)), n, 8), 8);
++}
++
++/* one half of a blend: colour x with the factor func; own: the colour a colour factor means */
++static inline __attribute__((always_inline)) uint16x4_t
++v4_factor(int func, uint16x4_t x, uint16x4_t alpha, uint16x4_t own)
++{
++    const uint16x4_t ff = vdup_n_u16(255);
++    switch (func) {
++        case AFUNC_AZERO:        return vdup_n_u16(0);
++        case AFUNC_ASRC_ALPHA:   return v4_mul255(x, alpha);
++        case AFUNC_A_COLOR:      return v4_mul255(x, own);
++        case AFUNC_AOMSRC_ALPHA: return v4_mul255(x, vsub_u16(ff, alpha));
++        case AFUNC_AOM_COLOR:    return v4_mul255(x, vsub_u16(ff, own));
++        default:                 return x;
++    }
++}
++
++/* 2c - c / 16 + c / 128 + dither, by 16; for green twice as much */
++#define V4_DITHER(c, up, down) vshr_n_u16(vadd_u16(vsub_u16(vsra_n_u16(vshl_n_u16(c, up), c, down), vshr_n_u16(c, 4)), x->dith), 4)
++
++static inline __attribute__((always_inline)) void
++v4_span(v4_ctx_t *x, const int wbuf, const int col, const int blend, const int rare)
++{
++    const int      tex_on = col != V4_I, i_on = col != V4_TEX || x->a_kind != V4_TEX;
++    const int64x2_t ds4 = vdupq_n_s64(x->dsdx * 4), dt4 = vdupq_n_s64(x->dtdx * 4), dw4 = vdupq_n_s64(x->dwdx * 4);
++    int64x2_t      s0, s1, t0, t1, w0, w1, v0, v1, dv;
++    int32x4_t      z, dz, i0, i1, i2, i3, di0, di1, di2, di3;
++    uint16_t      *fb = x->fb + x->x, *aux = x->aux + x->x;
++    int            left = (x->xr >> 2) - (x->xl >> 2);
++    uint16x4_t     in = vld1_u16(v4_heads[x->xl & 3]);
++    const uint32_t *tex = x->tex;
++    const __typeof__(v4_const) *k = &v4_const;
++    const uint16x4_t flip = vdup_n_u16(x->flip), dwrite = vdup_n_u16(x->dwrite);
++    const int16x4_t  bias = vdup_n_s16(x->bias);
++    const int32x4_t  lod = x->lod, shift = x->shift, w_mask = x->w_mask, h_mask = x->h_mask, s_and = x->s_and, t_and = x->t_and;
++
++    __asm__("" : "+r"(k));                      /* one base for all constants */
++
++#define V4_PAIR(v, d, n)  vaddq_s64(vdupq_n_s64(v), vcombine_s64(vcreate_s64((uint64_t) (d) * (n)), vcreate_s64((uint64_t) (d) * ((n) + 1))))
++    if (tex_on) {
++        s0 = V4_PAIR(x->s, x->dsdx, 0); s1 = V4_PAIR(x->s, x->dsdx, 2);
++        t0 = V4_PAIR(x->t, x->dtdx, 0); t1 = V4_PAIR(x->t, x->dtdx, 2);
++        w0 = V4_PAIR(x->w, x->dwdx, 0); w1 = V4_PAIR(x->w, x->dwdx, 2);
++    }
++    if (wbuf) { v0 = V4_PAIR(x->dw, x->ddwdx, 0); v1 = V4_PAIR(x->dw, x->ddwdx, 2); dv = vdupq_n_s64(x->ddwdx * 4); }
++    else {
++        const int32_t zz[4] = { x->z, (int32_t) ((uint32_t) x->z + (uint32_t) x->dzdx), (int32_t) ((uint32_t) x->z + (uint32_t) x->dzdx * 2), (int32_t) ((uint32_t) x->z + (uint32_t) x->dzdx * 3) };
++        z  = vld1q_s32(zz);
++        dz = vdupq_n_s32((int32_t) ((uint32_t) x->dzdx * 4));
++    }
++#undef V4_PAIR
++    if (i_on) {
++        static const int32_t steps[4] = { 0, 1, 2, 3 };
++        const int32x4_t      n = vld1q_s32(steps);
++        i0  = vmlaq_laneq_s32(vdupq_laneq_s32(x->rgba, 0), n, x->drgba, 0);
++        i1  = vmlaq_laneq_s32(vdupq_laneq_s32(x->rgba, 1), n, x->drgba, 1);
++        i2  = vmlaq_laneq_s32(vdupq_laneq_s32(x->rgba, 2), n, x->drgba, 2);
++        i3  = vmlaq_laneq_s32(vdupq_laneq_s32(x->rgba, 3), n, x->drgba, 3);
++        di0 = vshlq_n_s32(vdupq_laneq_s32(x->drgba, 0), 2);
++        di1 = vshlq_n_s32(vdupq_laneq_s32(x->drgba, 1), 2);
++        di2 = vshlq_n_s32(vdupq_laneq_s32(x->drgba, 2), 2);
++        di3 = vshlq_n_s32(vdupq_laneq_s32(x->drgba, 3), 2);
++    }
++
++    for (; left >= 0; left -= V4_GROUPS, fb += 4 * V4_GROUPS, aux += 4 * V4_GROUPS) {
++        const int groups = left < V4_GROUPS ? left + 1 : V4_GROUPS;
++        int       n = 0;
++
++        /* ---- the depth test ---- */
++        for (int m = 0; m < groups; m++) {
++            const uint16x4_t old = vld1_u16(aux + 4 * m);
++            uint16x4_t       depth, pass;
++
++            if (wbuf) {
++                const uint32x4_t h = vuzp2q_u32(vreinterpretq_u32_f64(vcvtq_f64_s64(v0)), vreinterpretq_u32_f64(vcvtq_f64_s64(v1)));
++                depth = vqmovun_s32(vsubq_s32(vdupq_n_s32(0x41f000), vreinterpretq_s32_u32(vshrq_n_u32(h, 8))));
++                depth = vbsl_u16(vmovn_u32(vcltq_u32(h, vdupq_n_u32(1039 << 20))), vdup_n_u16(0xf001), depth);
++                v0    = vaddq_s64(v0, dv);
++                v1    = vaddq_s64(v1, dv);
++            } else {
++                depth = vqshrun_n_s32(z, 12);
++                z     = vaddq_s32(z, dz);
++            }
++            depth = vsqadd_u16(depth, bias);
++            if (rare && x->odd_depth)
++                pass = vorr_u16(vorr_u16(vand_u16(vclt_u16(depth, old), vdup_n_u16(x->lt)), vand_u16(vceq_u16(depth, old), vdup_n_u16(x->eq))), vand_u16(vcgt_u16(depth, old), vdup_n_u16(x->gt)));
++            else
++                pass = vcle_u16(veor_u16(depth, flip), veor_u16(old, flip));
++            pass = vand_u16(pass, in);
++            in   = vdup_n_u16(0xffff);
++            if (m == left) pass = vand_u16(pass, vld1_u16(v4_tails[x->xr & 3]));
++            x->pass[m]  = pass;
++            x->depth[m] = depth;
++            x->seen[n]  = m;
++            n += vget_lane_u64(vreinterpret_u64_u16(pass), 0) != 0;
++        }
++        if (i_on) for (int m = 0; m < groups; m++) {
++            const uint16x8_t ff = vdupq_n_u16(255);
++            x->i[m][0] = vminq_u16(vqshrun_high_n_s32(vqshrun_n_s32(i0, 12), i1, 12), ff);
++            x->i[m][1] = vminq_u16(vqshrun_high_n_s32(vqshrun_n_s32(i2, 12), i3, 12), ff);
++            i0 = vaddq_s32(i0, di0); i1 = vaddq_s32(i1, di1); i2 = vaddq_s32(i2, di2); i3 = vaddq_s32(i3, di3);
++        }
++        if (tex_on && !n) {
++            const int64_t f = 4 * V4_GROUPS;
++            s0 = vaddq_s64(s0, vdupq_n_s64(x->dsdx * f)); s1 = vaddq_s64(s1, vdupq_n_s64(x->dsdx * f));
++            t0 = vaddq_s64(t0, vdupq_n_s64(x->dtdx * f)); t1 = vaddq_s64(t1, vdupq_n_s64(x->dtdx * f));
++            w0 = vaddq_s64(w0, vdupq_n_s64(x->dwdx * f)); w1 = vaddq_s64(w1, vdupq_n_s64(x->dwdx * f));
++            continue;
++        }
++        if (tex_on) {
++            /* ---- 1 / W ---- */
++            const float64x2_t one_and_more = vld1q_f64(k->k);
++            for (int m = 0; m < groups; m++) {
++                x->q[m][0] = v4_reciprocal(w0, one_and_more);
++                x->q[m][1] = v4_reciprocal(w1, one_and_more);
++                w0         = vaddq_s64(w0, dw4);
++                w1         = vaddq_s64(w1, dw4);
++            }
++            /* ---- where the texels are ---- */
++            for (int m = 0; m < groups; m++) {
++                const int32x4_t q = vld1q_s32((const int32_t *) x->q[m]), as = vshrn_high_n_s64(vshrn_n_s64(s0, 14), s1, 14), at = vshrn_high_n_s64(vshrn_n_s64(t0, 14), t1, 14), zero = vdupq_n_s32(0);
++                int32x4_t       s = vrshrn_high_n_s64(vrshrn_n_s64(vmull_s32(vget_low_s32(as), vget_low_s32(q)), 30), vmull_high_s32(as, q), 30);
++                int32x4_t       t = vrshrn_high_n_s64(vrshrn_n_s64(vmull_s32(vget_low_s32(at), vget_low_s32(q)), 30), vmull_high_s32(at, q), 30);
++                int32x4_t       y0, y1, x4;
++
++                s  = vsubq_s32(vshlq_s32(s, lod), vld1q_s32(k->eight));
++                t  = vsubq_s32(vshlq_s32(t, lod), vld1q_s32(k->eight));
++                x->part[m] = vsliq_n_s32(vandq_s32(s, vld1q_s32(k->fifteen)), vandq_s32(t, vld1q_s32(k->fifteen)), 16);
++                s  = vandq_s32(vshrq_n_s32(s, 4), s_and);
++                t  = vshrq_n_s32(t, 4);
++                y0 = vandq_s32(t, t_and);
++                y1 = vandq_s32(vaddq_s32(t, vld1q_s32(k->ones)), t_and);
++                if (x->clamp_t) {
++                    y0 = vminq_s32(vmaxq_s32(y0, zero), h_mask);
++                    y1 = vminq_s32(vmaxq_s32(y1, zero), h_mask);
++                }
++                x4 = vshlq_n_s32(s, 2);
++                vst1q_u32(x->row[m][0], vreinterpretq_u32_s32(vaddq_s32(vshlq_s32(y0, shift), x4)));
++                vst1q_u32(x->row[m][1], vreinterpretq_u32_s32(vaddq_s32(vshlq_s32(y1, shift), x4)));
++                x->column[m] = s;
++                vst1_u16((uint16_t *) &x->edge[m], vmovn_u32(vcgeq_u32(vreinterpretq_u32_s32(s), vreinterpretq_u32_s32(w_mask))));
++                s0 = vaddq_s64(s0, ds4); s1 = vaddq_s64(s1, ds4);
++                t0 = vaddq_s64(t0, dt4); t1 = vaddq_s64(t1, dt4);
++            }
++        }
++
++        /* ---- the rest ---- */
++        for (int e = 0; e < n; e++) {
++            const int         m = x->seen[e];
++            const uint16x4_t  depth = x->depth[m], z_old = vld1_u16(aux + 4 * m);
++            uint16x4_t        pass = x->pass[m], old = vld1_u16(fb + 4 * m), b, g, r, out;
++            uint16x8_t        bg, ra, ibg, ira, tbg, tra;       /* the colour, I and the texture */
++
++            if (i_on) { ibg = x->i[m][0]; ira = x->i[m][1]; }
++            if (tex_on) {
++                uint8x8_t       r0[4], r1[4];   /* two texels each, of the upper and of the lower row */
++                const uint32_t *p0 = x->row[m][0], *p1 = x->row[m][1];
++
++                const uint8_t  *tb8 = (const uint8_t *) tex;
++
++                __builtin_prefetch(tb8 + p0[16]);       /* the texels two groups on */
++                __builtin_prefetch(tb8 + p1[16]);
++                if (__builtin_expect(!x->edge[m], 1)) {
++#define V4_LD(i)    r0[i] = vld1_u8(tb8 + p0[i]); r1[i] = vld1_u8(tb8 + p1[i])
++                    V4_LD(0); V4_LD(1); V4_LD(2); V4_LD(3);
++#undef V4_LD
++                } else {                        /* every texel for itself */
++                    int32_t s[4];
++                    vst1q_s32(s, x->column[m]);
++                    for (int i = 0; i < 4; i++) {
++                        const int      w = vgetq_lane_s32(w_mask, 0), c0 = s[i] < 0 ? 0 : s[i] > w ? w : s[i];
++                        const int      c = (s[i] + 1) & vgetq_lane_s32(s_and, 0), c1 = c < 0 ? 0 : c > w ? w : c;
++                        const uint32_t y0 = (p0[i] - ((uint32_t) s[i] << 2)) >> 2, y1 = (p1[i] - ((uint32_t) s[i] << 2)) >> 2;
++                        r0[i] = vcreate_u8(tex[y0 + c0] | (uint64_t) tex[y0 + c1] << 32);
++                        r1[i] = vcreate_u8(tex[y1 + c0] | (uint64_t) tex[y1 + c1] << 32);
++                    }
++                }
++                {                               /* first the two rows, then the two columns */
++#define V4_ZIP(r, a, b, c, d) /* a: blue and green of the left texels, b: red and alpha, c, d: of the right ones */ \
++    const uint8x8_t r##l0 = vzip1_u8(r[0], r[2]), r##l1 = vzip1_u8(r[1], r[3]), r##h0 = vzip2_u8(r[0], r[2]), r##h1 = vzip2_u8(r[1], r[3]); \
++    const uint8x8_t a = vzip1_u8(r##l0, r##l1), b = vzip2_u8(r##l0, r##l1), c = vzip1_u8(r##h0, r##h1), d = vzip2_u8(r##h0, r##h1)
++                    V4_ZIP(r0, a0, b0, c0, d0);
++                    V4_ZIP(r1, a1, b1, c1, d1);
++#undef V4_ZIP
++                    const uint16x4_t xh = vreinterpret_u16_s16(vmovn_s32(x->part[m])), yh = vreinterpret_u16_s16(vshrn_n_s32(x->part[m], 16));
++                    const uint8x8_t  yd = vuzp1_u8(vreinterpret_u8_u16(yh), vreinterpret_u8_u16(yh)), yu = vsub_u8(vdup_n_u8(16), yd);
++                    const uint16x8_t xd = vcombine_u16(xh, xh), xu = vsubq_u16(vdupq_n_u16(16), xd);
++
++                    tbg = vmlaq_u16(vmulq_u16(vmlal_u8(vmull_u8(a0, yu), a1, yd), xu), vmlal_u8(vmull_u8(c0, yu), c1, yd), xd);
++                    tra = vmlaq_u16(vmulq_u16(vmlal_u8(vmull_u8(b0, yu), b1, yd), xu), vmlal_u8(vmull_u8(d0, yu), d1, yd), xd);
++                    tbg = vshrq_n_u16(tbg, 8);
++                    tra = vshrq_n_u16(tra, 8);
++                }
++                if (rare && x->chroma) {
++                    const uint16x8_t e = vceqq_u16(tbg, vcombine_u16(vdup_n_u16(x->key & 0xff), vdup_n_u16(x->key >> 8 & 0xff)));
++                    pass = vbic_u16(pass, vand_u16(vand_u16(vget_low_u16(e), vget_high_u16(e)), vceq_u16(vget_low_u16(tra), vdup_n_u16(x->key >> 16))));
++                }
++            }
++            /* the colour */
++            if (col == V4_TEX) { bg = tbg; ra = tra; }
++            else if (col == V4_I) { bg = ibg; ra = ira; }
++            else {
++                const uint16x8_t one = vdupq_n_u16(1);
++                bg = vshrq_n_u16(vmulq_u16(tbg, vaddq_u16(ibg, one)), 8);
++                ra = vshrq_n_u16(vmulq_u16(tra, vaddq_u16(ira, one)), 8);
++            }
++            b   = vget_low_u16(bg);
++            g   = vget_high_u16(bg);
++            r   = vget_low_u16(ra);
++            if ((rare && x->atest) || blend == V4_BLEND) {
++                uint16x4_t a = vget_high_u16(ra);       /* the alpha, if it does not come out right with the colour */
++
++                if (col != V4_I && x->a_kind != col) {
++                    if (x->a_kind == V4_TEX) a = vget_high_u16(tra);
++                    else if (x->a_kind == V4_I) a = vget_high_u16(ira);
++                    else a = vshr_n_u16(vmul_u16(vget_high_u16(tra), vadd_u16(vget_high_u16(ira), vdup_n_u16(1))), 8);
++                }
++                if (rare && x->atest) {
++                    const uint16x4_t ref = vdup_n_u16(x->aref);
++                    pass = vand_u16(pass, vorr_u16(vorr_u16(vand_u16(vclt_u16(a, ref), vdup_n_u16(x->alt)), vand_u16(vceq_u16(a, ref), vdup_n_u16(x->aeq))), vand_u16(vcgt_u16(a, ref), vdup_n_u16(x->agt))));
++                }
++                if (blend == V4_BLEND) {
++                    const uint16x4_t ob = vsri_n_u16(vshr_n_u16(vshl_n_u16(old, 11), 8), vshl_n_u16(old, 11), 13), og = vsri_n_u16(vshr_n_u16(vshl_n_u16(old, 5), 8), vshl_n_u16(old, 5), 14);
++                    const uint16x4_t or = vsri_n_u16(vshr_n_u16(old, 8), old, 13), ff = vdup_n_u16(255);
++                    b = vmin_u16(vadd_u16(v4_factor(x->sf, b, a, ob), v4_factor(x->df, ob, a, b)), ff);
++                    g = vmin_u16(vadd_u16(v4_factor(x->sf, g, a, og), v4_factor(x->df, og, a, g)), ff);
++                    r = vmin_u16(vadd_u16(v4_factor(x->sf, r, a, or), v4_factor(x->df, or, a, r)), ff);
++                }
++            }
++            if (blend == V4_LIGHT) {
++                const uint16x4_t ob = vsri_n_u16(vshr_n_u16(vshl_n_u16(old, 11), 8), vshl_n_u16(old, 11), 13), og = vsri_n_u16(vshr_n_u16(vshl_n_u16(old, 5), 8), vshl_n_u16(old, 5), 14);
++                const uint16x4_t or = vsri_n_u16(vshr_n_u16(old, 8), old, 13), ff = vdup_n_u16(255);
++                b = v4_mul255(ob, vsub_u16(ff, b));
++                g = v4_mul255(og, vsub_u16(ff, g));
++                r = v4_mul255(or, vsub_u16(ff, r));
++            }
++            /* to 565 and out */
++            if (!rare || x->dithers) { b = V4_DITHER(b, 1, 7); g = V4_DITHER(g, 2, 6); r = V4_DITHER(r, 1, 7); }
++            else { b = vshr_n_u16(b, 3); g = vshr_n_u16(g, 2); r = vshr_n_u16(r, 3); }
++            out = vsli_n_u16(vsli_n_u16(b, g, 5), r, 11);
++            vst1_u16(fb + 4 * m, vbsl_u16(pass, out, old));
++            vst1_u16(aux + 4 * m, vbsl_u16(vand_u16(pass, dwrite), depth, z_old));
++        }
++    }
++}
++
++#undef V4_DITHER
++
++typedef void (*v4_draw_t)(v4_ctx_t *);
++#define V4_ONE(w, c, b, r) static __attribute__((noinline)) void v4_##w##c##b##r(v4_ctx_t *x) { v4_span(x, w, c, b, r); }
++#define V4_TWO(w, c, b)    V4_ONE(w, c, b, 0) V4_ONE(w, c, b, 1)
++#define V4_ALL(w, c)       V4_TWO(w, c, 0) V4_TWO(w, c, 1) V4_TWO(w, c, 2)
++V4_ALL(0, 0) V4_ALL(0, 1) V4_ALL(0, 2) V4_ALL(1, 0) V4_ALL(1, 1) V4_ALL(1, 2)
++#define V4_N(w, c)         { { v4_##w##c##00, v4_##w##c##01 }, { v4_##w##c##10, v4_##w##c##11 }, { v4_##w##c##20, v4_##w##c##21 } }
++static const v4_draw_t v4_draws[2][3][3][2] = { { V4_N(0, 0), V4_N(0, 1), V4_N(0, 2) }, { V4_N(1, 0), V4_N(1, 1), V4_N(1, 2) } };
++#undef V4_ONE
++#undef V4_TWO
++#undef V4_ALL
++#undef V4_N
++#endif
+diff --git a/src/video/vid_voodoo_render.c b/src/video/vid_voodoo_render.c
+index a6f507f..0a68db6 100644
+--- a/src/video/vid_voodoo_render.c
++++ b/src/video/vid_voodoo_render.c
+@@ -852,6 +852,7 @@ voodoo_codegen_alpha_used(const voodoo_params_t *params)
+ #elif (defined __aarch64__ || defined _M_ARM64)
+ #    include <86box/vid_voodoo_codegen_arm64.h>
+ #    include <86box/vid_voodoo_fast_arm64.h>
++#    include <86box/vid_voodoo_fast4_arm64.h>
+ #    define VF_FAST
+ #else
+ int voodoo_recomp = 0;
+@@ -959,6 +960,371 @@ vf_line(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *state, vf_ctx
+     }
+     draw(c);
+ }
++
++/* ---- four pixels at a time, vid_voodoo_fast4_arm64.h ---- */
++
++/* The mode, for a triangle that vf_prepare() has accepted; NULL: not for these. */
++static v4_draw_t
++v4_prepare(voodoo_t *voodoo, const voodoo_params_t *params, int tmu, v4_ctx_t *c)
++{
++    const uint32_t fm = params->fbzMode, am = params->alphaMode, tm = params->textureMode[tmu];
++    const int      tex_on = !!(params->fbzColorPath & FBZCP_TEXTURE_ENABLED), blend = !!(am & (1 << 4)), atest = (am & 1) && alpha_func != AFUNC_ALWAYS;
++    int            sf = src_afunc, df = dest_afunc, col, akind, kind = V4_NOBLEND, chroma = !!(fm & FBZ_CHROMAKEY);
++    const int      wbuf = (fm & FBZ_DEPTH_ENABLE) && (fm & FBZ_W_BUFFER);
++    int            ci, ai = 0;                                      /* where I comes from: 0 iterated, 1 color0, 2 color1 */
++
++    if (!(fm & FBZ_RGB_WMASK) || (fm & FBZ_DEPTH_SOURCE) || (params->fogMode & FOG_ENABLE)) return NULL;
++    if (cc_localselect_override || cc_sub_clocal || cc_invert_output) return NULL;
++    /* the colour */
++    if (cc_zero_other) {
++        if (cc_add != 1) return NULL;
++        col = V4_I;
++        ci  = !!cc_localselect;
++    } else {
++        if (cc_add) return NULL;
++        if ((cc_mselect == 0 || cc_mselect > 5) && !cc_reverse_blend) { col = _rgb_sel == 1 ? V4_TEX : V4_I; ci = _rgb_sel; }
++        else if (cc_mselect == 1 && cc_reverse_blend && _rgb_sel == 1) { col = V4_MOD; ci = !!cc_localselect; }
++        else return NULL;
++    }
++    if (chroma && _rgb_sel != 1) {
++        if (_rgb_sel != 2 || (params->color1 & 0xffffff) == (uint32_t) (params->chromaKey_b | params->chromaKey_g << 8 | params->chromaKey_r << 16)) return NULL;
++        chroma = 0;
++    }
++    if (col == V4_I && chroma) return NULL;
++    /* the alpha, if anything looks at it */
++    if (sf == AFUNC_AOMDST_ALPHA || sf == AFUNC_ASATURATE) sf = AFUNC_AZERO;
++    if (df == AFUNC_ACOLORBEFOREFOG) df = AFUNC_A_COLOR;
++    if (df > AFUNC_AOM_COLOR) df = AFUNC_AZERO;
++    akind = col;
++    if (atest || (blend && (sf == AFUNC_ASRC_ALPHA || sf == AFUNC_AOMSRC_ALPHA || df == AFUNC_ASRC_ALPHA || df == AFUNC_AOMSRC_ALPHA))) {
++        if (cca_sub_clocal || cca_invert_output || cca_localselect > 1) return NULL;
++        if (cca_zero_other) {
++            if (!cca_add) return NULL;
++            akind = V4_I;
++            ai    = !!cca_localselect;
++        } else {
++            if (cca_add) return NULL;
++            if ((cca_mselect == 0 || cca_mselect > 4) && !cca_reverse_blend) { akind = a_sel == 1 ? V4_TEX : V4_I; ai = a_sel; }
++            else if ((cca_mselect == 1 || cca_mselect == 3) && cca_reverse_blend && a_sel == 1) { akind = V4_MOD; ai = !!cca_localselect; }
++            else return NULL;
++        }
++        if (col == V4_I && akind != V4_I) return NULL;
++    }
++    if (blend) kind = sf == AFUNC_AZERO && df == AFUNC_AOM_COLOR && !atest ? V4_LIGHT : V4_BLEND;
++
++    if (col != V4_I) {
++        if (!tex_on || !(tm & 1) || !voodoo->bilinear_enabled || !(tm & 6) || (params->tLOD[tmu] & (LOD_TMIRROR_S | LOD_TMIRROR_T))) return NULL;
++        c->clamp_s = !!(tm & TEXTUREMODE_TCLAMPS);
++        c->clamp_t = !!(tm & TEXTUREMODE_TCLAMPT);
++        c->dsdx    = params->tmu[tmu].dSdX;
++        c->dtdx    = params->tmu[tmu].dTdX;
++        c->dwdx    = params->tmu[tmu].dWdX;
++    }
++    c->ddwdx = params->dWdX;
++    c->dzdx  = params->dZdX;
++    {
++        const uint32_t fix[3] = { 0, params->color0, params->color1 };
++        const int32_t  f[4]   = { (int32_t) (fix[ci] & 0xff) << 12, (int32_t) (fix[ci] >> 8 & 0xff) << 12, (int32_t) (fix[ci] >> 16 & 0xff) << 12, (int32_t) (fix[ai] >> 24) << 12 };
++        const uint32_t m[4]   = { ci ? 0 : ~0u, ci ? 0 : ~0u, ci ? 0 : ~0u, ai ? 0 : ~0u };
++        const int32_t  d[4]   = { params->dBdX, params->dGdX, params->dRdX, params->dAdX };
++        c->fixed    = vld1q_s32(f);
++        c->iterated = vld1q_u32(m);
++        c->drgba    = vandq_s32(vld1q_s32(d), vreinterpretq_s32_u32(c->iterated));
++    }
++    c->odd_depth = 0;
++    c->flip      = 0;
++    c->dwrite    = 0;
++    if (fm & FBZ_DEPTH_ENABLE) {
++        c->dwrite = (fm & FBZ_DEPTH_WMASK) ? 0xffff : 0;
++        if (depth_op == DEPTHOP_GREATERTHANEQUAL) c->flip = 0xffff;
++        else if (depth_op != DEPTHOP_LESSTHANEQUAL) {
++            c->odd_depth = 1;
++            c->lt        = (depth_op & 1) ? 0xffff : 0;
++            c->eq        = (depth_op & 2) ? 0xffff : 0;
++            c->gt        = (depth_op & 4) ? 0xffff : 0;
++        }
++    } else {
++        c->odd_depth = 1;
++        c->lt = c->eq = c->gt = 0xffff;
++    }
++    c->bias    = (fm & FBZ_DEPTH_BIAS) ? (int16_t) params->zaColor : 0;
++    c->col     = col;
++    c->a_kind  = akind;
++    c->atest   = atest;
++    c->alt     = (alpha_func & 1) ? 0xffff : 0;
++    c->aeq     = (alpha_func & 2) ? 0xffff : 0;
++    c->agt     = (alpha_func & 4) ? 0xffff : 0;
++    c->aref    = a_ref;
++    c->chroma  = chroma;
++    c->key     = params->chromaKey_b | params->chromaKey_g << 8 | params->chromaKey_r << 16;
++    c->dithers = !!dither;
++    c->sf      = sf;
++    c->df      = df;
++    return v4_draws[wbuf][col][kind][atest || chroma || !c->dithers || c->odd_depth];
++}
++
++/* log2(2^48 / w) as the pixels compute it, 8.8 and the exponent of a double */
++static inline int
++v4_log2(int64_t w)
++{
++    const double d = (double) ((1ull << 48) / (uint64_t) w);
++    uint64_t     bits;
++
++    memcpy(&bits, &d, sizeof bits);
++    bits >>= 44;
++    return (int) (bits & ~0xffull) | logtable[bits & 0xff];
++}
++
++/* everything that depends on the LOD */
++static inline void
++v4_set_level(const voodoo_t *voodoo, const voodoo_params_t *params, v4_ctx_t *c, int tmu, int level)
++{
++    const int lod = params->tex_lod[tmu][level], w_mask = params->tex_w_mask[tmu][level], h_mask = params->tex_h_mask[tmu][level];
++
++    c->tex    = &voodoo->texture_cache[tmu][params->tex_entry[tmu]].data[texture_offset[level]];
++    c->lod    = vdupq_n_s32(-lod);
++    c->shift  = vdupq_n_s32(10 - lod);
++    c->w_mask = vdupq_n_s32(w_mask);
++    c->h_mask = vdupq_n_s32(h_mask);
++    c->s_and  = vdupq_n_s32(c->clamp_s ? -1 : w_mask);
++    c->t_and  = vdupq_n_s32(c->clamp_t ? -1 : h_mask);
++}
++
++/* The values at a pixel of the line: S and T without rounding. */
++typedef struct v4_at_t { int64_t s, t, w; } v4_at_t;
++
++static inline int
++v4_clamped(int v, int min, int max) { return (v < min ? min : v > max ? max : v) >> 8; }
++
++static inline int
++v4_lod(const voodoo_params_t *params, int tmu, const v4_at_t *a, int64_t n, int64_t middle, int base, int bias)
++{
++    const int64_t m = n + middle;
++    return voodoo_span_part_lod_base(params, tmu, a->s + params->tmu[tmu].dSdX * m, a->t + params->tmu[tmu].dTdX * m, a->w + params->tmu[tmu].dWdX * m, base)
++        + bias + v4_log2(a->w + params->tmu[tmu].dWdX * n);
++}
++
++/* xl to xr with one LOD; the values in c stand at x = xl */
++static inline void
++v4_part(v4_ctx_t *c, v4_draw_t draw, int from, int to)
++{
++    const int64_t   s = c->s, t = c->t, w = c->w, dw = c->dw;
++    const int32x4_t rgba = c->rgba;
++    const int32_t   z = c->z, xl = c->xl, xr = c->xr, n = (from & ~3) - xl;
++
++    c->s   += c->dsdx * n;
++    c->t   += c->dtdx * n;
++    c->w   += c->dwdx * n;
++    c->dw  += c->ddwdx * n;
++    c->z    = (int32_t) ((uint32_t) z + (uint32_t) c->dzdx * (uint32_t) n);
++    c->rgba = vmlaq_n_s32(rgba, c->drgba, n);
++    c->x    = from & ~3;
++    c->xl   = from;
++    c->xr   = to;
++    draw(c);
++    c->s = s; c->t = t; c->w = w; c->dw = dw; c->z = z; c->rgba = rgba; c->xl = xl; c->xr = xr;
++}
++
++/* The LOD changes along the line. Mostly by less than what is left to the next level: then one level is
++   enough. Else as vf_line() has it, a base for every 8 pixels from the line's beginning on (its right end
++   if the triangle goes to the left) and log2(1 / W) for every pixel. */
++static void
++v4_levels(const voodoo_t *voodoo, const voodoo_params_t *params, const voodoo_state_t *state, v4_ctx_t *c, v4_draw_t draw, int tmu, int base, int bias)
++{
++    enum { PART = VOODOO_LOD_SPAN_PART_PIXELS };
++    const v4_at_t a = { c->s - (1 << 13), c->t - (1 << 13), c->w };
++    const int     n = c->xr - c->xl, dir = state->xdir > 0 ? 1 : -1, first = dir > 0 ? 0 : n, min = state->lod_min[tmu], max = state->lod_max[tmu];
++    const int     lastpart = n & ~(PART - 1), f = v4_lod(params, tmu, &a, first, dir * (n < PART ? n : PART - 1) / 2, base, bias), l = v4_lod(params, tmu, &a, n - first, -dir * (n - lastpart + 1) / 2, base, bias);
++    const int     more = abs(f - l) + 24;
++    int           level = v4_clamped((f < l ? f : l) - more, min, max), from = 0;
++
++    if (level == v4_clamped((f > l ? f : l) + more, min, max)) {
++        v4_set_level(voodoo, params, c, tmu, level);
++        v4_part(c, draw, c->xl, c->xr);
++        return;
++    }
++    level = -1;
++    for (int i = 0; i <= n; i += PART) {
++        const int     last = n - i < PART ? n - i : PART - 1;
++        const int64_t m = first + dir * (int64_t) i + (dir * last) / 2;
++        const int     b = voodoo_span_part_lod_base(params, tmu, a.s + params->tmu[tmu].dSdX * m, a.t + params->tmu[tmu].dTdX * m, a.w + params->tmu[tmu].dWdX * m, base) + bias;
++#define V4_PIXEL(k) v4_clamped(b + v4_log2(a.w + params->tmu[tmu].dWdX * (first + dir * (k))), min, max)
++        const int     l0 = V4_PIXEL(i), l1 = V4_PIXEL(i + last);
++
++        for (int k = i; k <= i + last; k++) {
++            const int now = l0 == l1 ? l0 : V4_PIXEL(k);
++            if (now != level) {
++                if (level >= 0) {
++                    v4_set_level(voodoo, params, c, tmu, level);
++                    v4_part(c, draw, dir > 0 ? c->xl + from : c->xr - k + 1, dir > 0 ? c->xl + k - 1 : c->xr - from);
++                }
++                level = now;
++                from  = k;
++            }
++            if (l0 == l1) break;
++        }
++#undef V4_PIXEL
++    }
++    v4_set_level(voodoo, params, c, tmu, level);
++    v4_part(c, draw, dir > 0 ? c->xl + from : c->xl, dir > 0 ? c->xr : c->xr - from);
++}
++
++/* A whole triangle, the odd or the even lines of it. As voodoo_half_triangle(), but every line's values come
++   straight from those of the first one. */
++static void
++v4_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *state, v4_ctx_t *c, v4_draw_t draw, int tmu, int ystart, int yend, int odd_even, int y_origin)
++{
++    static const uint16_t dith[4][4]  = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
++    static const uint16_t dith2[2][4] = { { 2, 10, 2, 10 }, { 14, 6, 14, 6 } };
++    const int       tex = c->col != V4_I, clip = params->fbzMode & 1, up = !!(params->fbzMode & (1 << 17)), y0 = ystart, x0 = (state->vertexAx + 7) >> 4, dir = state->xdir > 0 ? 1 : -1;
++    const int       left = clip ? params->clipLeft : 0, right = (clip ? params->clipRight : 4096) - 1;
++    const int64_t   s0 = state->tmu[tmu].base_s, t0 = state->tmu[tmu].base_t, w0 = state->tmu[tmu].base_w;
++    const int64_t   dsdy = params->tmu[tmu].dSdY, dtdy = params->tmu[tmu].dTdY, dwdy = params->tmu[tmu].dWdY;
++    const int32_t   vb[4] = { state->base_b, state->base_g, state->base_r, state->base_a }, vd[4] = { params->dBdY, params->dGdY, params->dRdY, params->dAdY };
++    const int32x4_t rgba0 = vbslq_s32(c->iterated, vld1q_s32(vb), c->fixed), rgbady = vandq_s32(vld1q_s32(vd), vreinterpretq_s32_u32(c->iterated));
++    const int       front = voodoo->params.draw_offset == voodoo->params.front_offset;
++    const int       step = voodoo->odd_even_mask + 1, ahead = (up ? -2 : 2) * step * (int) (params->row_width / 2);               /* the lines of the other painters in between */
++    int             base = 0, bias = 0, level = -1, safe = 1, pixels = 0;
++    vf_ctx_t        vf __attribute__((aligned(64)));                /* for lines with values too large for us */
++    vf_tab_t        vf_tab[LOD_MAX + 1];
++    vf_draw_t       vf_draw = NULL;
++
++#define V4_OUT(v) ((uint64_t) ((v) + (1ll << 44)) >> 45)
++#define V4_BAD(s, t, w) ((w) <= 1 << 17 || (w) >> 51 || V4_OUT(s) || V4_OUT(t))
++    /* the corners tell about everything in between; two pixels more, for the rounding */
++    {
++        const int     px[3] = { state->vertexAx, state->vertexBx, state->vertexCx }, py[3] = { state->vertexAy, state->vertexBy, state->vertexCy };
++        const int64_t more_s = 2 * (llabs(params->tmu[tmu].dSdX) + llabs(dsdy)), more_t = 2 * (llabs(params->tmu[tmu].dTdX) + llabs(dtdy)), more_w = 2 * (llabs(params->tmu[tmu].dWdX) + llabs(dwdy)), more_d = 2 * (llabs(params->dWdX) + llabs(params->dWdY));
++        int           lo = 0x7fffffff, hi = -0x7fffffff;
++
++        if (tex) {
++            if (state->lod_min[tmu] == state->lod_max[tmu]) level = state->lod_min[tmu] >> 8;
++            else {
++                base = voodoo_triangle_lod_base(params, tmu);
++                bias = voodoo_lod_bias(params, tmu) - ((1023 + W_RECIPROCAL_LOG2_OFFSET) << 8);
++            }
++        }
++        for (int i = 0; i < 3; i++) {
++            const int64_t nx = ((px[i] + 7) >> 4) - x0, ny = ((py[i] + 7) >> 4) - y0, d = state->base_w + params->dWdX * nx + params->dWdY * ny;
++
++            if (d - more_d < 0 || (d + more_d) >> 47) safe = 0;
++            if (tex) {
++                const v4_at_t a = { s0 + params->tmu[tmu].dSdX * nx + dsdy * ny, t0 + params->tmu[tmu].dTdX * nx + dtdy * ny, w0 + params->tmu[tmu].dWdX * nx + dwdy * ny };
++
++                if (V4_BAD(a.s - more_s, a.t - more_t, a.w - more_w) || V4_BAD(a.s + more_s, a.t + more_t, a.w + more_w)) safe = 0;
++                else if (level < 0 && safe) {
++                    const int l = v4_lod(params, tmu, &a, 0, 0, base, bias);
++                    lo = l < lo ? l : lo;
++                    hi = l > hi ? l : hi;
++                }
++            }
++        }
++        if (tex && level < 0 && safe) {                             /* the same level everywhere? */
++            const int more = (hi - lo) * 3 / 2 + 24, l = v4_clamped(lo - more, state->lod_min[tmu], state->lod_max[tmu]);
++            if (l == v4_clamped(hi + more, state->lod_min[tmu], state->lod_max[tmu])) level = l;
++        }
++        if (tex && level >= 0) v4_set_level(voodoo, params, c, tmu, level);
++    }
++
++    if (clip) {
++        if (ystart < params->clipLowY) ystart = params->clipLowY;
++        if (yend >= params->clipHighY) yend = params->clipHighY;
++    }
++    while (ystart < yend && (((up ? y_origin - ystart : ystart) & voodoo->odd_even_mask) != odd_even)) ystart++;
++
++    for (int y = ystart; y < yend && y < ystart + 2 * step; y += step) {            /* the first two */
++        const int       real_y = up ? y_origin - y : y;
++        const uint16_t *a = (uint16_t *) &voodoo->fb_mem[(params->aux_offset + (real_y * params->row_width)) & voodoo->fb_mask], *f = (uint16_t *) &voodoo->fb_mem[(params->draw_offset + (real_y * params->row_width)) & voodoo->fb_mask];
++        const int       x = x0 < left ? left : x0 > right ? right : x0;
++
++        __builtin_prefetch(a + x, 1);
++        __builtin_prefetch(f + x, 1);
++    }
++
++    for (int y = ystart, drawn = 0; y < yend; y += step) {
++        const int sub = (y << 4) + 8, real_y = up ? y_origin - y : y, ny = y - y0;
++        int       x = (state->vertexAx << 12) + ((state->dxAC * (sub - state->vertexAy)) >> 4), x2, nx, xl, xr;
++
++        if (sub < state->vertexBy) x2 = (state->vertexAx << 12) + ((state->dxAB * (sub - state->vertexAy)) >> 4);
++        else x2 = (state->vertexBx << 12) + ((state->dxBC * (sub - state->vertexBy)) >> 4);
++        if (dir > 0) x2 -= 1 << 16; else x -= 1 << 16;
++        x  = (x + 0x7fff) >> 16;                                    /* as in voodoo_half_triangle() */
++        x2 = (x2 + 0x7fff) >> 16;
++        if (dir > 0) { xl = x; xr = x2; } else { xl = x2; xr = x; }
++        if (xl < left) xl = left;
++        if (xr > right) xr = right;
++        if (xl > xr) continue;
++
++        if (++drawn % REST_LINES == 0)
++            pidos_rest();
++        nx      = xl - x0;
++        c->fb   = (uint16_t *) &voodoo->fb_mem[(params->draw_offset + (real_y * params->row_width)) & voodoo->fb_mask];
++        c->aux  = (uint16_t *) &voodoo->fb_mem[(params->aux_offset + (real_y * params->row_width)) & voodoo->fb_mask];
++        c->xl   = xl;
++        c->xr   = xr;
++        c->s    = s0 + params->tmu[tmu].dSdX * nx + dsdy * ny + (1 << 13);
++        c->t    = t0 + params->tmu[tmu].dTdX * nx + dtdy * ny + (1 << 13);
++        c->w    = w0 + params->tmu[tmu].dWdX * nx + dwdy * ny;
++        c->dw   = state->base_w + params->dWdX * nx + params->dWdY * ny;
++        c->z    = (int32_t) ((uint32_t) state->base_z + (uint32_t) params->dZdX * (uint32_t) nx + (uint32_t) params->dZdY * (uint32_t) ny);
++        c->rgba = vmlaq_n_s32(vmlaq_n_s32(rgba0, c->drgba, nx), rgbady, ny);
++        if (c->dithers)
++            c->dith = vld1_u16(dither2x2 ? dith2[real_y & 1] : dith[real_y & 3]);
++        /* Every line of the picture and of the depth lies elsewhere in memory, and both together do not fit into
++           the L2 cache. So the line after the next one is fetched while this one is drawn. */
++        for (int i = xl & ~31; i <= xr; i += 32) {
++            __builtin_prefetch(c->aux + ahead + i, 1);
++            __builtin_prefetch(c->fb + ahead + i, 1);
++        }
++        pixels += xr - xl + 1;
++
++        if (!safe) {
++            const int     n = xr - xl;
++            const int64_t d2 = c->dw + params->dWdX * n;
++
++            if ((c->dw | d2) >> 47 || (tex && (V4_BAD(c->s, c->t, c->w) || V4_BAD(c->s + c->dsdx * n, c->t + c->dtdx * n, c->w + c->dwdx * n)))) {
++                const int at = (dir > 0 ? xl : xr) - x0, bases[2] = { base, base };
++                int       biases[2], t_;
++
++                biases[0] = biases[1] = tex ? voodoo_lod_bias(params, tmu) : 0;
++                if (!vf_draw && !(vf_draw = vf_prepare(voodoo, params, state, &vf, vf_tab, odd_even, &t_))) return;
++                state->ib = (int32_t) ((uint32_t) state->base_b + (uint32_t) params->dBdX * at + (uint32_t) params->dBdY * ny);
++                state->ig = (int32_t) ((uint32_t) state->base_g + (uint32_t) params->dGdX * at + (uint32_t) params->dGdY * ny);
++                state->ir = (int32_t) ((uint32_t) state->base_r + (uint32_t) params->dRdX * at + (uint32_t) params->dRdY * ny);
++                state->ia = (int32_t) ((uint32_t) state->base_a + (uint32_t) params->dAdX * at + (uint32_t) params->dAdY * ny);
++                state->z  = (int32_t) ((uint32_t) state->base_z + (uint32_t) params->dZdX * at + (uint32_t) params->dZdY * ny);
++                state->w  = state->base_w + params->dWdX * at + params->dWdY * ny;
++                state->tmu0_s = state->tmu1_s = s0 + params->tmu[tmu].dSdX * at + dsdy * ny;
++                state->tmu0_t = state->tmu1_t = t0 + params->tmu[tmu].dTdX * at + dtdy * ny;
++                state->tmu0_w = state->tmu1_w = w0 + params->tmu[tmu].dWdX * at + dwdy * ny;
++                state->fb_mem  = c->fb;
++                state->aux_mem = c->aux;
++                vf_line(voodoo, params, state, &vf, vf_draw, tmu, dir > 0 ? xl : xr, dir > 0 ? xr : xl, real_y, odd_even, bases, biases);
++                goto drawn_line;
++            }
++        }
++        if (tex && level < 0) v4_levels(voodoo, params, state, c, draw, tmu, base, bias);
++        else {
++            const int32_t n = xl & 3;                               /* back to the beginning of the group */
++            c->x    = xl & ~3;
++            c->s   -= c->dsdx * n;
++            c->t   -= c->dtdx * n;
++            c->w   -= c->dwdx * n;
++            c->dw  -= c->ddwdx * n;
++            c->z    = (int32_t) ((uint32_t) c->z - (uint32_t) c->dzdx * (uint32_t) n);
++            c->rgba = vmlsq_n_s32(c->rgba, c->drgba, n);
++            draw(c);
++        }
++drawn_line:
++        if (front && real_y >= 0 && real_y < 2048)
++            voodoo->dirty_line[real_y] = 1;
++    }
++#undef V4_OUT
++#undef V4_BAD
++    voodoo->pixel_count[odd_even] += pixels;
++    voodoo->texel_count[odd_even] += (params->textureMode[0] & TEXTUREMODE_MASK) == TEXTUREMODE_PASSTHROUGH || (params->textureMode[0] & TEXTUREMODE_LOCAL_MASK) == TEXTUREMODE_LOCAL ? pixels : pixels * 2;
++    voodoo->fbiPixelsIn += pixels;
++}
+ #endif
+ 
+ static void
+@@ -1001,11 +1367,26 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
+     vf_ctx_t  vf __attribute__((aligned(64)));
+     vf_tab_t  vf_tab[LOD_MAX + 1];
+     vf_draw_t vf_draw = NULL;
+-    int       vf_tmu  = 0;
++    int       vf_from = 0;
+ #endif
+     int y_diff   = SLI_ENABLED ? 2 : 1;
+     int y_origin = (voodoo->type >= VOODOO_BANSHEE) ? voodoo->y_origin_swap : (voodoo->v_disp - 1);
+ 
++#ifdef VF_FAST
++    if (voodoo->use_recompiler && vf_code && !SLI_ENABLED && vf_can(voodoo, params)) {
++        v4_ctx_t        v4;
++        const int       v4_tmu  = vf_tmu(voodoo, params);
++        const v4_draw_t v4_draw = v4_prepare(voodoo, params, v4_tmu, &v4);
++
++        if (v4_draw) {
++            v4_triangle(voodoo, params, state, &v4, v4_draw, v4_tmu, ystart, yend, odd_even, y_origin);
++            voodoo->texture_cache[0][params->tex_entry[0]].refcount_r[odd_even]++;
++            voodoo->texture_cache[1][params->tex_entry[1]].refcount_r[odd_even]++;
++            return;
++        }
++    }
++#endif
++
+     if ((params->textureMode[0] & TEXTUREMODE_MASK) == TEXTUREMODE_PASSTHROUGH || (params->textureMode[0] & TEXTUREMODE_LOCAL_MASK) == TEXTUREMODE_LOCAL)
+         texels = 1;
+     else
+@@ -1036,8 +1417,8 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
+ 
+ #ifdef VF_FAST
+     if (voodoo->use_recompiler)
+-        vf_draw = vf_prepare(voodoo, params, state, &vf, vf_tab, odd_even, &vf_tmu);
+-    if (!vf_draw || state->lod_min[vf_tmu] != state->lod_max[vf_tmu])
++        vf_draw = vf_prepare(voodoo, params, state, &vf, vf_tab, odd_even, &vf_from);
++    if (!vf_draw || state->lod_min[vf_from] != state->lod_max[vf_from])
+ #endif
+     for (uint8_t tmu = 0; tmu < 2; tmu++) {
+         triangle_lod_base[tmu] = voodoo_triangle_lod_base(params, tmu);
+@@ -1275,7 +1656,7 @@ voodoo_half_triangle(voodoo_t *voodoo, voodoo_params_t *params, voodoo_state_t *
+ 
+ #ifdef VF_FAST
+         if (vf_draw) {
+-            vf_line(voodoo, params, state, &vf, vf_draw, vf_tmu, x, x2, real_y, odd_even, triangle_lod_base, lod_bias);
++            vf_line(voodoo, params, state, &vf, vf_draw, vf_from, x, x2, real_y, odd_even, triangle_lod_base, lod_bias);
+             state->pixel_count = abs(x2 - x) + 1;
+             state->texel_count = state->pixel_count * texels;
+         } else

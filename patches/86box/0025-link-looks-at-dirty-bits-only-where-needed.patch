@@ -1,0 +1,246 @@
+diff --git a/src/codegen/codegen.h b/src/codegen/codegen.h
+index e82e995..abe8f74 100644
+--- a/src/codegen/codegen.h
++++ b/src/codegen/codegen.h
+@@ -42,6 +42,9 @@ typedef struct codeblock_t {
+     /*Changes whenever the block is freed, recompiled or has a field a link
+       slot relies on changed; never 0. See codegen_link.h.*/
+     uint32_t link_gen;
++    /*PiDOS: where it says whether links to the block have to look at the dirty
++      bits, page_t.careful or a constant; set with a slot (codegen_link_patch)*/
++    const uint8_t *careful;
+ #endif
+     int      valid;
+ 
+diff --git a/src/codegen/codegen_backend_arm64.c b/src/codegen/codegen_backend_arm64.c
+index 639da77..e84935c 100644
+--- a/src/codegen/codegen_backend_arm64.c
++++ b/src/codegen/codegen_backend_arm64.c
+@@ -2025,8 +2025,8 @@ build_link_call_routine(codeblock_t *block)
+   long way (build_link_routine) has found the slot in order in this epoch
+   (codegen_link_slot_t.key), and no C function has run since it was last
+   taken, so no event, segment, mode or translation can have changed. Left to
+-  look at are pc, the target block, the next timer (cpu_state.link_limit),
+-  its dirty bits and TOP. The TSC is left where it is: tsc, tsc_old and
++  look at are pc, the next timer (cpu_state.link_limit) and TOP, and if the
++  slot says so the target block and its dirty bits. The TSC is left where it is: tsc, tsc_old and
+   cycles_old stay as at the last long way, and the difference in cycles is
+   added there, by the C loop or by build_link_call_routine().
+ 
+@@ -2039,12 +2039,15 @@ build_link_fast_routine(codeblock_t *block)
+     uint32_t *slow[5];
+     uint32_t *same;
+     uint32_t *keep[2];
+-    uint32_t *second;
+-    uint8_t  *second_done;
++    uint32_t *careful;
++#        ifdef PIDOS_LINK_VERIFY
++    uint32_t *fine;
++#        endif
++    uint8_t  *go;
+     uint8_t  *found;
+     int       offset;
+ 
+-    codegen_alloc(block, 400);
++    codegen_alloc(block, 640);
+     start_data = block_write_data;
+ 
+     codegen_link_fast_rout = &block_write_data[block_pos];
+@@ -2058,39 +2061,62 @@ build_link_fast_routine(codeblock_t *block)
+     host_arm64_CCMPX_REG_EQ(block, REG_X6, REG_X7, 0);
+     slow[0] = host_arm64_BNE_SHORT_(block);
+     found   = &block_write_data[block_pos];
+-    /*W8 = gen, with short_top above it; X16 = where the target's is*/
+-    host_arm64_LDP_IMM_X(block, REG_X8, REG_X16, REG_X0, LINK_SLOT(gen));
+-    host_arm64_LDP_IMM_X(block, REG_X10, REG_X13, REG_X0, LINK_SLOT(page_mask));
+     host_arm64_LDR_IMM_W(block, REG_W14, REG_CPUSTATE, CPU_OFFSET(_cycles));
+     host_arm64_LDR_IMM_W(block, REG_W11, REG_CPUSTATE, CPU_OFFSET(link_limit));
+-    host_arm64_LDR_IMM_W(block, REG_W4, REG_X16, 0);
+-    host_arm64_LDR_IMM_X(block, REG_X13, REG_X13, 0);
+-    host_arm64_LDRH_IMM(block, REG_W9, REG_X0, LINK_SLOT(short_top));
++    host_arm64_LDR_IMM_W(block, REG_W9, REG_X0, LINK_SLOT(short_top)); /*careful above it*/
+     host_arm64_LDR_IMM_W(block, REG_W12, REG_CPUSTATE, CPU_OFFSET(TOP));
+     host_arm64_CMP_REG(block, REG_W14, REG_W11);
+     slow[1] = host_arm64_BLE_SHORT_(block);
+-    host_arm64_CMP_REG(block, REG_W4, REG_W8);
+-    slow[2] = host_arm64_BNE_SHORT_(block);
+-    host_arm64_LDR_IMM_X(block, REG_X3, REG_X0, LINK_SLOT(page_mask2));
+-    host_arm64_TSTX_REG(block, REG_X13, REG_X10);
+-    slow[3] = host_arm64_BNE_SHORT_(block);
+     /*TOP may have bits set above the three that count*/
+     host_arm64_EOR_REG_LSR(block, REG_W10, REG_W12, REG_W9, 8);
+     host_arm64_AND_REG(block, REG_W10, REG_W10, REG_W9, 0);
+     host_arm64_TST_IMM(block, REG_W10, 7);
+     slow[4] = host_arm64_BNE_SHORT_(block);
+-    second  = host_arm64_CBNZ_SHORT_(block, REG_X3);
+-    second_done = &block_write_data[block_pos];
++#        ifdef PIDOS_LINK_VERIFY
++    /*A test: what is not looked at any more has to be in order*/
++    host_arm64_UBFX(block, REG_W10, REG_W9, 16, 16);
++    careful = host_arm64_CBNZ_SHORT_(block, REG_X10);
++    host_arm64_LDP_IMM_X(block, REG_X8, REG_X16, REG_X0, LINK_SLOT(gen));
++    host_arm64_LDP_IMM_X(block, REG_X10, REG_X13, REG_X0, LINK_SLOT(page_mask));
++    host_arm64_LDR_IMM_W(block, REG_W4, REG_X16, 0);
++    host_arm64_LDR_IMM_X(block, REG_X13, REG_X13, 0);
++    host_arm64_CMP_REG(block, REG_W4, REG_W8);
++    fine = host_arm64_BEQ_SHORT_(block);
++    *(uint32_t *) &block_write_data[block_pos] = 0xd4200020u; /*brk 1*/
++    block_pos += 4;
++    host_arm64_short_branch_set_offset(fine, &block_write_data[block_pos]);
++    host_arm64_TSTX_REG(block, REG_X13, REG_X10);
++    fine = host_arm64_BEQ_SHORT_(block);
++    *(uint32_t *) &block_write_data[block_pos] = 0xd4200040u; /*brk 2*/
++    block_pos += 4;
++    host_arm64_short_branch_set_offset(fine, &block_write_data[block_pos]);
++#        else
++    host_arm64_UBFX(block, REG_W10, REG_W9, 16, 16);
++    careful = host_arm64_CBNZ_SHORT_(block, REG_X10);
++#        endif
++    go = &block_write_data[block_pos];
+     host_arm64_STR_IMM_W(block, REG_W14, REG_CPUSTATE, CPU_OFFSET(link_cycles));
+     host_arm64_BR(block, REG_X15);
+ 
++    /*A block that may have been written to. W8 = gen; X16 = where the target's is*/
++    host_arm64_short_branch_set_offset(careful, &block_write_data[block_pos]);
++    host_arm64_LDP_IMM_X(block, REG_X8, REG_X16, REG_X0, LINK_SLOT(gen));
++    host_arm64_LDP_IMM_X(block, REG_X10, REG_X13, REG_X0, LINK_SLOT(page_mask));
++    host_arm64_LDR_IMM_W(block, REG_W4, REG_X16, 0);
++    host_arm64_LDR_IMM_X(block, REG_X13, REG_X13, 0);
++    host_arm64_CMP_REG(block, REG_W4, REG_W8);
++    slow[2] = host_arm64_BNE_SHORT_(block);
++    host_arm64_LDR_IMM_X(block, REG_X3, REG_X0, LINK_SLOT(page_mask2));
++    host_arm64_TSTX_REG(block, REG_X13, REG_X10);
++    slow[3] = host_arm64_BNE_SHORT_(block);
++    host_arm64_short_branch_set_offset(host_arm64_CBZ_SHORT_(block, REG_X3), go);
++
+     /*The block reaches into a second chunk, of this page or the next*/
+-    host_arm64_short_branch_set_offset(second, &block_write_data[block_pos]);
+     host_arm64_LDR_IMM_X(block, REG_X4, REG_X0, LINK_SLOT(block));
+     host_arm64_LDR_IMM_X(block, REG_X4, REG_X4, offsetof(codeblock_t, dirty_mask2));
+     host_arm64_LDR_IMM_X(block, REG_X4, REG_X4, 0);
+     host_arm64_TSTX_REG(block, REG_X4, REG_X3);
+-    host_arm64_short_branch_set_offset(host_arm64_BEQ_SHORT_(block), second_done);
++    host_arm64_short_branch_set_offset(host_arm64_BEQ_SHORT_(block), go);
+     for (int c = 0; c < 5; c++)
+         host_arm64_short_branch_set_offset(slow[c], &block_write_data[block_pos]);
+     link_slow_branch = host_arm64_B_(block);
+@@ -2133,6 +2159,9 @@ build_link_fast_routine(codeblock_t *block)
+     host_arm64_LDRH_IMM(block, REG_W5, REG_X16, offsetof(codeblock_t, used));
+     host_arm64_CMP_IMM(block, REG_W5, 1);
+     keep[1] = host_arm64_BNE_SHORT_(block);
++    host_arm64_LDR_IMM_X(block, REG_X5, REG_X16, offsetof(codeblock_t, careful));
++    host_arm64_LDRB_IMM_W(block, REG_W5, REG_X5, 0);
++    host_arm64_STRH_IMM(block, REG_W5, REG_X1, LINK_SLOT(careful));
+     host_arm64_STR_IMM_Q(block, REG_X6, REG_X1, LINK_SLOT(key));
+     host_arm64_short_branch_set_offset(same, &block_write_data[block_pos]);
+     for (int c = 0; c < 2; c++)
+diff --git a/src/codegen/codegen_block.c b/src/codegen/codegen_block.c
+index 8728b91..f383201 100644
+--- a/src/codegen/codegen_block.c
++++ b/src/codegen/codegen_block.c
+@@ -500,6 +500,9 @@ codegen_link_block_changed(codeblock_t *block)
+         link_gen_last++;
+     }
+     CODEGEN_LINK_GEN(block) = link_gen_last;
++#    if defined(__aarch64__) || defined(_M_ARM64)
++    codegen_link_new_epoch();           /*the short way does not look at the number*/
++#    endif
+ }
+ 
+ /*Empty the slots used by the block's own exits.*/
+@@ -591,6 +594,11 @@ codegen_link_patch(codegen_link_slot_t *from, codeblock_t *block, uint32_t phys)
+     slot->key         = 0;
+     slot->page_mask2  = block->page_mask2;
+     slot->short_top   = slot->top_mask | (slot->top << 8);
++    {
++        /*Two pages; or byte masks, which pages at other addresses may share*/
++        static const uint8_t always = 1;
++        block->careful = (block->page_mask2 || (block->flags & CODEBLOCK_BYTE_MASK)) ? &always : &pages[block->phys >> 12].careful;
++    }
+     slot->genp        = &CODEGEN_LINK_GEN(block);
+     slot->state      = (cpu_cur_status & ~(CPU_STATUS_FPU_PC24 | CPU_STATUS_FPU_RC_NZ)) | ((uint32_t) npxc << 16) | cr0_bits;
+ #endif
+diff --git a/src/codegen/codegen_link.h b/src/codegen/codegen_link.h
+index 42f6490..326876c 100644
+--- a/src/codegen/codegen_link.h
++++ b/src/codegen/codegen_link.h
+@@ -32,7 +32,10 @@
+   did, in the upper half what status, npxc and cr0 have to be. Equal to
+   cpu_state.link_key, only pc, the block, timers, TOP and the dirty bits are
+   left to look at. The epoch changes whenever a mapping or a translation may
+-  have (codegen_link_new_epoch); any call of a C function from a block clears
++  have (codegen_link_new_epoch), when a block is freed or compiled again, and
++  when a page's code is written to for the first time (page_add_to_evict_list),
++  so the block's number and the dirty bits only need a look while its page is
++  one of those (careful); any call of a C function from a block clears
+   the low byte in cpu_state, unless it is one codegen_call_is_pure() knows*/
+ typedef struct codegen_link_slot_t {
+     uint32_t     exit_pc;     /*cpu_state.pc at the exit*/
+@@ -41,7 +44,7 @@ typedef struct codegen_link_slot_t {
+     uint64_t     key;
+     uint32_t     gen;         /*the target's codegen_link_gen when the slot was filled*/
+     uint16_t     short_top;   /*top_mask | top << 8*/
+-    uint16_t     pad;
++    uint16_t     careful;     /*1: look at the block's number and at the dirty bits as well*/
+     uint32_t    *genp;        /*&codegen_link_gen[block_nr]*/
+     uint64_t     page_mask;   /*block->page_mask*/
+     uint64_t    *dirty_mask;  /*block->dirty_mask*/
+diff --git a/src/include/86box/mem.h b/src/include/86box/mem.h
+index 7a23c82..651a57f 100644
+--- a/src/include/86box/mem.h
++++ b/src/include/86box/mem.h
+@@ -261,6 +261,12 @@ typedef struct page_t {
+       those of another page it aliases*/
+     uint8_t byte_masks_own;
+ 
++    /*PiDOS: not 0 while a store over code of this page may go unnoticed by
++      page_add_to_evict_list(), so that links to blocks of it have to look at
++      the dirty bits: it is on that list, or has been put there often*/
++    uint8_t careful;
++    uint8_t times_listed;
++
+     uint64_t *byte_dirty_mask;
+     uint64_t *byte_code_present_mask;
+ } page_t;
+diff --git a/src/mem/mem.c b/src/mem/mem.c
+index 0905638..6b75f2e 100644
+--- a/src/mem/mem.c
++++ b/src/mem/mem.c
+@@ -3757,6 +3757,10 @@ page_index(page_t *page)
+     return ((uintptr_t) page - (uintptr_t) pages) / sizeof(page_t);
+ }
+ 
++/*From then on such a page is taken for one whose code writes to itself: a new
++  epoch for each time would cost all links more than its own save*/
++#define PAGE_OFTEN_LISTED 4
++
+ void
+ page_add_to_evict_list(page_t *page)
+ {
+@@ -3765,6 +3769,16 @@ page_add_to_evict_list(page_t *page)
+     page->evict_prev                          = 0;
+     purgable_page_list_head                   = pages[purgable_page_list_head].evict_prev;
+     purgeable_page_count++;
++#if defined(USE_DYNAREC) && (defined(__aarch64__) || defined(_M_ARM64))
++    /*PiDOS: the first store over code of this page. Every link has to find out
++      anew whether its target needs a look at the dirty bits*/
++    if (page->times_listed < PAGE_OFTEN_LISTED)
++        page->times_listed++;
++    if (!page->careful) {
++        page->careful = 1;
++        MMU_NEW_EPOCH();
++    }
++#endif
+ }
+ 
+ void
+@@ -3780,6 +3794,9 @@ page_remove_from_evict_list(page_t *page)
+         pages[page->evict_next].evict_prev = page->evict_prev;
+     page->evict_prev = EVICT_NOT_IN_LIST;
+     purgeable_page_count--;
++#if defined(USE_DYNAREC) && (defined(__aarch64__) || defined(_M_ARM64))
++    page->careful = page->times_listed >= PAGE_OFTEN_LISTED;
++#endif
+ }
+ 
+ void
