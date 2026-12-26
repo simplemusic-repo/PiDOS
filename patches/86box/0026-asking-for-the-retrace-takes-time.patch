@@ -1,0 +1,21 @@
+diff --git a/src/video/vid_svga.c b/src/video/vid_svga.c
+index b0f41b5..40e0df2 100644
+--- a/src/video/vid_svga.c
++++ b/src/video/vid_svga.c
+@@ -725,6 +725,16 @@ svga_in(uint16_t addr, void *priv)
+             if (machine_has_bus(machine, MACHINE_BUS_MCA) ||
+                 machine_has_bus(machine, MACHINE_BUS_MCA32))
+                 cycles -= ((int) (isa_timing * 8));
++            /* PiDOS: with the turbo an instruction takes no time worth mentioning, but a
++               program that asks for the retrace over and over keeps the Pi busy: the
++               PC fell behind, its time went on by itself (pidos_slice()) and the
++               retrace the program waited for was over. So an answer takes half a
++               microsecond, less than from a real card. */
++            {
++                extern int pidos_turbo;
++                if (pidos_turbo)
++                    cycles -= (int) (cpu_s->rspeed / 2000000);
++            }
+             svga->attrff = 0;
+ 
+             const uint8_t attr_output = svga->egapal[0x00];

@@ -4,7 +4,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="releases/v0.41.md"><img src="https://img.shields.io/badge/version-v0.41-2b6cb0" alt="v0.41"></a>
+<a href="releases/v0.42.md"><img src="https://img.shields.io/badge/version-v0.42-2b6cb0" alt="v0.42"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
@@ -15,7 +15,7 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.41). For trying out, not yet for daily use.
+> Early stage of development (v0.42). For trying out, not yet for daily use.
 
 <table>
 <tr>
