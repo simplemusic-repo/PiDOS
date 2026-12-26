@@ -6,6 +6,10 @@
  * at the screen from the hard reset until something is booted, presses the key
  * that is asked for and, where F1 leads into the setup, saves it and leaves.
  * A setup the user opens himself is left alone. PC's thread only.
+ *
+ * Some BIOSes measure times and stop with a black screen when the turbo is on. If
+ * nothing at all is to be seen, the PC starts again and has its turbo only from the
+ * moment something is booted; a file next to its CMOS keeps that in mind.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -20,12 +24,18 @@
 #include <86box/vid_svga.h>
 #include "cpu.h"
 #include "pidos.h"
+#include "menu.h"
 
 extern void pidos_no_boot(void);          /* settings.c */
+extern int  pidos_board_slow(int mark);   /* settings.c: this BIOS wants no turbo; 1: it is so from now on, and start again */
+extern void turbo_now(int n);             /* turbo.c */
 
 #define LOOK  250000            /* us between two looks */
 #define LIMIT 120000000ull      /* us after the reset */
 
+#define BLACK 12000000ull       /* us without anything on the screen */
+
+static int      slow, seen;             /* slow: no turbo until something is booted */
 static int      on, presses, ours;      /* ours: we have pressed F1 */
 static uint64_t began, next;
 static uint16_t keys[6];
@@ -38,7 +48,9 @@ bios_reset(int watch)
     on      = watch;
     began   = pidos_micros();
     next    = 0;
-    presses = ours = nkeys = 0;
+    presses = ours = nkeys = seen = 0;
+    slow    = watch && pidos_board_slow(0);
+    if (!slow) turbo_now(options.turbo);
 }
 
 /* the text screen in small letters; 0: graphics */
@@ -70,6 +82,22 @@ waits(const char *t)
     return strstr(text + i * 80, t) != NULL;
 }
 
+/* nobody has written on the screen since the reset; 0 also where that is not known */
+static int
+black(void)
+{
+    const svga_t *s = svga_get_pri();
+    return s && s->vram && read_screen() && strspn(text, " ") == strlen(text);
+}
+
+static void
+done(void)
+{
+    on   = 0;
+    slow = 0;
+    turbo_now(options.turbo);
+}
+
 static uint16_t held;
 static uint64_t held_to;
 static void
@@ -99,8 +127,15 @@ bios_pass(void)
     if (!on || now < next) return;
     next = now + LOOK;
     held_to = now + 80000;
-    if (now - began > LIMIT || (!ours && ram[0x7DFE] == 0x55 && ram[0x7DFF] == 0xAA) || presses > 12) {  /* something was booted */
+    if (slow) turbo_now(0);
+    if (!seen && !black()) seen = 1;
+    if (!seen && !slow && options.turbo && now - began > BLACK) {
+        pidos_board_slow(1);
         on = 0;
+        return;
+    }
+    if (now - began > LIMIT || (!ours && ram[0x7DFE] == 0x55 && ram[0x7DFF] == 0xAA) || presses > 12) {  /* something was booted */
+        done();
         return;
     }
     if (nkeys) {
@@ -138,7 +173,7 @@ bios_pass(void)
     else if (waits("f1") && (waits("to continue") || waits("to resume"))) k = 0x3B;
     else if (waits("any key to continue")) k = 0x39;
     else if (waits("no rom basic") || waits("insert boot disk") || waits("no boot device") || waits("boot failure") || waits("system not found") || waits("non-system disk")) {
-        on = 0;
+        done();
         pidos_no_boot();
         return;
     }

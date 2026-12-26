@@ -86,6 +86,8 @@ set_turbo(void *arg)
     video_update_timing();
 }
 
+void turbo_now(int n) { set_turbo((void *) (intptr_t) n); }     /* PC's thread only */
+
 /* The Voodoo is too slow and the PC has to wait, as a real one does on its bus. That
    is no load of the PC's core, and its time goes on meanwhile: the game makes fewer
    pictures, but clock and sound stay right. */

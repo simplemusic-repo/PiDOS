@@ -1,0 +1,76 @@
+diff --git a/src/disk/hdc_ide.c b/src/disk/hdc_ide.c
+index 86f5a47..b8b8bfd 100644
+--- a/src/disk/hdc_ide.c
++++ b/src/disk/hdc_ide.c
+@@ -2501,6 +2501,8 @@ ide_writew(uint16_t addr, uint16_t val, void *priv)
+ 
+     ch  = dev->cur_dev;
+     ide = dev->ide[ch & 1];
++    if (!ide)
++        return;
+ 
+ #if defined(ENABLE_IDE_LOG) && (ENABLE_IDE_LOG == 2)
+     ide_log("[%04X:%08X] ide_writew(%04X, %04X, %08X)\n", CS, cpu_state.pc, addr, val, priv);
+@@ -2536,6 +2538,8 @@ ide_writel(uint16_t addr, uint32_t val, void *priv)
+ 
+     ch  = dev->cur_dev;
+     ide = dev->ide[ch & 1];
++    if (!ide)
++        return;
+ 
+ #if defined(ENABLE_IDE_LOG) && (ENABLE_IDE_LOG == 2)
+     ide_log("[%04X:%08X] ide_writel(%04X, %08X, %08X)\n", CS, cpu_state.pc, addr, val, priv);
+@@ -2597,6 +2601,8 @@ ide_write_devctl(UNUSED(uint16_t addr), uint8_t val, void *priv)
+     ch        = dev->cur_dev;
+     ide       = dev->ide[ch & 1];
+     ide_other = dev->ide[(ch ^ 1) & 1];
++    if (!ide || !ide_other)
++        return;
+ 
+     ide_log("[%04X:%08X] ide_write_devctl(%04X, %02X, %08X)\n", CS, cpu_state.pc, addr, val, priv);
+ 
+@@ -2825,6 +2831,8 @@ ide_writeb(uint16_t addr, uint8_t val, void *priv)
+     ch        = dev->cur_dev;
+     ide       = dev->ide[ch & 1];
+     ide_other = dev->ide[(ch ^ 1) & 1];
++    if (!ide || !ide_other) /* PiDOS: some boards let their BIOS talk to a channel without anything on it */
++        return;
+     prev      = ide->command;
+ 
+     ide_log("[%04X:%08X] ide_writeb(%04X, %02X, %08X)\n", CS, cpu_state.pc, addr, val, priv);
+@@ -3406,6 +3414,8 @@ ide_readb(uint16_t addr, void *priv)
+ 
+     ch  = dev->cur_dev;
+     ide = dev->ide[ch & 1];
++    if (!ide || !dev->ide[(ch ^ 1) & 1])
++        return 0xff;
+ 
+     /* Device Control HOB: read back the high order bytes of a 48-bit drive. */
+     const int hob = (dev->devctl & 0x80) && ide_lba48_supported(ide);
+@@ -3520,6 +3530,8 @@ ide_read_alt_status(UNUSED(const uint16_t addr), void *priv)
+     const int     ch  = dev->cur_dev;
+     ide_t *       ide = dev->ide[ch & 1];
+     uint8_t       ret = 0xff;
++    if (!ide || !dev->ide[(ch ^ 1) & 1])
++        return 0xff;
+ 
+     /* Per the Seagate ATA-3 specification:
+        Reading the alternate status does *NOT* clear the IRQ. */
+@@ -3539,6 +3551,8 @@ ide_readw(uint16_t addr, void *priv)
+     const int          ch  = dev->cur_dev;
+     ide_t *            ide = dev->ide[ch & 1];
+     uint16_t           ret;
++    if (!ide)
++        return 0xffff;
+ 
+     switch (addr & 0x7) {
+         default:
+@@ -3566,6 +3580,8 @@ ide_readl(uint16_t addr, void *priv)
+     const int          ch  = dev->cur_dev;
+     ide_t *            ide = dev->ide[ch & 1];
+     uint32_t           ret;
++    if (!ide)
++        return 0xffffffff;
+ 
+     switch (addr & 0x7) {
+         case 0x0: /* Data */

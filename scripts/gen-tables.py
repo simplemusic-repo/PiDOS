@@ -6,11 +6,10 @@ import os, re, sys
 src, out = sys.argv[1], sys.argv[2]
 os.makedirs(out, exist_ok=True)
 
-# boards: everything from the 286 to Super Socket 7 that has an ISA bus
-TYPES = '286 386SX 386DX 386DX_486 486 486_S2 486_S3 486_S3_PCI SOCKET1 SOCKET2 SOCKET3 SOCKET3_PCI SOCKET4 SOCKET5 SOCKET7_3V SOCKET7 SOCKETS7'.split()
-NOT_MACHINES = {'vaxmate'}
-# cards that are left out: other buses (MCA, EISA, C-Bus, AGP) and chips whose code is not built in
-NOT_VIDEO = r'mca|eisa|agp|verite|creative_ct6240|voodoo_(banshee|3)|rage|xpert128|aiw128|mach64gt|millennium|mystique|mga|productiva|savage|trio3d|velocity|hd44780|im1024|pgc|genius|sigma|wy700|iskra|jega|ogc|nga|cga|mda|ega|hercules|incolor|colorplus|quadcolor|v6355|gb1024|compaq|et2000|inmos'
+# boards: all of 86Box, only those that are left out here are not offered
+NOT_MACHINES = {'unittester'}
+# cards that are left out: chips whose code is not built in
+NOT_VIDEO = r'verite|creative_ct6240|voodoo_(banshee|3)|rage|xpert128|aiw128|mach64gt|millennium|mystique|mga_|matrox|productiva|savage|trio3d|velocity|hd44780|im1024|pgc|iskra|nga|gb1024|qvision|inmos'
 NOT_SOUND = r'mca|pc98|ct2720|ac97|ad1881|cs4297a|si3036|usb|opl2board|imfc|speech|ssi2001|soundmaster|voicemaster|reply|mcv|chipchat|acpa|ncr|entertainer|pssj|tndy|saaym|mmb|vortex2|sscape'
 
 def read(p): return open(os.path.join(src, p), encoding='utf-8', errors='replace').read()
@@ -28,8 +27,7 @@ for e in re.findall(r'^    \{\n.*?^    \},?\n', t[a:b] + '\n', re.M | re.S):
     if m: found[m.group(1)] = e
     elif 'NULL' in e: end = e
 free = open(os.path.join(os.path.dirname(__file__), '../core/machine_entry.inc')).read()
-MACHINES = [n for n, e in found.items() if re.search(r'\.type\s*=\s*MACHINE_TYPE_(%s),' % '|'.join(TYPES), e) and n not in NOT_MACHINES
-            and not re.search(r'MACHINE_(PS2_MCA|MCA|BUS_MCA)', e)]
+MACHINES = [n for n in found if n not in NOT_MACHINES]
 write("machine_table.c", t[:a].replace("#include <86box/machine.h>", "#include <86box/machine.h>\n\nextern int machine_pidos_init(const machine_t *);") + '\n' + free + ''.join(found[m].rstrip().rstrip(',') + ',\n' for m in MACHINES) + end + t[b:])
 
 def cut(path, name, marker, drop, field):

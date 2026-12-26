@@ -83,6 +83,8 @@ pidos_core_init(void)
     pidos_turbo = options.turbo;
     if (!pc_init(3, argv) || !pc_init_roms() || !pc_init_modules())
         return 0;
+    extern int cpu_legacy_808x;
+    cpu_legacy_808x = 1;                /* the exact 8088 of 86Box is not built in */
     joystick_type[0] = joystick_get_from_internal_name("2axis_4button");     /* what pad.c moves */
     video_setblit(blit);
     pc_reset_hard_init();

@@ -34,6 +34,8 @@
 #include <86box/video.h>
 #include "pidos.h"
 #include "settings.h"
+#include "menu.h"
+#include <86box/keyboard.h>
 
 extern void config_save(void);
 
@@ -44,7 +46,7 @@ static int    val[SET_COUNT], old[SET_COUNT];           /* ids, not places in th
 static char   disk[SET_DISKS][512], old_disk[SET_DISKS][512];
 static int    touched;                                  /* an option of a device was changed */
 static char   text[160];
-static signed char board_ok[512];
+static signed char board_ok[1024];
 
 static const device_t *
 device_of(int row)
@@ -60,30 +62,29 @@ device_of(int row)
     }
 }
 
-/* Whether a Pi 400 can run it at full speed. A 486 does less per cycle than a
+/* Whether a Pi 400 can run it at full speed; what it can not is offered with a remark. A 486 does less per cycle than a
    Pentium, so it may have a higher clock. Measured with Doom and Quake. */
 static int
 fits(const CPU *c)
 {
     if (!(c->cpu_flags & CPU_SUPPORTS_DYNAREC)) return c->rspeed <= 17 * 1000000;       /* only interpreted */
     if (c->cpu_type < CPU_WINCHIP) return c->rspeed <= 101 * 1000000;
-    if (c->cpu_type >= CPU_PENTIUMPRO || (c->cpu_type >= CPU_K6 && c->cpu_type <= CPU_CYRIX3S)) return 0;
     return c->rspeed <= 76 * 1000000;
 }
 
 static int
-family_fits(const cpu_family_t *f, int m)
+family_there(const cpu_family_t *f, int m)
 {
     for (int i = 0; f->cpus[i].cpu_type; i++)
-        if (fits(&f->cpus[i]) && cpu_is_eligible(f, i, m)) return 1;
+        if (cpu_is_eligible(f, i, m)) return 1;
     return 0;
 }
 
 static int
-any_cpu_fits(int m)
+any_cpu(int m)
 {
     for (int i = 0; cpu_families[i].package; i++)
-        if (family_fits(&cpu_families[i], m)) return 1;
+        if (family_there(&cpu_families[i], m)) return 1;
     return 0;
 }
 
@@ -93,7 +94,7 @@ board_available(int m)
     if (m >= (int) sizeof(board_ok))
         return 1;
     if (!board_ok[m])
-        board_ok[m] = any_cpu_fits(m) && machine_available(m) ? 1 : -1;
+        board_ok[m] = any_cpu(m) && machine_available(m) ? 1 : -1;
     return board_ok[m] > 0;
 }
 
@@ -119,6 +120,16 @@ pidos_board(int m)
     return !strcmp(machine_get_internal_name_ex(m), "pidos");
 }
 
+/* the first PCs: many of their BIOSes do not know a VGA */
+static int
+xt_board(int m)
+{
+    int t = machine_get_type(m);
+    return t == MACHINE_TYPE_8088 || t == MACHINE_TYPE_8086 || t == MACHINE_TYPE_186;
+}
+
+static int want_mem;                            /* what was chosen last, for boards that can have it */
+
 /* a card that fits nearly everywhere, instead of the first one in the list */
 static void
 prefer(int row, const char *const *names)
@@ -137,6 +148,8 @@ void
 set_lists(void)
 {
     static const char *const cards[] = { "bochs_svga", "s3_trio64_pci", "s3_86c805_vlb", "et4000ax", "vga", NULL };
+    static const char *const xt_cards[] = { "cga", "vga", NULL };
+    static const char *const compaq[] = { "compaq_cga", "cga", NULL };       /* its monitor has more lines */
     static const char *const mice[]  = { "ps2", "msserial", NULL };
 
     int m, i, type;
@@ -159,12 +172,12 @@ set_lists(void)
     m = val[SET_MACHINE];
 
     for (i = 0; cpu_families[i].package; i++)
-        if (family_fits(&cpu_families[i], m))
+        if (family_there(&cpu_families[i], m))
             add(SET_CPU, i);
     settle(SET_CPU);
     const cpu_family_t *f = &cpu_families[val[SET_CPU]];
     for (i = 0; f->cpus[i].cpu_type; i++)
-        if (fits(&f->cpus[i]) && cpu_is_eligible(f, i, m))
+        if (cpu_is_eligible(f, i, m))
             add(SET_SPEED, i);
     settle(SET_SPEED);
     int socket = !machine_has_flags(m, MACHINE_NO_FPU_SOCKET);
@@ -178,6 +191,9 @@ set_lists(void)
     /* memory in KB: the usual sizes */
     int min = machine_get_min_ram(m), max = machine_get_max_ram(m), step = machine_get_ram_granularity(m);
     if (max > 262144) max = 262144;
+    for (i = 64; i < 1024 && i <= max && min < 1024; i += 64)
+        if (i >= min && (i <= 256 || i % 128 == 0) && (i - min) % (step ? step : 1) == 0)
+            add(SET_MEM, i);
     for (i = 1024; i <= max; i += i < 8192 ? 1024 : i < 32768 ? 4096 : i < 65536 ? 16384 : 65536)
         if (i >= min && (i - min) % (step ? step : 1) == 0)
             add(SET_MEM, i);
@@ -198,12 +214,11 @@ set_lists(void)
         if (i == VID_EXTERNAL) continue;
         /* made for SeaBIOS: the BIOS of a real board shows nothing with it */
         if (i != VID_INTERNAL && !pidos_board(m) && !strcmp(video_get_internal_name(i), "bochs_svga")) continue;
-        if (i == VID_INTERNAL ? !machine_has_flags(m, MACHINE_VIDEO) || !machine_get_vid_device(m)
-                              : !video_card_available(i) || !device_is_valid(video_card_getdevice(i), m))
+        if (!video_card_can_select(m, (int[GFXCARD_MAX]) { i }, 0, i) || (i != VID_INTERNAL && !video_card_available(i)))
             continue;
         add(SET_VIDEO, i);
     }
-    prefer(SET_VIDEO, cards);
+    prefer(SET_VIDEO, !strcmp(machine_get_internal_name_ex(m), "portable") || !strcmp(machine_get_internal_name_ex(m), "deskpro") ? compaq : xt_board(m) ? xt_cards : cards);
     settle(SET_VIDEO);
     add(SET_VOODOO, 0);
     if (machine_has_bus(m, MACHINE_BUS_PCI)) add(SET_VOODOO, 1);
@@ -253,13 +268,13 @@ set_name(int row, int i)
         case SET_TYPE:    return machine_types[id].name;
         case SET_MACHINE: return machine_getname(id);
         case SET_CPU:     snprintf(text, sizeof text, "%s %s", cpu_families[id].manufacturer, cpu_families[id].name); return text;
-        case SET_SPEED:   snprintf(text, sizeof text, "%s MHz", cpu_families[val[SET_CPU]].cpus[id].name); return text;
+        case SET_SPEED:   snprintf(text, sizeof text, fits(&cpu_families[val[SET_CPU]].cpus[id]) ? "%s MHz" : options.language ? "%s MHz (Pi too slow)" : "%s MHz (Pi zu langsam)", cpu_families[val[SET_CPU]].cpus[id].name); return text;
         case SET_FPU:     return fpu_get_name_from_index(&cpu_families[val[SET_CPU]], val[SET_SPEED], i);
         case SET_MEM:     snprintf(text, sizeof text, id % 1024 ? "%d KB" : "%d MB", id % 1024 ? id : id / 1024); return text;
         case SET_VIDEO:
             if (id == VID_INTERNAL) d = machine_get_vid_device(val[SET_MACHINE]);
             else d = video_card_getdevice(id);
-            return d ? d->name : "-";
+            return d ? d->name : options.language ? "on the board" : "auf dem Board";
         case SET_SOUND:
         case SET_SOUND2:
             if (id == 0) return NULL;
@@ -277,10 +292,18 @@ void
 set_choose(int row, int i)
 {
     if (i < 0 || i >= list[row].n) return;
+    int xt = xt_board(val[SET_MACHINE]);
+
     val[row] = list[row].id[i];
+    if (row == SET_MEM) want_mem = val[row];
+    if (row == SET_TYPE || row == SET_MACHINE) val[SET_MEM] = want_mem;
     if (row == SET_TYPE && pidos_board(val[SET_MACHINE]) && val[SET_VIDEO] > VID_EXTERNAL) val[SET_VIDEO] = -1;
     if (row == SET_MACHINE && pidos_board(val[SET_MACHINE])) val[SET_VIDEO] = -1;       /* back to the one that always works */
     set_lists();
+    if (xt != xt_board(val[SET_MACHINE]) && val[SET_VIDEO] != VID_INTERNAL) {
+        val[SET_VIDEO] = -1;
+        set_lists();
+    }
 }
 
 void
@@ -291,7 +314,7 @@ set_begin(void)
     val[SET_CPU]     = (int) (cpu_f - cpu_families);
     val[SET_SPEED]   = cpu;
     val[SET_FPU]     = fpu_type;
-    val[SET_MEM]     = mem_size;
+    val[SET_MEM]     = want_mem = mem_size;
     val[SET_JIT]     = cpu_use_dynarec;
     val[SET_VIDEO]   = gfxcard[0];
     val[SET_VOODOO]  = voodoo_enabled;
@@ -355,6 +378,20 @@ pick_hdc(int m)
     else if (machine_has_bus(m, MACHINE_BUS_ISA) && rom_present(XT_ROM)) n = "xtide";
     else if (machine_has_flags_64(m, MACHINE_HDC)) return HDC_INTERNAL;
     return hdc_get_from_internal_name((char *) n);
+}
+
+/* the keyboard that belongs to a board, as config.c of 86Box chooses it */
+static int
+pick_keyboard(int m)
+{
+    const device_t *k = machine_get_kbd_device(m);
+
+    if (k == &keyboard_pc_xt_device) return KEYBOARD_TYPE_PC_XT;
+    if (k == &keyboard_ps55_device) return KEYBOARD_TYPE_PS55;
+    if (k == &keyboard_ax_device) return KEYBOARD_TYPE_AX;
+    if (k == &keyboard_lk250_device || k == &keyboard_mindset_device) return KEYBOARD_TYPE_INTERNAL;
+    if (machine_has_bus(m, MACHINE_BUS_PS2_PORTS)) return KEYBOARD_TYPE_PS2;
+    return machine_has_bus(m, MACHINE_BUS_ISA16) || machine_has_bus(m, MACHINE_BUS_PCI) ? KEYBOARD_TYPE_AT : KEYBOARD_TYPE_PC_XT;
 }
 
 static int  start_again;                        /* the BIOS has not seen the disk yet */
@@ -424,6 +461,22 @@ pidos_no_boot(void)
     try_again();
 }
 
+/* bios.c: the BIOS of this board does not get along with the turbo */
+int
+pidos_board_slow(int mark)
+{
+    char  path[700];
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/nvr/%s.slow", pidos_root(), machine_get_internal_name_ex(machine));
+    if ((f = fopen(path, mark ? "w" : "r"))) fclose(f);
+    if (mark) {
+        pidos_log("bios: black screen, once more without the turbo");
+        start_again = 1;
+    }
+    return f != NULL;
+}
+
 extern void bios_reset(int watch);
 static rom_t disk_rom;
 
@@ -449,6 +502,7 @@ apply(UNUSED(void *arg))
     mem_size        = val[SET_MEM];
     cpu_use_dynarec = val[SET_JIT];
     hdc_current[0]  = pick_hdc(machine);
+    keyboard_type   = pick_keyboard(machine);
     /* COM1 and COM2 on a card, where the board has none */
     serial_board_type = pidos_board(machine) ? 0 : machine_has_bus(machine, MACHINE_BUS_ISA16) ? 1 : 2;
     gfxcard[0]      = val[SET_VIDEO];
@@ -488,7 +542,7 @@ set_pc(const char *board, const char *family, int mhz, int mb, const char *video
     for (i = 0; cpu_families[f].cpus[i].cpu_type; i++)
         if ((int) (cpu_families[f].cpus[i].rspeed / 1000000) == mhz && cpu_is_eligible(&cpu_families[f], i, m)) val[SET_SPEED] = i;
     val[SET_FPU]     = FPU_INTERNAL;
-    val[SET_MEM]     = mb * 1024;
+    val[SET_MEM]     = want_mem = mb * 1024;
     val[SET_JIT]     = 1;
     val[SET_VOODOO]  = 0;
     val[SET_SOUND]   = sound_card_get_from_internal_name((char *) sound);

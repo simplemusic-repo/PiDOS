@@ -11,7 +11,7 @@ ENTRY	= pidos_core_init pidos_core_run pidos_fast_abort pidos_core_speed pidos_c
 INCLUDE	= -I$(ROOT)/core/include -Iinclude -I$(B)/include -I$(B)/cpu -I$(B)/cpu/softfloat3e -I$(B)/codegen \
 	  -I$(B)/cdrom -I$(B)/utils -I$(ROOT)/core -I$(B)/machine -I$(B)/sound -I$(B)/video
 FLAGS	= -O2 -mcpu=$(CPU) -mno-outline-atomics -ffixed-x18 -fcommon -ffunction-sections -fdata-sections -fno-strict-aliasing \
-	  -D_GNU_SOURCE -D__unix__ "-Dposix_fallocate(f,a,b)=ftruncate(f,b)" -DUSE_DYNAREC -DRELEASE_BUILD -DHAVE_CONFIG_H $(INCLUDE) \
+	  -D_GNU_SOURCE -D__unix__ "-Dposix_fallocate(f,a,b)=ftruncate(f,b)" -Dtimegm=mktime -DUSE_DYNAREC -DRELEASE_BUILD -DHAVE_CONFIG_H $(INCLUDE) \
 	  -MMD -MP
 CXX11	= -std=gnu++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
 

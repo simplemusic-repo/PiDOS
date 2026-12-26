@@ -4,7 +4,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.43-2b6cb0" alt="v0.43"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.44-2b6cb0" alt="v0.44"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
@@ -15,7 +15,7 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.43). For trying out, not yet for daily use.
+> Early stage of development (v0.44). For trying out, not yet for daily use.
 
 <table>
 <tr>
@@ -50,7 +50,7 @@ The keyboard in DOS is the line `KEYB` in `C:\FDAUTO.BAT` (German: delete the `R
 - 486DX2-66 with 64 MB of RAM (changeable in the menu), its own recompiler (JIT) for ARM64, turbo up to 400 MHz
 - 3dfx Voodoo 1 / 2 on two cores of the Pi of its own
 - Sound Blaster 16, sound over HDMI, USB or the jack
-- a free BIOS ([SeaBIOS](https://www.seabios.org)): starts without any other ROMs; with the ROM set of 86Box about 300 real boards
+- a free BIOS ([SeaBIOS](https://www.seabios.org)): starts without any other ROMs; with the ROM set of 86Box (not included) all its boards, from the IBM PC of 1981 to the Pentium III
 - floppy, hard disk and CD as image files, a folder as a hard disk; new ones are made in the menu
 - USB keyboard and mouse (speed of the mouse from 10 to 200 % in the menu), controllers over USB and Bluetooth
 - WLAN: the card as a network drive in your home network and in the browser
@@ -114,8 +114,18 @@ The WLAN password is stored readable in `sys/wlan.txt` on the card.
 ## Real boards and cards
 
 Unpack the [ROM set of 86Box](https://github.com/86Box/roms/releases) into the folder `roms` of the card.
-Then about 300 boards from the 286 to the Pentium and many video and sound cards are in the menu, each with
-its own options. What the Pi cannot run at full speed (486 above 100 MHz, Pentium above 75 MHz) is left out of the list.
+PiDOS does not come with these ROMs, everyone gets them there. The folders have to be right: `roms/machines`,
+`roms/video`, `roms/sound` and so on. Then all boards of 86Box are in the menu, close to 600 from the first IBM PC
+of 1981 to the Pentium III, with many video and sound cards, each with its own options. A board or card whose ROM is
+missing is not in the list.
+
+Nothing is left out for being too fast: what the Pi cannot run at full speed has the remark *Pi too slow*. It can
+still be chosen, but the PC then runs slower than real time and the sound falters.
+
+Some BIOSes measure times at the start and do not get along with the turbo. If the screen stays black for 12
+seconds, PiDOS starts such a board again, and from then on it has the turbo only after its BIOS. Still black: take
+another processor. Old boards with the micro channel bus (IBM PS/2) do not see the hard disks of
+PiDOS.
 
 Menu, System, *Ready-made PCs*: 286, 386DX, 486DX2, 486DX4 and Pentium, all set up.
 

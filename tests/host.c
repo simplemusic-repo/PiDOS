@@ -102,6 +102,15 @@ int main(int argc, char **argv)
             if (!set_pc(b, c, mhz, mb, v, d)) { printf("no ROMs: %s\n", s); return 2; }
             printf("mouse %s\n", set_name(SET_MOUSE, set_get(SET_MOUSE))); printf("%s / %s / %s / %s / %s\n", set_name(SET_MACHINE, set_get(SET_MACHINE)), strdup(set_name(SET_CPU, set_get(SET_CPU))), strdup(set_name(SET_SPEED, set_get(SET_SPEED))), strdup(set_name(SET_MEM, set_get(SET_MEM))), set_name(SET_VIDEO, set_get(SET_VIDEO)));
             set_apply(); core_pause(0);
+        } else if (!strcmp(s, "boards")) {                      /* all that the menu offers */
+            core_pause(1); set_begin();
+            for (int k = 0; k < set_count(SET_TYPE); k++) { set_choose(SET_TYPE, k); for (int j = 0; j < set_count(SET_MACHINE); j++) printf("BOARD %s | %s\n", strdup(set_name(SET_TYPE, k)), set_name(SET_MACHINE, j)); }
+            core_pause(0);
+        } else if (!strncmp(s, "board:", 6)) {                  /* board:k,j,cpu,speed  numbers in the lists of the menu; -1 the last */
+            int k = 0, j = 0, c = 0, m = 0; sscanf(s + 6, "%d,%d,%d,%d", &k, &j, &c, &m); core_pause(1); set_begin(); set_choose(SET_TYPE, k); set_choose(SET_MACHINE, j);
+            set_choose(SET_CPU, c < 0 ? set_count(SET_CPU) - 1 : c); set_choose(SET_SPEED, m < 0 ? set_count(SET_SPEED) - 1 : m);
+            printf("SET %s / %s", strdup(set_name(SET_MACHINE, set_get(SET_MACHINE))), strdup(set_name(SET_CPU, set_get(SET_CPU)))); printf(" / %s", set_name(SET_SPEED, set_get(SET_SPEED))); printf(" / %s", set_name(SET_MEM, set_get(SET_MEM))); printf(" / %s\n", set_problem() ? "PROBLEM" : set_name(SET_VIDEO, set_get(SET_VIDEO)));
+            set_apply(); core_pause(0);
         } else if (!strncmp(s, "ready:", 6)) {                  /* ready:n, one of the ready-made PCs */
             int n = atoi(s + 6); core_pause(1); set_begin(); printf("%s: %s\n", ready_name(n), ready_there(n) && ready_take(n) ? "there" : "no ROMs");
             options.turbo = ready_turbo(n); core_set_turbo(options.turbo); set_apply(); core_pause(0);
