@@ -32,6 +32,11 @@ void ProfileStart (void)
 	s_bOn = true;
 }
 
+void ProfileStop (void)
+{
+	s_bOn = false;
+}
+
 void ProfileSample (unsigned nCore)		// in the interrupt, on the core itself
 {
 	u64 nPC;

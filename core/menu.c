@@ -15,6 +15,7 @@
 #include "../kernel/net/wlan.h"
 #include "hdmi.h"
 #include "settings.h"
+#include "image.h"
 #include "default_cfg.h"
 
 #ifndef PIDOS_VERSION
@@ -147,27 +148,29 @@ static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
 
-enum { A_PC, A_VIDEO, A_SOUND, A_DRIVES, A_PAD, A_NET, A_MENU, AREAS,
+enum { A_PC, A_VIDEO, A_SOUND, A_DISKS, A_FLOPPIES, A_MOUSE, A_PAD, A_NET, A_MENU, AREAS,
        A_APPLY = AREAS, A_CAD, A_RESET, A_RESTART, A_OFF, A_CLOSE, A_HELP, A_END };
 
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
        R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADF0, R_PADFLAST = R_PADF0 + PADFN_COUNT - 1, R_PADRATE, R_PADHELD, R_GPIOJOY,
-       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE };
+       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY };
 static int  rows[40], nrows, rtop;
 static char message[100];
 
 static void
 build_rows(void)
 {
-    static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, R_TURBO, SET_FPU, SET_MEM, SET_JIT, SET_MOUSE, R_MOUSE, R_OPTS + SET_MOUSE, -1 };
+    static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, R_TURBO, SET_FPU, SET_MEM, SET_JIT, -1 };
     static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_RATE, R_FOLLOW, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
-    static const int drv[]   = { R_DISK, R_DISK + 1, R_DISK + 2, SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, SET_CD, R_MEDIA + 2, -1 };
+    static const int hd[]    = { R_DISK, R_DISK + 1, R_DISK + 2, R_NEWDIR, R_NEWDISK, -1 };
+    static const int fd[]    = { SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, R_NEWFLOPPY, SET_CD, R_MEDIA + 2, -1 };
+    static const int mou[]   = { SET_MOUSE, R_OPTS + SET_MOUSE, R_MOUSE, -1 };
     static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, -1 };
     static int       pad[40];
     static const int net[]   = { R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, -1 };
-    static const int *const all[] = { pc, video, sound, drv, pad, net, men };
+    static const int *const all[] = { pc, video, sound, hd, fd, mou, pad, net, men };
 
     nrows = 0;
     if (area >= AREAS) return;
@@ -221,13 +224,16 @@ row_label(int r)
         case SET_SOUND:   return T("Soundkarte 1", "Sound card 1");
         case SET_SOUND2:  return T("Soundkarte 2", "Sound card 2");
         case SET_MOUSE:   return T("Maus", "Mouse");
-        case R_MOUSE:     return T("  Geschwindigkeit", "  speed");
+        case R_MOUSE:     return T("Geschwindigkeit", "Speed");
         case SET_FDD_A:   return T("Laufwerk A:", "Drive A:");
         case SET_FDD_B:   return T("Laufwerk B:", "Drive B:");
         case SET_CD:      return T("CD-Laufwerk", "CD drive");
         case R_MEDIA:
         case R_MEDIA + 1: return T("  Diskette", "  disk");
         case R_MEDIA + 2: return "  CD";
+        case R_NEWDIR:    return T("Neuer Ordner", "New folder");
+        case R_NEWDISK:   return T("Neues Image", "New image");
+        case R_NEWFLOPPY: return T("Neue Diskette", "New floppy");
         case R_LANG:      return T("Sprache", "Language");
         case R_KEYS:      return T("Strg+Esc, Strg+Tab, Druck", "Ctrl+Esc, Ctrl+Tab, Print");
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
@@ -389,6 +395,9 @@ row_value(int r)
             static const char *const n[] = { "Auto", "4:3", "5:4", "16:10", "16:9" };
             return n[options.shape];
         }
+        case R_NEWDIR: return T("als Festplatte anlegen ...", "make one as a hard disk ...");
+        case R_NEWDISK: return T("leere Festplatte anlegen ...", "make an empty hard disk ...");
+        case R_NEWFLOPPY: return T("leeres Image anlegen ...", "make an empty image ...");
         case R_READY: return T("vom 286 bis zum Pentium ...", "from 286 to Pentium ...");
         case R_DEFAULT: return T("alles zurücksetzen ...", "reset everything ...");
         case R_TURBO: {
@@ -417,11 +426,15 @@ static int     lrow, lopt, lat, ltop;       /* list: of a row, or of option lopt
 static int     oat, otop;                   /* options */
 static int     question;
 static int     disks_only;                  /* opened with Ctrl+Tab */
-static char    typed[24];                   /* name of a new folder */
+static char    typed[24];                   /* name of a new folder or image */
+static int     making;                      /* what the name is for: R_NEWDIR, R_NEWDISK, R_NEWFLOPPY */
+static int     for_row;                     /* row that gets it, 0: the first empty one */
+static int     hd_size = 5, fd_size = 3;    /* of a new image */
+static int     busy;                        /* 1: say that it is being made, 2: make it */
 
-/* a hard disk can be a folder: one line more in the list */
+/* lines before the files: empty, and what can be made */
 static int for_disk(void) { return target < R_MEDIA; }
-static int fixed(void)    { return for_disk() ? 2 : 1; }
+static int fixed(void)    { return for_disk() ? 3 : target < R_MEDIA + 2 ? 2 : 1; }
 
 static int
 by_name(const void *a, const void *b)
@@ -497,6 +510,7 @@ static void
 close_all(void)
 {
     depth = 0;
+    busy  = 0;
     options_save();
     core_pause(0);
 }
@@ -634,12 +648,14 @@ rate_answer(int ok)
     close_all();
 }
 
+static void ask_name(int what, int row);
+
 static void
 change(int r, int d)
 {
     if (r == R_RATE) {
         if (set_changed()) {
-            snprintf(message, sizeof message, "%s", T("Bitte zuerst die anderen Änderungen übernehmen.", "Please apply the other changes first."));
+            snprintf(message, sizeof message, "%s", T("Bitte zuerst die anderen Änderungen speichern.", "Please save the other changes first."));
             return;
         }
         new_rate = options.rate;
@@ -668,6 +684,7 @@ change(int r, int d)
         push(READY);
         return;
     }
+    if (r == R_NEWDIR || r == R_NEWDISK || r == R_NEWFLOPPY) { strcpy(folder, r == R_NEWFLOPPY ? "fdd" : "hdd"); ask_name(r, 0); return; }
     if (r == R_DEFAULT) { push(RESET); question = 1; return; }
     if (r < SET_COUNT) { set_choose(r, wrap(set_get(r) + d, set_count(r))); build_rows(); }
     else switch (r) {
@@ -730,16 +747,53 @@ enter_folder(void)
 }
 
 static void
-new_folder(void)
+ask_name(int what, int row)
 {
-    char path[900];
+    typed[0] = 0;
+    making   = what;
+    for_row  = row;
+    push(NAME);
+}
+
+/* makes what was asked for and uses it: in the row it was asked for, or else in the
+   first empty one */
+static void
+make_it(void)
+{
+    char        path[900];
     struct stat st;
-    snprintf(path, sizeof path, "%s/%s/%s", pidos_root(), folder, typed);
-    if (!typed[0]) return;
+    int         row = for_row, floppy = making == R_NEWFLOPPY;
+
+    while (typed[0] && typed[strlen(typed) - 1] == ' ') typed[strlen(typed) - 1] = 0;
+    snprintf(path, sizeof path, "%s/%s/%s%s", pidos_root(), folder, typed, making == R_NEWDIR ? "" : ".img");
     if (stat(path, &st) == 0) { snprintf(message, sizeof message, "%s", T("Diesen Namen gibt es schon.", "This name exists already.")); return; }
-    if (mkdir(path, 0777)) { snprintf(message, sizeof message, "%s", T("Der Ordner läßt sich nicht anlegen.", "The folder can not be made.")); return; }
-    depth--;                                                /* back to the list, then the new disk is in */
-    use_disk(path);
+    if (making == R_NEWDIR) {
+        if (mkdir(path, 0777)) { snprintf(message, sizeof message, "%s", T("Der Ordner läßt sich nicht anlegen.", "The folder can not be made.")); return; }
+    } else if (!image_make(path, floppy, floppy ? image_kb[fd_size] : image_mb[hd_size])) {
+        snprintf(message, sizeof message, "%s", T("Das geht nicht: Reicht der Platz auf der Karte?", "That failed: is there enough room on the card?"));
+        return;
+    }
+    depth--;                                                /* back to where it was asked for */
+    if (!row && floppy) {
+        for (int i = 1; i >= 0; i--) if (set_get(SET_FDD_A + i) && !media_path(i)[0]) row = R_MEDIA + i;
+    } else if (!row)
+        for (int i = SET_DISKS - 1; i >= 0; i--) if (!set_disk(i)[0]) row = R_DISK + i;
+    if (!row) {
+        snprintf(message, sizeof message, "%s", floppy ? T("Angelegt. Einlegen: bei Laufwerk A: oder B: auswählen.", "Made. To insert it, choose it at drive A: or B:.")
+                                                       : T("Angelegt. Alle Platten sind belegt: bei einer davon auswählen.", "Made. All disks are in use: choose it at one of them."));
+        return;
+    }
+    target = row;
+    if (floppy) {
+        if (!media_insert(row - R_MEDIA, path)) { snprintf(message, sizeof message, "%s", T("Das Image läßt sich nicht einlegen.", "This image can not be used.")); return; }
+        if (disks_only) { close_all(); return; }
+        if (for_row) depth--;
+        snprintf(message, sizeof message, T("Angelegt und in Laufwerk %c: eingelegt.", "Made, and it is in drive %c: now."), 'A' + row - R_MEDIA);
+        return;
+    }
+    set_disk_choose(row - R_DISK, path);
+    if (for_row) depth--;
+    snprintf(message, sizeof message, T("Angelegt als Platte %d. Mit \"Speichern\" wird sie eingebaut.", "Made as disk %d. \"Save\" puts it into the PC."), row - R_DISK + 1);
 }
 
 static void
@@ -748,7 +802,7 @@ choose_file(void)
     char path[900];
 
     if (lat == 0) path[0] = 0;                              /* empty */
-    else if (for_disk() && lat == 1) { typed[0] = 0; push(NAME); return; }
+    else if (lat < fixed()) { ask_name(!for_disk() ? R_NEWFLOPPY : lat == 1 ? R_NEWDIR : R_NEWDISK, target); return; }
     else {
         file_t *f = &files[lat - fixed()];
         if (f->dir && !for_disk()) { enter_folder(); return; }
@@ -790,6 +844,7 @@ letter(unsigned k)
 {
     static const char l1[] = "1234567890", l2[] = "QWERTZUIOP", l3[] = "ASDFGHJKL", l4[] = "YXCVBNM";
     if (k >= 0x02 && k <= 0x0B) return l1[k - 0x02];
+    if (options.language && (k == 0x15 || k == 0x2C)) return k == 0x15 ? 'Y' : 'Z';
     if (k >= 0x10 && k <= 0x19) return l2[k - 0x10];
     if (k >= 0x1E && k <= 0x26) return l3[k - 0x1E];
     if (k >= 0x2C && k <= 0x32) return l4[k - 0x2C];
@@ -829,7 +884,8 @@ key(unsigned k)
 {
     int n;
 
-    if (top() != SETUP) message[0] = 0;
+    message[0] = 0;
+    if (busy) return;
     switch (top()) {
         case SETUP:
             if (plearn) { plearn = 0; if (k == K_ESC || k == K_ENTER) break; }
@@ -904,10 +960,14 @@ key(unsigned k)
         case NAME: {
             size_t l = strlen(typed);
             char   c = letter(k);
-            message[0] = 0;
             if (k == 0x39 || k == 0x35) c = k == 0x39 ? ' ' : '-';          /* blank, minus */
             if (k == K_ESC) depth--;
-            else if (k == K_ENTER) new_folder();
+            else if (k == K_ENTER) { if (typed[0]) busy = 1; else snprintf(message, sizeof message, "%s", T("Bitte erst einen Namen eintippen.", "Please type a name first.")); }
+            else if (making != R_NEWDIR && (k == K_LEFT || k == K_RIGHT || k == K_UP || k == K_DOWN)) {
+                int d = k == K_RIGHT || k == K_DOWN ? 1 : -1;
+                if (making == R_NEWDISK) hd_size = wrap(hd_size + d, IMAGE_SIZES);
+                else fd_size = wrap(fd_size + d, IMAGE_FLOPPIES);
+            }
             else if (k == K_BACK) { if (l) typed[l - 1] = 0; }
             else if (c && (l || c != ' ') && l < sizeof typed - 2) {
                 int big = shift || l == 0 || typed[l - 1] == ' ';
@@ -1082,9 +1142,9 @@ bar(int x, int y, int w, const char *s, int sel, uint32_t c)
 static void
 draw_setup(void)
 {
-    static const char *const de[] = { "PC", "Bild", "Ton", "Laufwerke", "Controller", "Netzwerk", "System", "Übernehmen", "Strg+Alt+Entf", "PC-Neustart",
+    static const char *const de[] = { "PC", "Grafik", "Ton", "Festplatten", "Disketten, CD", "Maus", "Controller", "Netzwerk", "System", "Speichern", "Strg+Alt+Entf", "PC-Neustart",
                                       "Pi neu starten", "Ausschalten", "Schließen", "Hilfe" };
-    static const char *const en[] = { "PC", "Picture", "Sound", "Drives", "Controller", "Network", "System", "Apply", "Ctrl+Alt+Del", "Reset PC",
+    static const char *const en[] = { "PC", "Graphics", "Sound", "Hard disks", "Floppies, CD", "Mouse", "Controller", "Network", "System", "Save", "Ctrl+Alt+Del", "Reset PC",
                                       "Restart Pi", "Power off", "Close", "Help" };
     int  x, y;
     char info[100];
@@ -1095,11 +1155,11 @@ draw_setup(void)
     print(x + 8 * (74 - width(PIDOS_VERSION)), y, PIDOS_VERSION, LIGHT, 10);
     box(x, y + 20, 74 * 8, 2, ORANGE);
     for (int i = 0; i < A_END; i++) {
-        int yy = y + 32 + (i + (i >= AREAS)) * 20;
+        int yy = y + 32 + (i + (i >= AREAS)) * 19;
         if (i == area && in_rows) box(x - 4, yy - 1, 16 * 8, 18, LIGHT);
         bar(x, yy, 15, T(de, en)[i], i == area && !in_rows, i == area && in_rows ? BLUE : i < AREAS ? WHITE : LIGHT);
     }
-    box(x + 17 * 8 - 6, y + 28, 1, 20 * 16, LIGHT);
+    box(x + 17 * 8 - 6, y + 28, 1, 326, LIGHT);
     scroll(&rtop, at, nrows, 15);                           /* long lists scroll */
     if (rtop) print(x + 72 * 8, y + 32, "^", LIGHT, 1);
     if (nrows > rtop + 15) print(x + 72 * 8, y + 32 + 14 * 20, "v", LIGHT, 1);
@@ -1183,7 +1243,7 @@ draw_files(void)
     for (int i = ltop; i < n && i < ltop + 17; i++) {
         char b[220];
         if (i == 0) snprintf(b, sizeof b, "%s", T("< leer / auswerfen >", "< empty / eject >"));
-        else if (i < fixed()) snprintf(b, sizeof b, "%s", T("< neuer Ordner als Festplatte ... >", "< new folder as a hard disk ... >"));
+        else if (i < fixed()) snprintf(b, sizeof b, "%s", for_disk() && i == 1 ? T("< neuer Ordner als Festplatte ... >", "< new folder as a hard disk ... >") : T("< neues leeres Image ... >", "< new empty image ... >"));
         else snprintf(b, sizeof b, files[i - fixed()].dir ? "[%s]" : "%s", files[i - fixed()].name);
         bar(x, y + 58 + (i - ltop) * 18, 60, b, i == lat, i >= fixed() ? WHITE : LIGHT);
     }
@@ -1235,17 +1295,39 @@ draw_netpw(void)
 static void
 draw_name(void)
 {
-    int x, y;
-    window(60, 11, &x, &y);
-    print(x, y, T("Neuer Ordner als Festplatte", "New folder as a hard disk"), WHITE, 60);
+    int  x, y, img = making != R_NEWDIR;
+    char b[40];
+
+    if (busy == 2) {                                        /* the screen says so by now */
+        busy  = 0;
+        dirty = 1;
+        make_it();
+        return;
+    }
+    window(60, 12, &x, &y);
+    print(x, y, making == R_NEWDIR ? T("Neuer Ordner als Festplatte", "New folder as a hard disk") : making == R_NEWDISK ? T("Neue leere Festplatte als Image", "New empty hard disk as an image")
+                                                                                                  : T("Neue leere Diskette als Image", "New empty floppy as an image"), WHITE, 60);
     box(x, y + 20, 60 * 8, 2, ORANGE);
-    print(x, y + 40, T("Name:", "Name:"), LIGHT, 10);
+    print(x, y + 40, "Name:", LIGHT, 10);
     box(x + 7 * 8, y + 38, 26 * 8, 20, WHITE);
     print(x + 8 * 8, y + 40, typed, BLUE, 23);
     box(x + (8 + strlen(typed)) * 8, y + 54, 8, 2, BLUE);
-    print(x, y + 74, T("Der PC sieht den Ordner als Festplatte. Auf der Karte", "The PC sees the folder as a hard disk. On the card"), LIGHT, 60);
-    print(x, y + 92, T("bleiben es normale Dateien, auch was DOS dort speichert.", "they stay normal files, also what DOS saves there."), LIGHT, 60);
-    print(x, y + 132, message[0] ? message : T("Enter anlegen und einbauen   Esc zurück", "Enter make and use   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+    if (img) {
+        if (making == R_NEWDISK) snprintf(b, sizeof b, "< %d MB >", image_mb[hd_size]);
+        else snprintf(b, sizeof b, fd_size > 1 ? "< %d.%02d MB >" : "< %d KB >", fd_size > 1 ? 1 : image_kb[fd_size], fd_size == 2 ? 20 : 44);
+        print(x + 34 * 8, y + 40, ".img", LIGHT, 4);
+        print(x, y + 66, T("Größe:", "Size:"), LIGHT, 10);
+        print(x + 8 * 8, y + 66, b, WHITE, 20);
+    }
+    int yy = y + (img ? 94 : 74);
+    print(x, yy, !img ? T("Der PC sieht den Ordner als Festplatte. Auf der Karte", "The PC sees the folder as a hard disk. On the card")
+                      : T("Fertig formatiert (FAT), DOS kann sie gleich benutzen.", "Already formatted (FAT), DOS can use it at once."), LIGHT, 60);
+    print(x, yy + 18, !img ? T("bleiben es normale Dateien, auch was DOS dort speichert.", "they stay normal files, also what DOS saves there.")
+                           : making == R_NEWDISK ? T("Als Platte 1 startet DOS davon erst, wenn es installiert ist.", "As disk 1 it starts DOS only after DOS is installed on it.") : "", LIGHT, 60);
+    print(x, y + 11 * 16, busy ? T("Wird angelegt ...", "Being made ...") : message[0] ? message
+             : img ? T("Enter anlegen und benutzen   <> Größe   Esc zurück", "Enter make and use   <> size   Esc back") : T("Enter anlegen und benutzen   Esc zurück", "Enter make and use   Esc back"),
+          busy || message[0] ? ORANGE : LIGHT, 60);
+    if (busy) { busy = 2; dirty = 1; }
 }
 
 static void
@@ -1255,7 +1337,7 @@ draw_reset(void)
     window(58, 9, &x, &y);
     print(x, y, T("Alles auf Standard zurücksetzen?", "Set everything to its default?"), WHITE, 58);
     box(x, y + 20, 58 * 8, 2, ORANGE);
-    print(x, y + 34, T("PC, Bild, Ton, Laufwerke, System und BIOS werden wieder", "PC, picture, sound, drives, system and BIOS become as"), LIGHT, 58);
+    print(x, y + 34, T("PC, Grafik, Ton, Laufwerke, System und BIOS werden wieder", "PC, graphics, sound, drives, system and BIOS become as"), LIGHT, 58);
     print(x, y + 52, T("wie am Anfang. Sprache und Dateien bleiben erhalten.", "they were at first. Language and files stay."), LIGHT, 58);
     bar(x, y + 84, 58, T("Ja, zurücksetzen und den Pi neu starten", "Yes, reset and restart the Pi"), question == 0, WHITE);
     bar(x, y + 104, 58, T("Nein, zurück", "No, go back"), question == 1, WHITE);
@@ -1320,7 +1402,7 @@ draw_ask(void)
 {
     int x, y;
     window(46, 8, &x, &y);
-    print(x, y, T("Änderungen übernehmen?", "Apply the changes?"), WHITE, 46);
+    print(x, y, T("Änderungen speichern?", "Save the changes?"), WHITE, 46);
     box(x, y + 20, 46 * 8, 2, ORANGE);
     bar(x, y + 36, 46, T("Ja, der PC startet damit neu", "Yes, restart the PC with them"), question == 0, WHITE);
     bar(x, y + 56, 46, T("Nein, verwerfen", "No, forget them"), question == 1, WHITE);

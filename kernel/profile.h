@@ -10,6 +10,7 @@
 #define IPI_PROFILE	IPI_USER
 
 void ProfileStart (void);		// only with sys/log.txt
+void ProfileStop (void);
 void ProfileSample (unsigned nCore);
 void ProfileLog (CLogger *pLogger);	// and starts again
 

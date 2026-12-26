@@ -453,7 +453,9 @@ void CKernel::MainLoop (void)
 		return;
 	}
 
-	if (m_LogBuffer.HasFile ()) ProfileStart ();
+	bool bMeasure = m_LogBuffer.HasFile ();		// without sys/log.txt nothing is measured
+	pidos_measure = bMeasure;
+	if (bMeasure) ProfileStart ();
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
 	bool bBluetooth = strcmp (m_Options.GetAppOptionString ("bluetooth", "on"), "off") != 0;
 	bool bWLAN = strcmp (m_Options.GetAppOptionString ("wlan", "on"), "off") != 0;
@@ -518,6 +520,7 @@ void CKernel::MainLoop (void)
 				ProfileLog (&m_Logger);
 			}
 			m_LogBuffer.Flush ();
+			if (bMeasure && !m_LogBuffer.HasFile ()) { bMeasure = false; pidos_measure = 0; ProfileStop (); }
 		}
 	}
 }

@@ -37,6 +37,8 @@ int      pidos_turbo;           /* 0, 1, 2; only changed by the PC's thread */
 uint32_t pidos_clock;           /* Hz, 0: what the CPU is made for */
 uint64_t pidos_idle;            /* us the PC's thread had nothing to do (plat.c) */
 
+int      pidos_measure;         /* there is a log: count what the core does */
+
 static volatile int load = 0;   /* percent of its time the Pi needs for the PC */
 
 /* ---------------- one cycle per instruction ---------------- */
@@ -202,7 +204,7 @@ turbo_pass(void)
     run_status_t        is;
 
     if (now - last < WINDOW) return;
-    count();
+    if (pidos_measure) count();
     runctl_status(&is);
     uint64_t time = now - last, rest = pidos_idle - idle, emu = is.emu_us - was.emu_us, stood = waited - waits + skipped - skips;
     int      fine = last && is.state == RUN_RUNNING && was.state == RUN_RUNNING && is.epoch == was.epoch && emu > WINDOW / 20;

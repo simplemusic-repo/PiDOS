@@ -4,7 +4,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="releases/v0.42.md"><img src="https://img.shields.io/badge/version-v0.42-2b6cb0" alt="v0.42"></a>
+<a href="releases/v0.43.md"><img src="https://img.shields.io/badge/version-v0.43-2b6cb0" alt="v0.43"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
@@ -15,7 +15,7 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.42). For trying out, not yet for daily use.
+> Early stage of development (v0.43). For trying out, not yet for daily use.
 
 <table>
 <tr>
@@ -51,7 +51,7 @@ The keyboard in DOS is the line `KEYB` in `C:\FDAUTO.BAT` (German: delete the `R
 - 3dfx Voodoo 1 / 2 on two cores of the Pi of its own
 - Sound Blaster 16, sound over HDMI, USB or the jack
 - a free BIOS ([SeaBIOS](https://www.seabios.org)): starts without any other ROMs; with the ROM set of 86Box about 300 real boards
-- floppy, hard disk and CD as image files, a folder as a hard disk
+- floppy, hard disk and CD as image files, a folder as a hard disk; new ones are made in the menu
 - USB keyboard and mouse (speed of the mouse from 10 to 200 % in the menu), controllers over USB and Bluetooth
 - WLAN: the card as a network drive in your home network and in the browser
 - its own benchmarks: `PDBENCH` for the PC, `VDBENCH` for the Voodoo
@@ -69,7 +69,7 @@ Ctrl+Esc, Ctrl+Tab and Print can be switched off in the menu when a program need
 
 ## 3dfx Voodoo
 
-On from the start (menu, Picture, *Voodoo*). The card (Voodoo 1 or 2, chosen in its options) runs on two
+On from the start (menu, Graphics, *Voodoo*). The card (Voodoo 1 or 2, chosen in its options) runs on two
 cores of the Pi of its own. If they are not fast enough, the game shows fewer pictures, but the PC and the
 sound go on normally. `VDBENCH` in DOS shows whether it works and how fast. DOS games need their own 3dfx
 version. For Quake that is [QDOS](https://github.com/maraakate/qdos) (needs 64 MB of RAM). With EMM386
@@ -77,7 +77,7 @@ version. For Quake that is [QDOS](https://github.com/maraakate/qdos) (needs 64 M
 
 ## Picture rate
 
-Menu, Picture: 50, 60, 70 or 75 Hz. The default is 70 Hz as with VGA and DOS, as far as the monitor
+Menu, Graphics: 50, 60, 70 or 75 Hz. The default is 70 Hz as with VGA and DOS, as far as the monitor
 reports it. *Rate follows PC* sets the monitor to the rate the PC uses at the moment, while it runs (only
 downwards, HDMI socket 0 of the Pi 4 / 400). While the monitor changes it, the picture stays black. No
 picture after changing the rate in the menu: switch the Pi off within 20 seconds, the next start goes back to Auto.
@@ -116,12 +116,22 @@ If the BIOS of a board asks about the empty battery at its first start, PiDOS pr
 saves the setup. If it does not find the hard disk, an extra BIOS from the ROM set helps (XT-IDE); the PC
 starts once more for that.
 
-## A folder as a hard disk
+## Hard disks and floppies
 
-Menu, Drives, Disk 2: add a folder from `hdd` with Enter or make a new one. The PC sees it as a hard disk
-(FAT16, 500 MB, with more in it 2 GB). On the card they stay normal files: what is copied in on a computer
-is there in DOS after the next start, and what DOS saves is in the folder shortly after. The PC cannot start
-from such a disk, that is what Disk 1 is for. If DOS formats it, the files go into a folder next to it (`...-alt1`).
+Menu, *Hard disks*: up to three, each an image or a folder.
+
+- **New folder**: makes a folder in `hdd` and uses it as a hard disk (FAT16, 500 MB, with more in it 2 GB).
+  On the card they stay normal files: what is copied in on a computer is there in DOS after the next start,
+  and what DOS saves is in the folder shortly after. The PC cannot start from such a disk. If DOS formats it,
+  the files go into a folder next to it (`...-alt1`)
+- **New image**: makes an empty hard disk of 20 to 2000 MB in `hdd`, partitioned and formatted. Put the
+  system on it (`SYS D:`), and it also works as Disk 1
+
+Both go into the first empty disk, *Save* puts them into the PC. What is there already is chosen with Enter
+at Disk 1 to 3.
+
+Menu, *Floppies, CD*: insert images, or make an empty floppy with **New floppy** (360 KB to 1.44 MB).
+Ctrl+Tab does the same while the PC runs.
 
 ## Turbo
 
@@ -137,7 +147,7 @@ needed and goes up again by itself afterwards.
 Music, sound and the clock keep their speed. Old programs that time things with loops can run too fast
 with the turbo or stop with "Runtime error 200": then choose Off.
 
-*Show Pi speed* (menu, Picture) shows: PC = the speed of the PC (should be 100 %), Pi = how much of its
+*Show Pi speed* (menu, Graphics) shows: PC = the speed of the PC (should be 100 %), Pi = how much of its
 time the Pi needs for that; with the turbo also the clock and a real processor that would be about as fast in Doom.
 
 ## Back to the start
@@ -164,19 +174,22 @@ After the first start the card has a drive **PIDOS**:
 | `cd` | CDs (`.iso`, `.cue`) |
 | `roms` | ROM set of 86Box, if you like |
 | `scr` | screenshots |
-| `sys` | `log.txt`: the log, see *Log* |
+| `sys` | settings; `log.txt`, if you create it: the log, see *Log* |
 
 `pidos.cfg` describes the PC, in the format of 86Box. The menu writes this file.
 
 ## Log
 
-PiDOS writes into the file `sys/log.txt` on the drive PIDOS (delete the file: off, create an empty file:
-on): what happens at the start, and while it runs every 10 seconds the speed, the clock, the Voodoo, the
-program running and the places where the cores spend their time. Every start begins the file anew. It can
-also be fetched over the network and in the browser. `tools/profile.py` shows the names of the places.
+The log is off, and then nothing is measured either. To switch it on, create an empty file `log.txt` in the
+folder `sys` of the drive PIDOS and start again; to switch it off, delete the file.
 
-**Problems?** Reproduce the problem and post the log `sys/log.txt` from the drive PIDOS in an
-[issue](https://github.com/simplemusic-repo/PiDOS/issues).
+PiDOS then writes into it what happens at the start, and while it runs every 10 seconds the speed, the
+clock, the Voodoo, the program running and the places where the cores spend their time. Every start begins
+the file anew. It can also be fetched over the network and in the browser. `tools/profile.py` shows the names
+of the places.
+
+**Problems?** Create the empty file `sys/log.txt` on the drive PIDOS, start again, reproduce the problem and
+post that file in an [issue](https://github.com/simplemusic-repo/PiDOS/issues).
 
 ## Building
 

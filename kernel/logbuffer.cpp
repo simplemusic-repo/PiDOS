@@ -43,6 +43,8 @@ void CLogBuffer::Flush (void)
 {
 	unsigned nUsed = m_nUsed;
 	if (!m_bFile || nUsed == m_nWritten) return;
+	FILINFO Info;
+	if (f_stat (LOG_FILE, &Info) != FR_OK) { m_bFile = false; return; }	// deleted: that means off
 	FIL File;
 	if (f_open (&File, LOG_FILE, FA_WRITE | FA_OPEN_APPEND) != FR_OK) return;
 	UINT nDone;

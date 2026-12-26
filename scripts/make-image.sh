@@ -23,7 +23,7 @@ mcopy -i "$P" "$PD_ROOT"/image/bt/* ::data/sys/bt/
 mcopy -i "$P" "$PD_ROOT"/image/wlan/* ::data/sys/wlan/
 mcopy -i "$P" "$WORK/bios/bios.bin" ::data/roms/pidos/
 mcopy -i "$P" "$WORK/bios/vgabios.bin" ::data/roms/video/bochs/VGABIOS-lgpl-latest.bin
-mcopy -i "$P" /dev/null ::data/sys/log.txt		# the log is on as long as this file is there
+# no data/sys/log.txt: the log and all measuring are off until the user makes that file
 # FreeDOS hard disk, if it was made (scripts/make-freedos.py)
 # the batch and text files of freedos/ always as they are now, also on a disk made earlier
 if [[ -f $WORK/freedos/freedos.img ]]; then

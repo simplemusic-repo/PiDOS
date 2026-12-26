@@ -57,6 +57,7 @@ extern int pidos_folder_mounts;                      /* counts up when folders a
 int  pidos_core_refresh(void);                      /* picture rate of the video card in thousandths of Hz, 0: not known */
 int  pidos_core_mhz(void);                          /* clock of the PC now */
 const char *pidos_core_like(void);                  /* the real processor that is about as fast, "" without turbo */
+extern int pidos_measure;                              /* 1: there is a log, count for it */
 void pidos_core_perf(char *text, size_t max);         /* how it runs since the last call, a line for the log */
 int  pidos_core_speed(void);                        /* percent of real time, -1: not known */
 #ifdef __cplusplus

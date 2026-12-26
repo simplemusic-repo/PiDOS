@@ -6,12 +6,12 @@ Then FreeDOS starts. Menu: Ctrl+Esc, floppies and CDs: Ctrl+Tab.
 Copy your own files to the drive PIDOS:
 
   fdd, hdd, cd    floppies, hard disks and CDs (image files)
-  hdd/<folder>    a folder as a hard disk: add it in the menu under Drives
+  hdd/<folder>    a folder as a hard disk: add it in the menu under Hard disks
   roms            if you like, the ROM set of 86Box: the folders machines,
                   video, sound ... go straight into roms. Then the menu
                   offers real boards and cards.
 
-Problems: look at the file sys/log.txt (missing: create it empty, restart).
+Problems: create the empty file sys/log.txt and restart, then look into it.
 
 Warning: when the image is written again, the first start erases everything
 on the drive PIDOS. Save your own files first.
