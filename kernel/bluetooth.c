@@ -12,7 +12,10 @@
  *   L2CAP      basic mode, signalling, two channels per device: HID control
  *              (PSM 0x11) and HID interrupt (PSM 0x13).
  *   HID        input reports of PS4 pads (0x01 / 0x11) and Switch Pro pads
- *              (0x3F / 0x30), with their clones; anything else is logged.
+ *              (0x3F / 0x30), with their clones; any other controller is
+ *              asked over SDP how its reports are laid out (btpad.h).
+ *   LE         controllers that only speak Bluetooth LE, such as newer Xbox
+ *              ones, are in btle.h, their encryption in lecrypt.h.
  *
  * Runs on core 0 from bt_service(), never blocking for long: a state machine
  * plus a ring that the UART's interrupt fills.
@@ -61,6 +64,8 @@ static uint8_t bdaddr[6];
 static char chip[16];
 static uint32_t uart_clk;
 
+volatile int bm_bt_enable = 1;        /* options.bluetooth; wlan.c looks too */
+static uint64_t boot_t;               /* the first round */
 
 #define MAXDEV 6
 typedef struct {
@@ -70,22 +75,30 @@ typedef struct {
     uint32_t cod;
     char     name[32];
     int8_t   rssi;
+    uint8_t  le, atype;               /* v1.85: found over Bluetooth LE; the kind of its address */
 } found_t;
 static found_t found[MAXDEV];
 static int nfound;
 static int scanning;                  /* inquiry running */
 static uint64_t scan_end;
-static int name_req = -1;             /* found[] index whose name is being asked */
+static int name_busy;                 /* v1.83: a name is being asked for: whose, since when */
+static uint8_t name_addr[6];
+static uint64_t name_t;
+static uint8_t pick_addr[6];          /* the controller picked in the menu, and when: it may call us first */
+static uint64_t pick_t;
 
 #define MAXKEY 8
-typedef struct { uint8_t addr[6]; uint8_t key[16]; uint8_t type; char name[32]; } lkey_t;
+typedef struct { uint8_t addr[6]; uint8_t key[16]; uint8_t type; char name[32];
+                 uint8_t le, atype, ediv[2], rnd[8], irk[16], hung; } lkey_t;      /* v1.85: for Bluetooth LE */
 static lkey_t keys[MAXKEY];
 static int nkeys, keys_loaded, keys_dirty;
 
+#include "btpad.h"
 #define MAXCONN 4
 enum { PAD_UNKNOWN, PAD_DS4, PAD_SWITCH };
 typedef struct {
     int      used;
+    int      le;                      /* v1.85: over Bluetooth LE, the rest of it in les[] (btle.h) */
     uint16_t handle;
     uint8_t  addr[6];
     int      outgoing;                /* we paged it (pairing from the menu) */
@@ -100,9 +113,28 @@ typedef struct {
     uint8_t  ds4_set;                 /* DS4: report rate and lamp sent */
     uint8_t  sw_full;                 /* Switch: times full mode (0x30) asked for */
     uint64_t sw_t;
-    uint16_t crc_ok, crc_bad;         /* DS4 0x11: reports whose CRC-32 matched / did not */
+    /* v1.99: a Switch controller that answers, but sends nothing (sw_watch) */
+    uint8_t  sw_live;                 /* a report of its own came since full mode was asked for */
+    uint8_t  sw_step, sw_ack, sw_miss, sw_logged;
+    uint32_t crc_ok, crc_bad;         /* DS4 0x11: reports whose CRC-32 matched / did not (16 bits were full after 17 minutes) */
     char     name[32];
+    int      name_ask;                /* v1.83: 1 its name is to be asked for */
+    /* v1.80: any other controller is asked for its report descriptor (btpad.h) */
+    uint16_t sdp_l, sdp_r;
+    uint8_t  sdp_cfg, ask;            /* ask: 1 to be asked, 2 asked, 3 known, 4 it does not say */
+    uint64_t ask_t;
+    struct btpad bp;
+    uint64_t in_t;                    /* it came by itself, then; 0: we called it, or its channels are open */
+    uint64_t enc_t;                   /* encrypted since */
+    uint8_t  took;                    /* it opened no channels, so we do: 1 encryption asked for, 2 channels */
+    uint16_t l2_have, l2_need;        /* an L2CAP packet that comes in pieces */
+    uint8_t  l2[4 + 700];
 } conn_t;
+/* one is asked at a time; what was learned stays until the Pi is off */
+static struct btp_sdp sdp;
+static conn_t *sdp_who;
+static struct { uint8_t addr[6]; struct btpad bp; } known[MAXCONN];
+static unsigned known_n;
 static conn_t conns[MAXCONN];
 
 static int acl_mtu = 300, acl_credits = 4;
@@ -365,6 +397,18 @@ static void keys_load(void)
         k->type = (uint8_t)hexv(s[33]);
         char *nm = s + 34;
         while (*nm == ' ') nm++;
+        if (k->type == 14 || k->type == 15) {          /* v1.85, LE: E or F, then <4 hex> <16 hex> <32 hex> <name> */
+            uint8_t *o[3] = { k->ediv, k->rnd, k->irk }; static const int w[3] = { 2, 8, 16 };
+            for (int v = 0; v < 3 && ok; v++) {
+                for (int i = 0; i < w[v] && ok; i++) {
+                    int h = hexv(nm[0]), g = h < 0 ? -1 : hexv(nm[1]);
+                    if (g < 0) ok = 0; else { o[v][i] = (uint8_t)(h << 4 | g); nm += 2; }
+                }
+                if (ok && *nm++ != ' ') ok = 0;
+            }
+            if (!ok) continue;
+            k->le = 1; k->atype = k->type & 1;
+        } else k->le = 0;
         int j = 0;
         while (nm[j] && nm[j] != '\r' && j < 31) { k->name[j] = nm[j]; j++; }
         k->name[j] = 0;
@@ -387,6 +431,10 @@ static void keys_save(void)
         t[n++] = ' ';
         t[n++] = hexd[k->type & 15];
         t[n++] = ' ';
+        if (k->le) {
+            const uint8_t *o[3] = { k->ediv, k->rnd, k->irk }; static const int w[3] = { 2, 8, 16 };
+            for (int v = 0; v < 3; v++) { for (int j = 0; j < w[v]; j++) { t[n++] = hexd[o[v][j] >> 4]; t[n++] = hexd[o[v][j] & 15]; } t[n++] = ' '; }
+        }
         for (int j = 0; k->name[j]; j++) t[n++] = k->name[j];
         t[n++] = '\r'; t[n++] = '\n';
     }
@@ -395,7 +443,7 @@ static void keys_save(void)
 
 static lkey_t *key_find(const uint8_t *a)
 {
-    for (int i = 0; i < nkeys; i++) if (!memcmp(keys[i].addr, a, 6)) return &keys[i];
+    for (int i = 0; i < nkeys; i++) if (!keys[i].le && !memcmp(keys[i].addr, a, 6)) return &keys[i];
     return NULL;
 }
 
@@ -411,6 +459,9 @@ static conn_t *conn_by_addr(const uint8_t *a)
     for (int i = 0; i < MAXCONN; i++) if (conns[i].used && !memcmp(conns[i].addr, a, 6)) return &conns[i];
     return NULL;
 }
+/* v1.83 (issue #56): a name is known if it is one - "?" stood for "did not say" */
+static int name_ok(const char *n) { return n[0] && !(n[0] == '?' && !n[1]); }
+
 static conn_t *conn_new(const uint8_t *a)
 {
     conn_t *c = conn_by_addr(a);
@@ -422,12 +473,13 @@ static conn_t *conn_new(const uint8_t *a)
         conns[i].handle = 0xffff;
         lkey_t *k = key_find(a);
         if (k) memcpy(conns[i].name, k->name, sizeof conns[i].name);
-        for (int j = 0; j < nfound; j++) if (!memcmp(found[j].addr, a, 6) && found[j].name[0])
+        for (int j = 0; j < nfound; j++) if (!memcmp(found[j].addr, a, 6) && name_ok(found[j].name))
             memcpy(conns[i].name, found[j].name, sizeof conns[i].name);
         return &conns[i];
     }
     return NULL;
 }
+
 
 static void acl_send(conn_t *c, uint16_t cid, const uint8_t *p, int n)
 {
@@ -455,7 +507,7 @@ static void sig_send(conn_t *c, uint8_t code, uint8_t id, const uint8_t *d, int 
 static void l2_connect(conn_t *c, uint16_t psm)
 {
     uint16_t lc = next_cid++;
-    if (psm == 0x11) c->ctl_l = lc; else c->int_l = lc;
+    if (psm == 0x11) c->ctl_l = lc; else if (psm == 0x01) c->sdp_l = lc; else c->int_l = lc;
     uint8_t d[4] = { (uint8_t)psm, (uint8_t)(psm >> 8), (uint8_t)lc, (uint8_t)(lc >> 8) };
     sig_send(c, 0x02, sig_id++, d, 4);
     kprintf("[BT] L2CAP: opening PSM %02x\n", psm);
@@ -474,14 +526,83 @@ static void hid_out(conn_t *c, const uint8_t *p, int n)    /* on the interrupt c
 
 static void pad_hello(conn_t *c);
 
+/* a PS4's or a Switch controller is read as ever; any other is asked */
+static int bt_unknown(const conn_t *c)
+{
+    if (!c->name[0] || strstr(c->name, "Pro Controller") || strstr(c->name, "Joy-Con")) return 0;
+    return !strstr(c->name, "Wireless Controller") || strstr(c->name, "Xbox") != NULL;
+}
+static void sdp_send(conn_t *c)
+{
+    uint8_t q[40];
+    int n = btp_ask(&sdp, q);
+    acl_send(c, c->sdp_r, q, n);
+}
+static void sdp_end(conn_t *c, int res)
+{
+    c->ask = (uint8_t)res;
+    if (c->sdp_l && c->sdp_r) {
+        uint8_t d[4] = { (uint8_t)c->sdp_r, (uint8_t)(c->sdp_r >> 8), (uint8_t)c->sdp_l, (uint8_t)(c->sdp_l >> 8) };
+        sig_send(c, 0x06, sig_id++, d, 4);
+    }
+    c->sdp_l = c->sdp_r = 0; c->sdp_cfg = 0;
+    if (sdp_who == c) sdp_who = NULL;
+    if (res == 4) for (unsigned i = 0; i < known_n; i++) if (!memcmp(known[i].addr, c->addr, 6)) {      /* no answer now, but it had one before */
+        c->bp = known[i].bp; c->ask = 3; return;
+    }
+    if (res == 4) kprintf("[BT] %s: does not say how its reports are laid out - read as a PS4 controller's\n", c->name);
+}
+static void sdp_data(conn_t *c, const uint8_t *p, int n)
+{
+    if (c != sdp_who || c->ask != 2) return;
+    int r = btp_answer(&sdp, p, (unsigned)n);
+    if (r == 0) { sdp_send(c); return; }
+    unsigned l = 0;
+    const uint8_t *d = r > 0 ? btp_desc(&sdp, &l) : NULL;
+    if (d) for (unsigned i = 0; i < l; i += 32) {              /* for the log: what it said */
+        char t[72]; int k = 0;
+        for (unsigned j = i; j < l && j < i + 32; j++) { t[k++] = "0123456789abcdef"[d[j] >> 4]; t[k++] = "0123456789abcdef"[d[j] & 15]; }
+        t[k] = 0;
+        kprintf("[BT] descriptor %s\n", t);
+    }
+    int nin = (c->name[0] == '8' && (c->name[1] | 32) == 'b');    /* 8BitDo, 8Bitdo */
+    if (!d || !btp_parse(&c->bp, d, l, nin)) { c->bp.ok = 0; sdp_end(c, 4); return; }
+    kprintf("[BT] %s: %d buttons, %s\n", c->name, c->bp.nb, c->bp.ok == 2 ? "laid out as a PS4 controller's" : "read as it says");
+    unsigned k = 0;
+    while (k < known_n && memcmp(known[k].addr, c->addr, 6)) k++;
+    if (k == MAXCONN) k = 0;
+    if (k == known_n) known_n++;
+    memcpy(known[k].addr, c->addr, 6); known[k].bp = c->bp;
+    sdp_end(c, 3);
+}
+/* from the loop: ask, and do not wait for ever */
+static void sdp_service(void)
+{
+    uint64_t t = now_ms();
+    if (sdp_who && !sdp_who->used) sdp_who = NULL;
+    if (sdp_who) { if (t - sdp_who->ask_t > 3000) sdp_end(sdp_who, 4); return; }
+    for (int i = 0; i < MAXCONN; i++) {
+        conn_t *c = &conns[i];
+        if (!c->used || c->ask != 1 || t - c->ask_t < 100) continue;
+        memset(&sdp, 0, sizeof sdp);
+        sdp_who = c; c->ask = 2; c->ask_t = t; c->sdp_cfg = 0; c->sdp_r = 0;
+        l2_connect(c, 0x01);
+        return;
+    }
+}
+
 static void chan_ready(conn_t *c)
 {
+    if (c->sdp_l && c->sdp_cfg == 3 && c->ask == 2 && !sdp.tid) sdp_send(c);
     if (c->outgoing && c->ctl_cfg == 3 && !c->int_l) l2_connect(c, 0x13);
     if (c->ctl_cfg == 3 && c->int_cfg == 3 && !c->hello) {
         c->hello = 1;
         kprintf("[BT] %s: HID channels open\n", c->name[0] ? c->name : "controller");
         say("Controller bereit", "controller ready", -1);
         pad_hello(c);
+        if (bt_unknown(c)) {
+            c->ask = 1; c->ask_t = now_ms();          /* every time: the same controller can be switched to another mode */
+        }
     }
 }
 
@@ -512,18 +633,21 @@ static void on_signal(conn_t *c, const uint8_t *s, int n)
             uint16_t dcid = (uint16_t)(d[0] | d[1] << 8), scid = (uint16_t)(d[2] | d[3] << 8);
             uint16_t res = (uint16_t)(d[4] | d[5] << 8);
             if (res == 1) break;                     /* pending */
+            if (res && scid == c->sdp_l && scid) { c->sdp_l = 0; sdp_end(c, 4); break; }
             if (res) { kprintf("[BT] L2CAP: refused (%d)\n", res); say("Kanal abgelehnt", "channel refused", res); break; }
             if (scid == c->ctl_l) { c->ctl_r = dcid; l2_config(c, dcid); }
             else if (scid == c->int_l) { c->int_r = dcid; l2_config(c, dcid); }
+            else if (scid && scid == c->sdp_l) { c->sdp_r = dcid; l2_config(c, dcid); }
             break;
         }
         case 0x04: {                                 /* configuration request: take theirs */
             uint16_t dcid = (uint16_t)(d[0] | d[1] << 8);
-            uint16_t rc = dcid == c->ctl_l ? c->ctl_r : dcid == c->int_l ? c->int_r : 0;
+            uint16_t rc = dcid == c->ctl_l ? c->ctl_r : dcid == c->int_l ? c->int_r : dcid == c->sdp_l ? c->sdp_r : 0;
             uint8_t r[6] = { (uint8_t)rc, (uint8_t)(rc >> 8), 0, 0, 0, 0 };
             sig_send(c, 0x05, id, r, 6);
             if (dcid == c->ctl_l) c->ctl_cfg |= 2;
             else if (dcid == c->int_l) c->int_cfg |= 2;
+            else if (dcid && dcid == c->sdp_l) c->sdp_cfg |= 2;
             chan_ready(c);
             break;
         }
@@ -531,6 +655,7 @@ static void on_signal(conn_t *c, const uint8_t *s, int n)
             uint16_t scid = (uint16_t)(d[0] | d[1] << 8);
             if (scid == c->ctl_l) c->ctl_cfg |= 1;
             else if (scid == c->int_l) c->int_cfg |= 1;
+            else if (scid && scid == c->sdp_l) c->sdp_cfg |= 1;
             chan_ready(c);
             break;
         }
@@ -540,6 +665,7 @@ static void on_signal(conn_t *c, const uint8_t *s, int n)
             uint16_t dcid = (uint16_t)(d[0] | d[1] << 8);
             if (dcid == c->ctl_l) { c->ctl_l = c->ctl_r = 0; c->ctl_cfg = 0; }
             if (dcid == c->int_l) { c->int_l = c->int_r = 0; c->int_cfg = 0; }
+            if (dcid && dcid == c->sdp_l) { c->sdp_l = c->sdp_r = 0; sdp_end(c, c->ask == 2 ? 4 : c->ask); }
             break;
         }
         case 0x0a: {                                 /* information request: nothing extra */
@@ -560,6 +686,9 @@ static void on_signal(conn_t *c, const uint8_t *s, int n)
 /* ---- the controllers ---------------------------------------------------------- */
 
 static conn_t *pad_cur;                           /* the controller being read */
+
+/* nothing is held any more on it */
+static void let_go(conn_t *c) { pad_set(4 + (int)(c - conns), 0, 0, 0, 0); }
 
 static void pad_publish(uint32_t raw, int left, int right, int up, int down, int x, int y)
 {
@@ -711,13 +840,63 @@ static void sw_full_mode(conn_t *c)
     kprintf("[BT] %s: Switch - full reports (0x30) asked for\n", c->name[0] ? c->name : "controller");
 }
 
+/* v1.99: some copies of the Switch Pro Controller take the lamp and full mode,
+   answer both - and then never send a report. They seem to wait for more of what
+   the console says. So, only when nothing at all came for a second: the longer
+   start as Linux does it, each step after the answer to the one before; still
+   nothing: the simple mode 0x3F, and besides we keep asking for its state.
+   Every answer (0x21) carries the buttons. As soon as it sends reports by itself
+   the asking ends. */
+#define SW_POLL 9
+static void sw_cmd(conn_t *c, const uint8_t *d, int n)
+{
+    uint8_t b[24] = { 0xa2, 0x01, (uint8_t)(c->sw_count++ & 15), 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40 };
+    memcpy(b + 11, d, (size_t)n);
+    hid_out(c, b, 11 + n);
+    c->sw_ack = 0;
+    c->sw_t = now_ms();
+}
+static void sw_watch(uint64_t t)
+{
+    static const struct { uint8_t n, d[6]; } k[SW_POLL] = {
+        { 1, { 0x02 } },                               /* who are you */
+        { 2, { 0x08, 0x00 } },                         /* no shipping mode */
+        { 6, { 0x10, 0x3d, 0x60, 0x00, 0x00, 0x12 } }, /* the sticks' calibration */
+        { 2, { 0x40, 0x01 } },                         /* motion sensor on */
+        { 2, { 0x48, 0x01 } },                         /* rumble on */
+        { 2, { 0x03, 0x30 } },                         /* full reports */
+        { 2, { 0x30, 0x01 } },                         /* player 1 */
+        { 0, { 0 } },                                  /* a second for it to begin */
+        { 2, { 0x03, 0x3f } },                         /* simple reports */
+    };
+    for (int i = 0; i < MAXCONN; i++) {
+        conn_t *c = &conns[i];
+        if (!c->used || c->le || c->pad != PAD_SWITCH || !c->sw_full || c->sw_live || !c->int_r || c->int_cfg != 3 || acl_credits < 2) continue;
+        uint64_t d = t - c->sw_t;
+        const char *nm = c->name[0] ? c->name : "controller";
+        if (c->sw_step == SW_POLL) {
+            static const uint8_t ask = 0x00;           /* "only your state" */
+            if (c->sw_ack) { if (d < 15) continue; c->sw_miss = 0; }
+            else { if (d < (c->sw_miss < 10 ? 100u : 1000u)) continue; if (c->sw_miss < 200) c->sw_miss++; }
+            sw_cmd(c, &ask, 1);
+            continue;
+        }
+        if (!c->sw_step ? d < 1000 : k[c->sw_step - 1].n ? d < (c->sw_ack ? 60u : 400u) : d < 1000) continue;
+        if (!c->sw_step) kprintf("[BT] %s: answers, but sends no reports - the longer start\n", nm);
+        const uint8_t *q = k[c->sw_step].d; int n = k[c->sw_step].n;
+        if (n) sw_cmd(c, q, n); else c->sw_t = t;
+        if (q[0] == 0x03 && q[1] == 0x3f) { c->sw_full = 3; kprintf("[BT] %s: still none - simple reports, and its state is asked for\n", nm); }
+        c->sw_step++;
+    }
+}
+
 static void on_hid(conn_t *c, const uint8_t *p, int n)
 {
     if (n < 2 || p[0] != 0xa1) return;           /* DATA | INPUT */
     uint8_t id = p[1];
     const uint8_t *r = p + 2;
     int m = n - 2;
-    if (c->reports++ < 3) {
+    if (c->reports++ < 3 || (id == 0x21 && c->sw_step && c->sw_logged < 14 && ++c->sw_logged)) {
         char t[80]; int k = 0;
         for (int i = 0; i < n && i < 20; i++) { t[k++] = hexd[p[i] >> 4]; t[k++] = hexd[p[i] & 15]; t[k++] = ' '; }
         t[k] = 0;
@@ -744,6 +923,20 @@ static void on_hid(conn_t *c, const uint8_t *p, int n)
         }
     }
     else if (id == 0x11 && c->crc_ok) return;    /* cut short: damaged too */
+    if (c->pad == PAD_UNKNOWN && ((c->ask == 3 && !c->bp.ids) || (id != 0x11 && id != 0x3f && id != 0x21 && id != 0x30))) {
+        if (c->ask == 3 && c->bp.ok == 1) {      /* v1.80: as it said itself */
+            uint32_t raw; int dir;
+            int nid = !c->bp.ids;                /* no report ids: the data begins at once */
+            if (btp_read(&c->bp, id, nid ? p + 1 : r, (unsigned)(nid ? n - 1 : m), &raw, &dir)) pad_publish(raw, dir & 1, dir >> 1 & 1, dir >> 2 & 1, dir >> 3 & 1, c->bp.ax, c->bp.ay);
+            return;
+        }
+        if (c->ask == 1 || c->ask == 2) return;  /* it will say in a moment */
+    }
+    if (id == 0x21) c->sw_ack = 1;
+    if ((id == 0x30 || id == 0x3f) && c->sw_full && !c->sw_live) {
+        c->sw_live = 1;
+        if (c->sw_step) kprintf("[BT] %s: sends reports now (%02x, step %d)\n", c->name[0] ? c->name : "controller", id, c->sw_step);
+    }
     switch (id) {
     case 0x01: if (c->pad != PAD_SWITCH) { c->pad = PAD_DS4; pad_ds4(c, r, m); } break;
     case 0x11: c->pad = PAD_DS4; if (m > 2) pad_ds4(c, r + 2, m - 2); if (!c->ds4_set) ds4_setup(c); break;
@@ -760,20 +953,48 @@ static void on_hid(conn_t *c, const uint8_t *p, int n)
     }
 }
 
+static void next_name_request(void);
+#include "btle.h"
+
+/* one whole L2CAP packet: length, channel, data */
+static void on_l2cap(conn_t *c, const uint8_t *q)
+{
+    int len = q[0] | q[1] << 8;
+    uint16_t cid = (uint16_t)(q[2] | q[3] << 8);
+    const uint8_t *p = q + 4;
+    if (cid && cid == c->sdp_l) sdp_data(c, p, len);
+    else if (cid == 0x0001) on_signal(c, p, len);
+    else if (cid == c->int_l) on_hid(c, p, len);
+    else if (cid == c->ctl_l) { /* control answers (DS4 feature report): nothing to do */ }
+}
+
+/* The radio may pass on an L2CAP packet in pieces, as they came over the air:
+   a first one, then continuations. Whether it does can change while a
+   controller is connected. */
 static void on_acl(const uint8_t *a, int n)
 {
-    if (n < 8) return;
+    if (n < 4) return;
     uint16_t h = (uint16_t)((a[0] | a[1] << 8) & 0x0fff);
     int pb = (a[1] >> 4) & 3;
     conn_t *c = conn_by_handle(h);
-    if (!c || pb == 1) return;                    /* continuation fragments: not needed for pads */
-    int len = a[4] | a[5] << 8;
-    uint16_t cid = (uint16_t)(a[6] | a[7] << 8);
-    const uint8_t *p = a + 8;
-    if (len > n - 8) len = n - 8;
-    if (cid == 0x0001) on_signal(c, p, len);
-    else if (cid == c->int_l) on_hid(c, p, len);
-    else if (cid == c->ctl_l) { /* control answers (DS4 feature report): nothing to do */ }
+    if (c && c->le) { le_acl(c, a, n); return; }
+    if (!c) return;
+    const uint8_t *p = a + 4;
+    int len = n - 4;
+    if (pb != 1) {                                /* a new packet; an unfinished one is lost */
+        c->l2_have = c->l2_need = 0;
+        if (len < 4) return;
+        int need = 4 + (p[0] | p[1] << 8);
+        if (len >= need) { on_l2cap(c, p); return; }
+        if (need > (int)sizeof c->l2) return;
+        c->l2_need = (uint16_t)need;
+        static int said;
+        if (!said) { said = 1; kprintf("[BT] %s: packets come in pieces (%d of %d bytes)\n", c->name[0] ? c->name : "controller", len, need); }
+    } else if (!c->l2_need) return;               /* a piece without a beginning */
+    if (c->l2_have + len > c->l2_need) { c->l2_have = c->l2_need = 0; return; }
+    memcpy(c->l2 + c->l2_have, p, (size_t)len);
+    c->l2_have = (uint16_t)(c->l2_have + len);
+    if (c->l2_have == c->l2_need) { c->l2_have = c->l2_need = 0; on_l2cap(c, c->l2); }
 }
 
 /* ---- events ------------------------------------------------------------------ */
@@ -808,17 +1029,68 @@ static void found_add(const uint8_t *a, uint8_t psrm, uint32_t cod, uint16_t clk
     kprintf("[BT] found %s class %06x \"%s\"\n", t, cod, f->name);
 }
 
+/* names are asked for one at a time: those found first, then connected
+   controllers. One that came back by itself was never asked: it showed as "?",
+   and one switched to another mode (8BitDo) kept its old name. */
 static void next_name_request(void)
 {
-    for (int i = 0; i < nfound; i++) if (!found[i].name[0]) {
-        name_req = i;
-        uint8_t p[10];
+    if (name_busy || scanning) return;                 /* the radio does one of these at a time */
+    for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].outgoing && conns[i].handle == 0xffff) return;
+    uint8_t p[10] = { 0 };
+    int have = 0;
+    for (int i = 0; i < nfound && !have; i++) if (!found[i].name[0] && !found[i].le) {
         memcpy(p, found[i].addr, 6);
-        p[6] = found[i].psrm; p[7] = 0; p[8] = (uint8_t)found[i].clkoff; p[9] = (uint8_t)(found[i].clkoff >> 8);
-        cmd(0x0419, p, 10);
-        return;
+        p[6] = found[i].psrm; p[8] = (uint8_t)found[i].clkoff; p[9] = (uint8_t)(found[i].clkoff >> 8);
+        have = 1;
     }
-    name_req = -1;
+    for (int i = 0; i < MAXCONN && !have; i++) if (conns[i].used && conns[i].handle != 0xffff && conns[i].name_ask) {
+        conns[i].name_ask = 0;
+        memcpy(p, conns[i].addr, 6);
+        p[6] = 1;
+        have = 1;
+    }
+    if (!have) return;
+    memcpy(name_addr, p, 6);
+    name_busy = 1; name_t = now_ms();
+    cmd(0x0419, p, 10);
+}
+
+static int bt_unknown(const conn_t *c);
+static void pad_hello(conn_t *c);
+
+/* a connected controller's name has come: for the menu, the list, and for how
+   it is read */
+static void conn_named(conn_t *c, const char *n)
+{
+    if (!strcmp(c->name, n)) return;
+    int was = c->name[0] ? bt_unknown(c) : -1;
+    memcpy(c->name, n, sizeof c->name);
+    lkey_t *k = key_find(c->addr);
+    if (k && strcmp(k->name, n)) { memcpy(k->name, n, sizeof k->name); keys_dirty = 1; }
+    if (!c->hello || was == bt_unknown(c)) return;
+    if (bt_unknown(c)) {                               /* taken for a PS4's or a Switch one: ask it */
+        c->pad = PAD_UNKNOWN; let_go(c);
+        c->ask = 1; c->ask_t = now_ms();
+    } else if (c->ask != 2) { c->ask = 0; c->bp.ok = 0; let_go(c); }
+    pad_hello(c);
+}
+
+static void name_done(const uint8_t *addr, const char *raw)      /* raw: 0 = no answer */
+{
+    if (!name_busy || memcmp(addr, name_addr, 6)) return;
+    name_busy = 0;
+    char n[32];
+    int k = 0;
+    while (raw && k < 31 && raw[k]) { n[k] = (uint8_t)raw[k] < 32 ? ' ' : raw[k]; k++; }
+    memset(n + k, 0, sizeof n - (size_t)k);
+    kprintf("[BT] name: \"%s\"\n", k ? n : "?");
+    for (int i = 0; i < nfound; i++) if (!memcmp(found[i].addr, addr, 6)) {
+        if (k) memcpy(found[i].name, n, sizeof n);
+        else if (!found[i].name[0]) { found[i].name[0] = '?'; found[i].name[1] = 0; }
+    }
+    conn_t *c = conn_by_addr(addr);
+    if (c && k) conn_named(c, n);
+    next_name_request();
 }
 
 static void auth_start(conn_t *c)
@@ -848,6 +1120,12 @@ static void on_event(const uint8_t *e, int n)
                     acl_credits = cmd_ret[3] | cmd_ret[4] << 8;
                     if (acl_mtu > 300) acl_mtu = 300;
                 }
+                if (op == 0x2002 && !cmd_status && cmd_retn >= 3) {      /* v1.85: LE */
+                    le_ok = 1;
+                    le_mtu = cmd_ret[0] | cmd_ret[1] << 8; le_credits = cmd_ret[2];
+                    if (!le_credits) le_mtu = 0;
+                }
+                if (op == 0x2018 && !cmd_status && cmd_retn >= 8 && le_pooln + 8 <= (int)sizeof le_pool) { memcpy(le_pool + le_pooln, cmd_ret, 8); le_pooln += 8; }
                 if (cmd_status && st == ST_READY) kprintf("[BT] command %04x: error %02x\n", op, cmd_status);
             }
         }
@@ -858,18 +1136,28 @@ static void on_event(const uint8_t *e, int n)
             if (op == cmd_wait) { cmd_status = p[0]; cmd_wait = 0; cmd_done = 1; }
             if (p[0]) kprintf("[BT] command %04x: status %02x\n", op, p[0]);
             if (op == 0x0401 && p[0]) scanning = 0;
+            if (op == 0x0419 && p[0]) name_done(name_addr, NULL);
+            if (op == 0x200d && p[0]) { conn_t *c = le_pending(); if (c) { if (c->outgoing) say("Verbinden abgelehnt", "connect refused", p[0]); c->used = 0; } }
+            if (op == 0x0409 && p[0]) {           /* it called and was gone before we said yes: free its place */
+                conn_t *c = conn_by_addr(q[(qh + 23) % 24].p);        /* the command just sent */
+                if (c && !c->le && !c->outgoing && c->handle == 0xffff) c->used = 0;
+            }
             if (op == 0x0405 && p[0]) {
                 say("Verbinden abgelehnt", "connect refused", p[0]);
-                for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].outgoing && conns[i].handle == 0xffff) conns[i].used = 0;
+                for (int i = 0; i < MAXCONN; i++) if (conns[i].used && !conns[i].le && conns[i].outgoing && conns[i].handle == 0xffff) conns[i].used = 0;
             }
         }
         break;
     case 0x13: {                                  /* number of completed packets */
         int k = p[0];
-        for (int i = 0; i < k; i++) acl_credits += p[1 + 4 * i + 2] | p[1 + 4 * i + 3] << 8;
+        for (int i = 0; i < k; i++) {
+            conn_t *c = conn_by_handle((uint16_t)((p[1 + 4 * i] | p[1 + 4 * i + 1] << 8) & 0x0fff));
+            *(c && c->le && le_mtu ? &le_credits : &acl_credits) += p[1 + 4 * i + 2] | p[1 + 4 * i + 3] << 8;
+        }
         break;
     }
     case 0x01:                                    /* inquiry complete */
+        if (le_ok && scanning && !le_phase) { le_search(); break; }     /* v1.85: now those with Bluetooth LE */
         scanning = 0;
         kprintf("[BT] search done: %d device(s)\n", nfound);
         say(nfound ? "Suche fertig" : "nichts gefunden", nfound ? "search done" : "nothing found", -1);
@@ -899,38 +1187,51 @@ static void on_event(const uint8_t *e, int n)
                   (int8_t)p[14], p + 15, len - 15);
         break;
     case 0x07:                                    /* remote name */
-        if (name_req >= 0 && name_req < nfound) {
-            found_t *f = &found[name_req];
-            if (p[0] == 0) { int k = 0; while (k < 31 && p[7 + k]) { f->name[k] = (char)p[7 + k]; k++; } f->name[k] = 0; }
-            if (!f->name[0]) { f->name[0] = '?'; f->name[1] = 0; }
-            kprintf("[BT] name: \"%s\"\n", f->name);
-        }
-        next_name_request();
+        name_done(p + 1, p[0] ? NULL : (const char *)p + 7);
         break;
     case 0x04: {                                  /* connection request: a pad coming back */
         const uint8_t *a = p;
         uint8_t r[7];
         memcpy(r, a, 6); r[6] = 0x00;            /* we become master */
         char t[20]; addr_text(t, a);
+        /* v1.83 (issue #56): only one we know - paired, or picked in the menu
+           just now. Any other was let in too and paired itself anew, so a
+           removed controller was back at the press of a button. */
+        int known_one = key_find(a) || conn_by_addr(a) || (pick_t && now_ms() - pick_t < 60000u && !memcmp(pick_addr, a, 6));
+        if (!known_one) {
+            uint8_t rj[7]; memcpy(rj, a, 6); rj[6] = 0x0f; cmd(0x040a, rj, 7);
+            kprintf("[BT] %s wants to connect: not paired - refused\n", t);
+            say("nicht gekoppelt: erst suchen", "not paired: search first", -1);
+            break;
+        }
         if (p[9] == 0x01 && conn_new(a)) { cmd(0x0409, r, 7); kprintf("[BT] %s wants to connect\n", t); }
-        else { uint8_t rj[7]; memcpy(rj, a, 6); rj[6] = 0x0d; cmd(0x040a, rj, 7); }
+        else {
+            uint8_t rj[7]; memcpy(rj, a, 6); rj[6] = 0x0d; cmd(0x040a, rj, 7);
+        }
         break;
     }
     case 0x03: {                                  /* connection complete */
         conn_t *c = conn_by_addr(p + 3);
         char t[20]; addr_text(t, p + 3);
-        if (!c) break;
-        if (p[0]) { kprintf("[BT] %s: connection failed (%02x)\n", t, p[0]); say("Verbindung fehlgeschlagen", "connection failed", p[0]); c->used = 0; break; }
+        if (!c) {                                 /* nobody we know of (it called twice, and one call was refused): not left hanging */
+            if (!p[0]) { uint8_t d[3] = { p[1], (uint8_t)(p[2] & 0x0f), 0x13 }; cmd(0x0406, d, 3); }
+            break;
+        }
+        if (p[0]) { kprintf("[BT] %s: connection failed (%02x)\n", t, p[0]); say("Verbindung fehlgeschlagen", "connection failed", p[0]); c->used = 0; let_go(c); break; }
         c->handle = (uint16_t)((p[1] | p[2] << 8) & 0x0fff);
         kprintf("[BT] %s connected\n", t);
         say(c->outgoing ? "verbunden, koppelt..." : "verbunden", c->outgoing ? "connected, pairing..." : "connected", -1);
         if (c->outgoing) auth_start(c);
+        else c->in_t = now_ms();
+        c->name_ask = !c->outgoing || !name_ok(c->name);
+        next_name_request();
         break;
     }
     case 0x05: {                                  /* disconnection complete */
         conn_t *c = conn_by_handle((uint16_t)((p[1] | p[2] << 8) & 0x0fff));
         if (c) {
             kprintf("[BT] %s: disconnected (%02x)\n", c->name[0] ? c->name : "controller", p[3]);
+            if (c->le && le_gone(c, p[3])) break;
             c->used = 0;
             pad_set(4 + (int)(c - conns), 0, 0, 0, 0);
             if (pad_cur == c) pad_cur = 0;
@@ -969,7 +1270,9 @@ static void on_event(const uint8_t *e, int n)
         k->type = p[22];
         conn_t *c = conn_by_addr(p);
         if (c && c->name[0]) memcpy(k->name, c->name, sizeof k->name);
+        if (c && c->in_t) c->in_t = now_ms();     /* just paired: its time to open the channels begins now */
         if (!k->name[0]) { k->name[0] = '?'; k->name[1] = 0; }
+        if (c && !name_ok(k->name)) { c->name_ask = 1; next_name_request(); }
         keys_dirty = 1;
         kprintf("[BT] paired: \"%s\"\n", k->name);
         say("gekoppelt", "paired", -1);
@@ -996,6 +1299,7 @@ static void on_event(const uint8_t *e, int n)
                 break;
             }
             kprintf("[BT] pairing failed (%02x)\n", p[0]);
+            if (c->took && c->in_t && p[0] != 0x05 && p[0] != 0x06) break;   /* it came by itself and may be doing the same just now: back_watch goes on */
             say("Koppeln fehlgeschlagen", "pairing failed", p[0]);
             uint8_t d[3] = { (uint8_t)c->handle, (uint8_t)(c->handle >> 8), 0x13 };   /* remote user ended */
             cmd(0x0406, d, 3);
@@ -1007,11 +1311,14 @@ static void on_event(const uint8_t *e, int n)
     }
     case 0x08: {                                  /* encryption change */
         conn_t *c = conn_by_handle((uint16_t)((p[1] | p[2] << 8) & 0x0fff));
+        if (c && c->le) { le_encrypted(c, p[0], p[3]); break; }
         if (!c || p[0]) break;
         c->encrypted = p[3];
+        c->enc_t = now_ms();
         if (c->outgoing && c->encrypted && !c->ctl_l) l2_connect(c, 0x11);
         break;
     }
+    case 0x3e: le_meta(p, len); break;            /* v1.85: LE */
     default: break;
     }
 }
@@ -1044,27 +1351,58 @@ static void fail(const char *why)
 
 static void go(int s) { st = s; st_t = now_ms(); }
 static void menu_service(void);
+static int bt_quiet(uint64_t t);
+
+/* A paired controller that came back opens its two channels itself. Some
+   clones ask for our service list first (PSM 1), get none and then wait,
+   blinking: open the channels for them. When that does not help either, hang
+   up, so that the menu does not say "connected" for ever. */
+static void back_watch(uint64_t t)
+{
+    for (int i = 0; i < MAXCONN; i++) {
+        conn_t *c = &conns[i];
+        if (!c->used || !c->in_t || c->handle == 0xffff) continue;
+        if (c->hello || c->reports) { c->in_t = 0; continue; }
+        int waits = !c->ctl_l && t - c->in_t > 700 && key_find(c->addr);            /* no key yet: it is just pairing */
+        if (waits && c->encrypted && c->took < 2) {
+            if (t - c->enc_t < 300) continue;     /* only just encrypted: it may be about to open them itself */
+            c->took = 2;
+            c->outgoing = 1;
+            kprintf("[BT] %s: opens no channels, so we do (encrypted)\n", c->name[0] ? c->name : "controller");
+            l2_connect(c, 0x11);
+        } else if (waits && !c->encrypted && !c->took) {
+            c->took = 1;
+            kprintf("[BT] %s: opens no channels, so we do (not encrypted yet)\n", c->name[0] ? c->name : "controller");
+            auth_start(c);
+        } else if (t - c->in_t > 10000) {
+            uint8_t d[3] = { (uint8_t)c->handle, (uint8_t)(c->handle >> 8), 0x13 };
+            kprintf("[BT] %s: no channels after 10 s - hanging up\n", c->name[0] ? c->name : "controller");
+            c->in_t = 0;
+            cmd(0x0406, d, 3);
+        }
+    }
+}
 
 static void bt_step(void);
-static int enabled = 1;
 void bt_service(int on)
 {
-    enabled = on;
+    bm_bt_enable = on;
     bt_step();
+    if (st == ST_READY) sdp_service();
 }
+
 
 static void bt_step(void)
 {
-    if (!enabled && st == ST_IDLE) return;
+    if (!boot_t) boot_t = now_ms();
+    if (!bm_bt_enable && st == ST_IDLE) return;
     if (st == ST_FAIL) return;
     if (st >= ST_RESET) { rx_poll(); cmd_pump(); }
     uint64_t t = now_ms();
 
     switch (st) {
     case ST_IDLE: {
-        static uint64_t t0;                        /* USB and the PC start first */
-        if (!t0) t0 = t;
-        if (t - t0 < 3000) return;
+        if (t - boot_t < 3000) return;             /* USB and the PC start first */
         keys_load();
         uart_clk = 48000000u;                      /* the firmware's UART clock on Pi 3 and Pi 4 */
         kprintf("[BT] starting: UART clock %u Hz, messages leave the serial port\n", uart_clk);
@@ -1209,6 +1547,7 @@ static void bt_step(void)
         uint8_t lp[2] = { 0x05, 0x00 };            /* role switch + sniff */
         cmd(0x080f, lp, 2);
         uint8_t se = 0x02; cmd(0x0c1a, &se, 1);    /* page scan: paired pads may come back */
+        le_start();                                /* v1.85: Bluetooth LE besides */
         go(ST_READY);
         break;
     }
@@ -1219,9 +1558,15 @@ static void bt_step(void)
             char a[20]; addr_text(a, bdaddr);
             kprintf("[BT] ready: %s, address %s\n", chip, a);
         }
-        if (scanning && t > scan_end + 2000) scanning = 0;
+        if (bt_quiet(t)) break;
+        le_service();
+        back_watch(t);
+        sw_watch(t);
+        if (scanning && t > scan_end + 2000) { le_search_end(); scanning = 0; }
         {   static uint32_t ov_said;
             if (rx_overrun != ov_said && t % 1000 < 20) { ov_said = rx_overrun; kprintf("[BT] receive overruns so far: %u, headers dropped %u\n", ov_said, rx_resync); } }
+        if (name_busy && t - name_t > 12000u) name_done(name_addr, NULL);     /* never for ever */
+        next_name_request();
         if (keys_dirty && !cmd_wait) { keys_dirty = 0; keys_save(); }
         menu_service();
         break;
@@ -1234,12 +1579,55 @@ static void bt_step(void)
 
 static volatile int req_scan, req_pair = -1, req_forget;
 
+/* Bluetooth switched off in the menu while the radio runs: the search
+   stops, everyone is hung up, and it listens for nobody. The radio itself keeps
+   its power - after a cut it did not always come back (v1.10), and WLAN is in
+   the same chip. Switched on again it listens as before. 1: off, nothing else to do */
+static int bt_quiet(uint64_t t)
+{
+    static int quiet;
+    static uint64_t last;
+    if (bm_bt_enable) {
+        if (!quiet) return 0;
+        quiet = 0;
+        uint8_t se = 0x02; cmd(0x0c1a, &se, 1);          /* paired pads may come back; LE: le_service */
+        kprintf("[BT] switched on\n");
+        say("bereit", "ready", -1);
+        return 0;
+    }
+    if (!quiet) {
+        quiet = 1; last = 0;
+        req_scan = 0; req_pair = -1; nfound = 0; pick_t = 0;
+        if (scanning && !le_phase) cmd0(0x0402);         /* inquiry cancel */
+        le_search_end(); scanning = 0;
+        le_scan_set(0);
+        uint8_t se = 0x00; cmd(0x0c1a, &se, 1);
+        kprintf("[BT] switched off\n");
+    }
+    if (last && t - last < 1000) return 1;               /* again: one may have been just connecting */
+    last = t;
+    for (int i = 0; i < MAXCONN; i++) {
+        conn_t *c = &conns[i];
+        if (!c->used) continue;
+        if (c->handle == 0xffff) {
+            if (c->le) cmd0(0x200e);
+            else if (c->outgoing) cmd(0x0408, c->addr, 6);
+        } else if (c->le) le_hangup(c, 0x13);
+        else {
+            uint8_t d[3] = { (uint8_t)c->handle, (uint8_t)(c->handle >> 8), 0x13 };
+            cmd(0x0406, d, 3);
+        }
+    }
+    return 1;
+}
+
 static void menu_service(void)
 {
     if (st != ST_READY) return;
     if (req_scan) {
         req_scan = 0;
-        nfound = 0; name_req = -1;
+        nfound = 0;
+        le_search_end(); le_scan_set(0);
         uint8_t p[5] = { 0x33, 0x8b, 0x9e, 8, 0 };   /* GIAC, 8 x 1.28 s */
         cmd(0x0401, p, 5);
         scanning = 1; scan_end = now_ms() + 10240;
@@ -1255,10 +1643,20 @@ static void menu_service(void)
         else if (busy) for (int k = 0; k < MAXCONN; k++) if (conns[k].used && conns[k].outgoing && conns[k].handle == 0xffff) conns[k].used = 0;
         pair_t = now_ms();
         if (i < nfound) {
-            if (scanning) { cmd0(0x0402); scanning = 0; }     /* inquiry cancel */
+            memcpy(pick_addr, found[i].addr, 6); pick_t = now_ms();
+            if (scanning && le_phase) { le_search_end(); scanning = 0; }
+            else if (scanning) { cmd0(0x0402); scanning = 0; }     /* inquiry cancel */
+            if (found[i].le) {                        /* v1.85 */
+                conn_t *o = NULL;
+                for (int k = 0; k < MAXCONN; k++) if (conns[k].used && conns[k].le && !memcmp(conns[k].addr, found[i].addr, 6)) o = &conns[k];
+                if (o && o->handle != 0xffff) say("schon verbunden", "already connected", -1);
+                else if (le_connect(found[i].addr, found[i].atype, found[i].name, 1)) say("verbindet...", "connecting...", -1);
+                else say("jetzt nicht: noch einmal", "not now: try again", -1);
+                return;
+            }
             conn_t *c = conn_new(found[i].addr);
             if (c && c->handle != 0xffff) {            /* v1.12: still connected - just pair (was: 0405 status 0b) */
-                c->outgoing = 1; c->auth_retried = 0;
+                c->outgoing = 1; c->auth_retried = 0; c->in_t = 0;
                 auth_start(c);
                 kprintf("[BT] pairing with \"%s\" (already connected)\n", c->name);
                 say("verbindet...", "connecting...", -1);
@@ -1282,6 +1680,15 @@ static void menu_service(void)
         nkeys = 0; keys_dirty = 1;
         uint8_t p[7] = { 0, 0, 0, 0, 0, 0, 1 };      /* delete every stored key in the radio too */
         cmd(0x0c12, p, 7);
+        /* v1.83 (issue #56): and those connected are let go */
+        known_n = 0; pick_t = 0;
+        if (le_pending()) cmd0(0x200e);
+        for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].handle != 0xffff) {
+            uint8_t d[3] = { (uint8_t)conns[i].handle, (uint8_t)(conns[i].handle >> 8), 0x13 };
+            cmd(0x0406, d, 3);
+        }
+        kprintf("[BT] every pairing removed\n");
+        say("Kopplungen entfernt", "pairings removed", -1);
     }
 }
 
@@ -1289,15 +1696,14 @@ static void menu_service(void)
 void bt_status(char *o, int en)
 {
     const char *s;
-    if (!enabled && st != ST_IDLE) s = en ? "off after a restart" : "aus nach Neustart";
-    else switch (st) {
-    case ST_IDLE:  s = enabled ? (en ? "starting" : "startet") : (en ? "off" : "aus"); break;
+    switch (bm_bt_enable ? st : -1) {
+    case -1:       s = en ? "off" : "aus"; break;
     case ST_FAIL:  s = fail_why; break;
     case ST_READY: {
         int nc = 0;
-        for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].handle != 0xffff) nc++;
+        for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].handle != 0xffff && !(conns[i].le && les[i].g != G_RUN)) nc++;   /* v1.86: LE only when it is ready */
         if (nc) {
-            for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].handle != 0xffff) {
+            for (int i = 0; i < MAXCONN; i++) if (conns[i].used && conns[i].handle != 0xffff && !(conns[i].le && les[i].g != G_RUN)) {
                 const char *n = conns[i].name[0] ? conns[i].name : "?";
                 const char *p = en ? "connected: " : "verbunden: ";
                 while (*p) *o++ = *p++;
@@ -1314,7 +1720,7 @@ void bt_status(char *o, int en)
     while (*s) *o++ = *s++;
     *o = 0;
 }
-int  bt_ready(void) { return st == ST_READY; }
+int  bt_ready(void) { return st == ST_READY && bm_bt_enable; }
 int  bt_scanning(void) { return scanning; }
 int  bt_scan_left(void) { uint64_t t = now_ms(); return scanning && scan_end > t ? (int)((scan_end - t + 999) / 1000) : 0; }
 int  bt_found(void) { return nfound; }
@@ -1322,11 +1728,12 @@ const char *bt_found_name(int i)
 {
     static char a[4][20];
     if (i < 0 || i >= nfound) return "";
+    if (found[i].le && !name_ok(found[i].name)) return "Bluetooth LE";
     if (found[i].name[0]) return found[i].name;
     if (i < 4) { addr_text(a[i], found[i].addr); return a[i]; }   /* the name is still being asked */
     return "?";
 }
 int  bt_paired(void) { return nkeys; }
-void bt_scan(void) { if (st != ST_READY) return; req_scan = 1; scanning = 1; scan_end = now_ms() + 10240; }
+void bt_scan(void) { if (!bt_ready()) return; req_scan = 1; scanning = 1; scan_end = now_ms() + 10240; }
 void bt_pair(int i) { req_pair = i; }
 void bt_forget(void) { req_forget = 1; }
