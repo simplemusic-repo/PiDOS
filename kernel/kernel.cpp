@@ -44,7 +44,7 @@ CKernel::CKernel (void)
 	m_USBHCI (&m_Interrupt, &m_Timer, TRUE),
 	m_EMMC (&m_Interrupt, &m_Timer, &m_ActLED),
 	m_bUSB (false),
-	m_pKeyboard (nullptr),
+	m_pKeyboards {},
 	m_pMouse (nullptr)
 {
 	s_pThis = this;
@@ -176,24 +176,41 @@ static bool Contains (const u8 *p, u8 c)
 	return false;
 }
 
-void CKernel::KeyStatus (unsigned char ucModifiers, const unsigned char RawKeys[6])
+// several keyboards at once: a mouse with keys of its own is one as well, and may come first
+static struct { u8 Modifiers, Keys[6]; } s_Held[CKernel::Keyboards];
+
+static bool Held (u8 c, unsigned nBut)
 {
-	static u8 s_Last[6], s_ucLastModifiers;
-	for (unsigned i = 0; i < 8; i++)
-		if ((ucModifiers ^ s_ucLastModifiers) >> i & 1) PushKey (s_Modifier[i], ucModifiers >> i & 1);
-	s_ucLastModifiers = ucModifiers;
-	if (RawKeys[0] >= 1 && RawKeys[0] <= 3) return;		// too many keys: no information
-	for (u8 c : s_Last) if (c >= 4 && c < 0x66 && !Contains (RawKeys, c)) PushKey (s_Scan[c], false);
-	for (unsigned i = 0; i < 6; i++)
-		if (RawKeys[i] >= 4 && RawKeys[i] < 0x66 && !Contains (s_Last, RawKeys[i])) PushKey (s_Scan[RawKeys[i]], true);
-	memcpy (s_Last, RawKeys, 6);
+	for (unsigned k = 0; k < CKernel::Keyboards; k++) if (k != nBut && Contains (s_Held[k].Keys, c)) return true;
+	return false;
 }
 
-void CKernel::KeyboardRemoved (CDevice *, void *)
+void CKernel::KeyStatus (unsigned char ucModifiers, const unsigned char RawKeys[6], void *pArg)
+{
+	unsigned n = (unsigned) (uintptr) pArg;
+	u8 *pLast = s_Held[n].Keys, Others = 0;
+	for (unsigned k = 0; k < Keyboards; k++) if (k != n) Others |= s_Held[k].Modifiers;
+	for (unsigned i = 0; i < 8; i++)
+		if ((ucModifiers ^ s_Held[n].Modifiers) & ~Others & 1 << i) PushKey (s_Modifier[i], ucModifiers >> i & 1);
+	s_Held[n].Modifiers = ucModifiers;
+	if (RawKeys[0] >= 1 && RawKeys[0] <= 3) return;		// too many keys: no information
+	for (unsigned i = 0; i < 6; i++)
+	{
+		u8 c = pLast[i];
+		if (c >= 4 && c < 0x66 && !Contains (RawKeys, c) && !Held (c, n)) PushKey (s_Scan[c], false);
+		c = RawKeys[i];
+		if (c >= 4 && c < 0x66 && !Contains (pLast, c) && !Held (c, n)) PushKey (s_Scan[c], true);
+	}
+	memcpy (pLast, RawKeys, 6);
+}
+
+void CKernel::KeyboardRemoved (CDevice *, void *pContext)
 {
 	static const u8 None[6] = { 0 };
-	s_pThis->m_pKeyboard = nullptr;
-	KeyStatus (0, None);
+	s_pThis->m_pKeyboards[(uintptr) pContext] = nullptr;
+	EnterCritical (IRQ_LEVEL);
+	KeyStatus (0, None, pContext);
+	LeaveCritical ();
 }
 
 void CKernel::MouseStatus (unsigned nButtons, int dx, int dy, int nWheel)
@@ -211,16 +228,16 @@ void CKernel::UpdateInput (void)
 {
 	if (!m_bUSB) return;
 	m_USBHCI.UpdatePlugAndPlay ();
-	if (!m_pKeyboard)
+	static const char Names[Keyboards][6] = { "ukbd1", "ukbd2", "ukbd3", "ukbd4", "ukbd5", "ukbd6" };
+	for (uintptr i = 0; i < Keyboards; i++)
 	{
-		CUSBKeyboardDevice *p = (CUSBKeyboardDevice *) m_DeviceNameService.GetDevice ("ukbd1", FALSE);
-		if (p)
-		{
-			m_pKeyboard = p;
-			p->RegisterRemovedHandler (KeyboardRemoved);
-			p->RegisterKeyStatusHandlerRaw (KeyStatus);
-			m_Logger.Write (From, LogNotice, "keyboard found");
-		}
+		if (m_pKeyboards[i]) continue;
+		CUSBKeyboardDevice *p = (CUSBKeyboardDevice *) m_DeviceNameService.GetDevice (Names[i], FALSE);
+		if (!p) continue;
+		m_pKeyboards[i] = p;
+		p->RegisterRemovedHandler (KeyboardRemoved, (void *) i);
+		p->RegisterKeyStatusHandlerRaw (KeyStatus, FALSE, (void *) i);
+		m_Logger.Write (From, LogNotice, "keyboard %u found", (unsigned) i + 1);
 	}
 	if (!m_pMouse)
 	{

@@ -25,6 +25,8 @@
 class CKernel : public CMultiCoreSupport
 {
 public:
+	static const unsigned Keyboards = 6;	// at the same time
+
 	CKernel (void);
 
 	boolean Initialize (void);
@@ -52,7 +54,7 @@ private:
 	void CheckRate (void);
 	void FollowRate (void);
 	void UpdateInput (void);
-	static void KeyStatus (unsigned char ucModifiers, const unsigned char RawKeys[6]);
+	static void KeyStatus (unsigned char ucModifiers, const unsigned char RawKeys[6], void *pArg);
 	static void KeyboardRemoved (CDevice *pDevice, void *pContext);
 	static void MouseStatus (unsigned nButtons, int dx, int dy, int nWheel);
 	static void MouseRemoved (CDevice *pDevice, void *pContext);
@@ -75,7 +77,7 @@ private:
 	CDisplayPC		m_Display;
 	CAudio			m_Audio;
 	bool			m_bUSB;
-	CUSBKeyboardDevice * volatile m_pKeyboard;
+	CUSBKeyboardDevice * volatile m_pKeyboards[Keyboards];
 	CMouseDevice * volatile m_pMouse;
 
 	static CKernel *s_pThis;
