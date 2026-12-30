@@ -1,0 +1,340 @@
+diff --git a/include/circle/usb/xhciendpoint.h b/include/circle/usb/xhciendpoint.h
+index 3728ef96..f6897824 100644
+--- a/include/circle/usb/xhciendpoint.h
++++ b/include/circle/usb/xhciendpoint.h
+@@ -52,6 +52,11 @@ public:
+ 
+ 	boolean ResetFromHalted (void);
+ 
++	// PiDOS: An error stops an interrupt endpoint until it is reset. This is done
++	// here, for all stopped endpoints, because it needs commands, which do not work
++	// from an interrupt. To be called regularly from the main loop (core 0).
++	static void RecoverHalted (void);
++
+ #ifndef NDEBUG
+ 	void DumpStatus (void);
+ #endif
+@@ -92,6 +97,20 @@ private:
+ 	u8		*m_pInputContextBuffer;
+ 
+ 	CSpinLock	 m_SpinLock;
++
++	boolean Recover (void);
++	void SetRetry (void);
++
++	volatile boolean m_bHalted;		// a request waits in m_pURB[0] meanwhile
++	boolean		 m_bStalled;		// the device has to be told too
++	unsigned	 m_nHaltErrors;		// without a good transfer in between
++	unsigned	 m_nHaltTicks;		// start of the break before the next try
++	unsigned	 m_nHaltBreak;
++	unsigned	 m_nLogged;
++
++#define XHCI_MAX_HALTED		16
++	static CXHCIEndpoint * volatile s_pHalted[XHCI_MAX_HALTED];
++	static volatile boolean s_bHalted;
+ };
+ 
+ #endif
+diff --git a/lib/usb/usbhiddevice.cpp b/lib/usb/usbhiddevice.cpp
+index 0ea164f7..78784a28 100644
+--- a/lib/usb/usbhiddevice.cpp
++++ b/lib/usb/usbhiddevice.cpp
+@@ -241,6 +241,12 @@ void CUSBHIDDevice::CompletionRoutine (CUSBRequest *pURB)
+ 		}
+ 		else if (pURB->GetUSBError () != USBErrorFrameOverrun)
+ 		{
++			if (   GetInterfaceSubClass () == 1
++			    && GetInterfaceProtocol () == 1)
++			{
++				ReportHandler (0, 0);	// PiDOS: a "key up" may be lost
++			}
++
+ 			unsigned nNowHZ = CTimer::Get ()->GetTicks ();
+ 			if (   m_nErrorCount > 0
+ 			    && nNowHZ - m_nLastErrorTicksHZ >= MSEC2HZ (ErrorDecayMs))
+diff --git a/lib/usb/usbhostcontroller.cpp b/lib/usb/usbhostcontroller.cpp
+index 5fa62c59..1f6f51d4 100644
+--- a/lib/usb/usbhostcontroller.cpp
++++ b/lib/usb/usbhostcontroller.cpp
+@@ -18,6 +18,9 @@
+ // along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ //
+ #include <circle/usb/usbhostcontroller.h>
++#if RASPPI >= 4
++#include <circle/usb/xhciendpoint.h>
++#endif
+ #include <circle/usb/usbhcirootport.h>
+ #include <circle/usb/usbstandardhub.h>
+ #include <circle/timer.h>
+@@ -149,6 +152,10 @@ boolean CUSBHostController::UpdatePlugAndPlay (void)
+ {
+ 	assert (m_bPlugAndPlay);
+ 
++#if RASPPI >= 4
++	CXHCIEndpoint::RecoverHalted ();	// PiDOS
++#endif
++
+ 	boolean bResult = m_bFirstUpdateCall;
+ 	m_bFirstUpdateCall = FALSE;
+ 
+diff --git a/lib/usb/usbkeyboard.cpp b/lib/usb/usbkeyboard.cpp
+index 81889522..cdfd35ce 100644
+--- a/lib/usb/usbkeyboard.cpp
++++ b/lib/usb/usbkeyboard.cpp
+@@ -192,6 +192,15 @@ boolean CUSBKeyboardDevice::SetLEDs (u8 ucStatus)
+ 
+ void CUSBKeyboardDevice::ReportHandler (const u8 *pReport, unsigned nReportSize)
+ {
++	if (   pReport == 0			// PiDOS: transfer failed, release all keys
++	    && m_pKeyStatusHandlerRaw != 0)
++	{
++		static const u8 None[6] = {0};
++		(*m_pKeyStatusHandlerRaw) (0, None, m_pKeyStatusHandlerRawArg);
++
++		return;
++	}
++
+ 	// Ignore report ID, if it is included.
+ 	if (   pReport != 0
+ 	    && m_nReportSize > USBKEYB_REPORT_SIZE)
+diff --git a/lib/usb/usbstandardhub.cpp b/lib/usb/usbstandardhub.cpp
+index 8960b1c1..6069a6a9 100644
+--- a/lib/usb/usbstandardhub.cpp
++++ b/lib/usb/usbstandardhub.cpp
+@@ -510,7 +510,9 @@ void CUSBStandardHub::CompletionRoutine (CUSBRequest *pURB)
+ 	}
+ 	else
+ 	{
++#if RASPPI <= 3
+ 		if (pURB->GetUSBError () == USBErrorFrameOverrun)
++#endif				// PiDOS: xHCI goes on too, the endpoint is reset with a break
+ 		{
+ 			StartStatusChangeRequest ();
+ 		}
+diff --git a/lib/usb/xhciendpoint.cpp b/lib/usb/xhciendpoint.cpp
+index a845481e..e5eb0ca5 100644
+--- a/lib/usb/xhciendpoint.cpp
++++ b/lib/usb/xhciendpoint.cpp
+@@ -33,6 +33,15 @@
+ 
+ static const char From[] = "xhciep";
+ 
++// completion codes which leave the endpoint halted
++#define CODE_BABBLE		3
++#define CODE_TRANSACTION	4
++#define CODE_STALL		6
++#define CODE_SPLIT_TRANSACTION	36
++
++CXHCIEndpoint * volatile CXHCIEndpoint::s_pHalted[XHCI_MAX_HALTED];
++volatile boolean CXHCIEndpoint::s_bHalted = FALSE;
++
+ CXHCIEndpoint::CXHCIEndpoint (CXHCIUSBDevice *pDevice, CXHCIDevice *pXHCIDevice)
+ :	m_pDevice (pDevice),
+ 	m_pXHCIDevice (pXHCIDevice),
+@@ -43,7 +52,13 @@ CXHCIEndpoint::CXHCIEndpoint (CXHCIUSBDevice *pDevice, CXHCIDevice *pXHCIDevice)
+ 	m_uchEndpointType (XHCI_EP_CONTEXT_EP_TYPE_CONTROL),
+ 	m_pURB {0, 0},
+ 	m_bTransferCompleted (TRUE),
+-	m_pInputContextBuffer (0)
++	m_pInputContextBuffer (0),
++	m_bHalted (FALSE),
++	m_bStalled (FALSE),
++	m_nHaltErrors (0),
++	m_nHaltTicks (0),
++	m_nHaltBreak (0),
++	m_nLogged (0)
+ {
+ 	m_pTransferRing = new CXHCIRing (XHCIRingTypeTransfer,
+ 					 XHCI_CONFIG_TRANSFER_RING_SIZE, pXHCIDevice);
+@@ -69,7 +84,13 @@ CXHCIEndpoint::CXHCIEndpoint (CXHCIUSBDevice *pDevice, const TUSBEndpointDescrip
+ 	m_uchEndpointType (0),
+ 	m_pURB {0, 0},
+ 	m_bTransferCompleted (TRUE),
+-	m_pInputContextBuffer (0)
++	m_pInputContextBuffer (0),
++	m_bHalted (FALSE),
++	m_bStalled (FALSE),
++	m_nHaltErrors (0),
++	m_nHaltTicks (0),
++	m_nHaltBreak (0),
++	m_nLogged (0)
+ {
+ 	m_pTransferRing = new CXHCIRing (XHCIRingTypeTransfer,
+ 					 XHCI_CONFIG_TRANSFER_RING_SIZE, pXHCIDevice);
+@@ -153,6 +174,16 @@ CXHCIEndpoint::CXHCIEndpoint (CXHCIUSBDevice *pDevice, const TUSBEndpointDescrip
+ 
+ CXHCIEndpoint::~CXHCIEndpoint (void)
+ {
++	EnterCritical (IRQ_LEVEL);
++	for (unsigned i = 0; i < XHCI_MAX_HALTED; i++)
++	{
++		if (s_pHalted[i] == this)
++		{
++			s_pHalted[i] = 0;
++		}
++	}
++	LeaveCritical ();
++
+ 	assert (m_bTransferCompleted);
+ 	assert (m_pInputContextBuffer == 0);
+ 
+@@ -208,6 +239,11 @@ boolean CXHCIEndpoint::Transfer (CUSBRequest *pURB, unsigned nTimeoutMs)
+ 	assert (pURB != 0);
+ 	assert (nTimeoutMs == USB_TIMEOUT_NONE);	// TODO
+ 
++	if (m_bHalted)
++	{
++		Recover ();
++	}
++
+ 	pURB->SetCompletionRoutine (CompletionRoutine, 0, this);
+ 
+ 	assert (m_bTransferCompleted);
+@@ -271,8 +307,14 @@ boolean CXHCIEndpoint::TransferAsync (CUSBRequest *pURB, unsigned nTimeoutMs)
+ 		assert (m_pURB[1] == 0);
+ 		m_pURB[1] = pURB;
+ 	}
++	boolean bHalted = m_bHalted;
+ 	m_SpinLock.Release ();
+ 
++	if (bHalted)
++	{
++		return TRUE;		// goes out from Recover()
++	}
++
+ 	if (   (m_uchEndpointType & 3) == 2		// bulk EP
+ 	    || (m_uchEndpointType & 3) == 3)		// interrupt EP
+ 	{
+@@ -441,6 +483,8 @@ void CXHCIEndpoint::TransferEvent (u8 uchCompletionCode, u32 nTransferLength)
+ 		pURB->SetResultLen (nBufLen - nTransferLength);
+ 
+ 		pURB->SetStatus (1);
++
++		m_nHaltErrors = 0;
+ 	}
+ 	else if (   uchCompletionCode == XHCI_TRB_COMPLETION_CODE_RING_UNDERRUN
+ 		 || uchCompletionCode == XHCI_TRB_COMPLETION_CODE_RING_OVERRUN)
+@@ -450,6 +494,30 @@ void CXHCIEndpoint::TransferEvent (u8 uchCompletionCode, u32 nTransferLength)
+ 	}
+ 	else if (pURB->GetEndpoint ()->GetType () != EndpointTypeIsochronous)
+ 	{
++		if (   (m_uchEndpointType & 3) == 3
++		    && m_pURB[1] == 0
++		    && (   uchCompletionCode == CODE_BABBLE
++			|| uchCompletionCode == CODE_TRANSACTION
++			|| uchCompletionCode == CODE_STALL
++			|| uchCompletionCode == CODE_SPLIT_TRANSACTION))
++		{
++			for (unsigned i = 0; i < XHCI_MAX_HALTED; i++)
++			{
++				if (s_pHalted[i] == 0)
++				{
++					m_bStalled = uchCompletionCode == CODE_STALL;
++					m_bHalted = TRUE;
++					SetRetry ();
++					s_pHalted[i] = this;
++					DataMemBarrier ();
++					s_bHalted = TRUE;
++
++					break;
++				}
++			}
++		}
++
++		if (m_nLogged < 10 && ++m_nLogged)	// not again and again
+ 		CLogger::Get ()->Write (From, LogWarning, "Transfer error %u on endpoint %u",
+ 					(unsigned) uchCompletionCode, (unsigned) m_uchEndpointID);
+ 	}
+@@ -482,6 +550,92 @@ boolean CXHCIEndpoint::ResetFromHalted (void)
+ 								!!m_pTransferRing->GetCycleState ());
+ }
+ 
++void CXHCIEndpoint::SetRetry (void)
++{
++	// 10, 20, 40 ... 2560 ms, more than CUSBHIDDevice needs to forget an error
++	m_nHaltBreak = MSEC2HZ (10 << (m_nHaltErrors < 8 ? m_nHaltErrors : 8));
++	m_nHaltTicks = CTimer::Get ()->GetTicks ();
++	m_nHaltErrors++;
++}
++
++void CXHCIEndpoint::RecoverHalted (void)
++{
++	if (!s_bHalted)
++	{
++		return;
++	}
++
++	s_bHalted = FALSE;
++	DataMemBarrier ();
++
++	for (unsigned i = 0; i < XHCI_MAX_HALTED; i++)
++	{
++		CXHCIEndpoint *pEndpoint = s_pHalted[i];
++		if (pEndpoint == 0)
++		{
++			continue;
++		}
++
++		if (   CTimer::Get ()->GetTicks () - pEndpoint->m_nHaltTicks < pEndpoint->m_nHaltBreak
++		    || !pEndpoint->Recover ())
++		{
++			s_bHalted = TRUE;	// later
++		}
++	}
++}
++
++boolean CXHCIEndpoint::Recover (void)
++{
++	CXHCICommandManager *pCommandManager = m_pXHCIDevice->GetCommandManager ();
++	u8 uchSlotID = m_pDevice->GetSlotID ();
++
++	pCommandManager->ResetEndpoint (uchSlotID, m_uchEndpointID);
++
++	// go on behind the request that failed
++	int nResult = pCommandManager->SetTRDequeuePointer (uchSlotID, m_uchEndpointID,
++							    m_pTransferRing->GetEnqueueTRB (),
++							    !!m_pTransferRing->GetCycleState ());
++	if (!XHCI_CMD_SUCCESS (nResult))
++	{
++		SetRetry ();
++
++		return FALSE;
++	}
++
++	if (m_bStalled)
++	{
++		m_bStalled = FALSE;
++
++		m_pXHCIDevice->ControlMessage (m_pDevice->GetEndpoint0 (),
++					       REQUEST_OUT | REQUEST_TO_ENDPOINT,
++					       CLEAR_FEATURE, ENDPOINT_HALT,
++					       m_uchEndpointAddress, 0, 0);
++	}
++
++	EnterCritical (IRQ_LEVEL);
++
++	for (unsigned i = 0; i < XHCI_MAX_HALTED; i++)
++	{
++		if (s_pHalted[i] == this)
++		{
++			s_pHalted[i] = 0;
++		}
++	}
++
++	CUSBRequest *pURB = m_pURB[0];		// has waited
++	m_pURB[0] = 0;
++	m_bHalted = FALSE;
++
++	LeaveCritical ();
++
++	if (pURB != 0)
++	{
++		TransferAsync (pURB, USB_TIMEOUT_NONE);
++	}
++
++	return TRUE;
++}
++
+ #ifndef NDEBUG
+ 
+ void CXHCIEndpoint::DumpStatus (void)
