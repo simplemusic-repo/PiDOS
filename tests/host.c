@@ -114,6 +114,15 @@ int main(int argc, char **argv)
         } else if (!strncmp(s, "ready:", 6)) {                  /* ready:n, one of the ready-made PCs */
             int n = atoi(s + 6); core_pause(1); set_begin(); printf("%s: %s\n", ready_name(n), ready_there(n) && ready_take(n) ? "there" : "no ROMs");
             options.turbo = ready_turbo(n); core_set_turbo(options.turbo); set_apply(); core_pause(0);
+        } else if (!strncmp(s, "fuzz:", 5)) {                   /* fuzz:n  random keys in the menu, each one drawn */
+            static const unsigned short k[] = { 0x148, 0x150, 0x150, 0x150, 0x14B, 0x14D, 0x14D, 0x149, 0x151, 0x147, 0x14F, 0x1C, 0x1C, 0x1C, 0x1C, 0x01, 0x0F, 0x0E, 0x1E, 0x30, 0x12, 0x39,
+                                                0x3B, 0x3D, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44 };
+            srand(atoi(strchr(s, ',') ? strchr(s, ',') + 1 : "1"));
+            for (int n = atoi(s + 5); n--; ) {
+                if (!menu_is_open()) { menu_key(1, 0x1D); menu_key(1, rand() & 3 ? 0x01 : 0x0F); menu_key(0, 0x01); menu_key(0, 0x0F); menu_key(0, 0x1D); }
+                unsigned c = k[rand() % (sizeof k / sizeof *k)]; menu_key(1, c); menu_key(0, c); if (rand() % 50 == 0) menu_pad(1u << rand() % 20); menu_draw(pic);
+            }
+            printf("fuzz: done, menu %d\n", menu_is_open());
         } else if (!strncmp(s, "watch:", 6)) {                  /* watch:dir,seconds  every new picture into dir */
             char d[200]; double t = 1; sscanf(s + 6, "%199[^,],%lf", d, &t); watch_n = 0; strcpy(watch_dir, d);
             usleep(t * 1e6); watch_dir[0] = 0; printf("watch: %d new pictures\n", watch_n);

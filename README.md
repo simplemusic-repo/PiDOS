@@ -4,7 +4,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.44-2b6cb0" alt="v0.44"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.45-2b6cb0" alt="v0.45"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
@@ -15,7 +15,7 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.44). For trying out, not yet for daily use.
+> Early stage of development (v0.45). For trying out, not yet for daily use.
 
 <table>
 <tr>
@@ -52,7 +52,8 @@ The keyboard in DOS is the line `KEYB` in `C:\FDAUTO.BAT` (German: delete the `R
 - Sound Blaster 16, sound over HDMI, USB or the jack
 - a free BIOS ([SeaBIOS](https://www.seabios.org)): starts without any other ROMs; with the ROM set of 86Box (not included) all its boards, from the IBM PC of 1981 to the Pentium III
 - floppy, hard disk and CD as image files, a folder as a hard disk; new ones are made in the menu
-- USB keyboard and mouse (speed of the mouse from 10 to 200 % in the menu), controllers over USB and Bluetooth
+- USB keyboards and mice (speed of the mouse from 10 to 200 % in the menu), also several keyboards at once and those that send reports of their own (8BitDo, made with an Arduino)
+- controllers over USB and Bluetooth, also Xbox controllers over Bluetooth LE
 - WLAN: the card as a network drive in your home network and in the browser
 - its own benchmarks: `PDBENCH` for the PC, `VDBENCH` for the Voodoo
 - screenshots with the *Print* key
@@ -66,6 +67,19 @@ The keyboard in DOS is the line `KEYB` in `C:\FDAUTO.BAT` (German: delete the `R
 | **Print** | screenshot into the folder `scr`, without the menu and displays. With Ctrl, Alt or Shift the key goes to the PC |
 
 Ctrl+Esc, Ctrl+Tab and Print can be switched off in the menu when a program needs them itself.
+
+In the menu the arrows, Enter and Esc are enough. The last line shows what the function keys do there:
+
+| Key | In the menu |
+|---|---|
+| **F1** | help |
+| **F2** | save the changes and restart the PC with them |
+| **F3** | the list for the row |
+| **F4** | new folder as a hard disk |
+| **F5** | new empty image, a floppy under *Floppies, CD* |
+| **F7** | reset the PC |
+| **F9** | restart the Raspberry Pi |
+| **F10** | back, and out of the menu |
 
 ## 3dfx Voodoo
 
@@ -86,8 +100,10 @@ picture after changing the rate in the menu: switch the Pi off within 20 seconds
 
 Menu, Controller:
 
-1. Plug in a USB controller. PS4 and Switch Pro controllers also work over the Pi's Bluetooth: *search*, pair
-   the one found with Enter. After that it connects by itself
+1. Plug in a USB controller, or pair one with the Pi's own Bluetooth: put it into pairing mode, *search*, and press
+   Enter on the one found. After that it connects by itself. This is made for PS4 and Switch Pro controllers and their
+   clones, 8BitDo controllers in every mode, and Xbox controllers with Bluetooth, also those that only speak
+   Bluetooth LE
 2. Choose it in the row *Controller* with left and right. The PC uses a controller only when it is chosen,
    *nothing* takes it away again without unplugging it
 3. Set it up, nothing is assigned from the start: go to a row (joystick buttons 1 to 4, the directions,

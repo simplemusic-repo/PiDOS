@@ -37,6 +37,7 @@ def command(op, p):
     elif op == 0x042c:
         cc(op, b'\0' + PAD); key = os.urandom(16); ev(0x18, PAD + key + b'\4'); ev(0x06, b'\0' + struct.pack('<H', H)); say('paired')
     elif op == 0x0413: cs(op); ev(0x08, b'\0' + struct.pack('<H', H) + b'\1')
+    elif op >> 10 == 8 or op == 0x0c6d: cc(op, b'\1')       # a radio without LE
     else: cc(op)
 def acl(p):
     global sid

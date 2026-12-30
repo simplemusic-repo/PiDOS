@@ -1,6 +1,7 @@
 /*
- * menu.c -- the menus, drawn like those of Pi4000: areas on the left, their
- * settings on the right. The PC waits while a menu is open.
+ * menu.c -- the menus, in the manner of the file managers DOS had: two blue
+ * panels, the areas on the left, their settings on the right, and what the
+ * function keys do in the last line. The PC waits while a menu is open.
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -27,14 +28,22 @@ pidos_options options = { 1, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 1, RATE_AUTO, 0, 
     { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 }, .mousespeed = 100 };                    /* as in pad.c */
 
 #define T(de, en) (options.language ? (en) : (de))
-#define BLUE   0x0055AA
-#define LIGHT  0xAABFE6
+/* the colours of a VGA text screen */
+#define BLACK  0x000000
+#define BLUE   0x0000AA
+#define CYAN   0x00AAAA
+#define RED    0xAA0000
+#define GREY   0xAAAAAA
+#define DARK   0x555555
+#define LIGHT  0x55FFFF
+#define YELLOW 0xFFFF55
 #define WHITE  0xFFFFFF
-#define ORANGE 0xFF8800
-#define GREY   0x606060
-#define GREYED 0x7088A8
 #define COLS   80
 #define ROWS   30
+#define LEFT   22                           /* width of the left panel */
+#define PANEL  (ROWS - 2)                   /* height of both; below: the command line and the keys */
+#define LINES  (PANEL - 5)                  /* entries in a panel */
+#define SPLIT  45                           /* between names and values */
 
 static const pidos_options defaults = { 1, 1, 0, SND_AUTO, 8, SHAPE_AUTO, 2, 1, RATE_AUTO, 0, 1, 0, 0, 0, 1, 0, 1,
     { 1, 2, 3, 4, 0x21D, 0x239, 0x238, 5, 0x201, 0x21C, 0, 0, 6 }, .mousespeed = 100 };                    /* as in pad.c */
@@ -87,25 +96,26 @@ options_save(void)
 
 static uint32_t *px;
 
+/* one character of the 80 x 30 */
 static void
-box(int x, int y, int w, int h, uint32_t c)
+put(int x, int y, unsigned char ch, uint32_t c, uint32_t bg)
 {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++)
-            if (i >= 0 && i < MENU_W && j >= 0 && j < MENU_H_) px[j * MENU_W + i] = c;
+    if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return;
+    for (int r = 0; r < 16; r++) {
+        uint32_t *p = px + (y * 16 + r) * MENU_W + x * 8;
+        for (int b = 0; b < 8; b++) p[b] = pidos_font[ch * 16 + r] & 0x80 >> b ? c : bg;
+    }
 }
 
 static void
-glyph(int x, int y, unsigned char ch, uint32_t c)
+fill(int x, int y, int w, int h, uint32_t bg)
 {
-    for (int r = 0; r < 16; r++)
-        for (int b = 0; b < 8; b++)
-            if (pidos_font[ch * 16 + r] & 0x80 >> b && x + b < MENU_W && y + r < MENU_H_) px[(y + r) * MENU_W + x + b] = c;
+    for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) put(i, j, ' ', bg, bg);
 }
 
 /* UTF-8 in, at most max characters; returns how many */
 static int
-print(int x, int y, const char *s, uint32_t c, int max)
+print(int x, int y, const char *s, uint32_t c, uint32_t bg, int max)
 {
     int n = 0;
     for (; *s && n < max; s++, n++) {
@@ -116,9 +126,12 @@ print(int x, int y, const char *s, uint32_t c, int max)
             ch = '?';
             s++;
             for (unsigned i = 0; i < sizeof map / 2; i++) if ((unsigned char) *s == map[i][0]) ch = map[i][1];
+        } else if ((ch & 0xE0) == 0xE0 || (ch & 0xE0) == 0xC0) {        /* not in the font */
+            ch = '?';
+            while ((s[1] & 0xC0) == 0x80) s++;
         }
         if (n == max - 1 && s[1]) ch = 0xAF;            /* >>: goes on */
-        glyph(x + n * 8, y, ch, c);
+        put(x + n, y, ch, c, bg);
     }
     return n;
 }
@@ -131,19 +144,89 @@ width(const char *s)
     return n;
 }
 
-/* window of w x h characters in the middle; returns its place */
 static void
-window(int w, int h, int *x, int *y)
+centre(int x, int y, int w, const char *s, uint32_t c, uint32_t bg)
 {
-    *x = (COLS - w) / 2 * 8;
-    *y = (ROWS - h) / 2 * 16;
-    box(*x - 12, *y - 12, w * 8 + 24, h * 16 + 24, WHITE);
-    box(*x - 10, *y - 10, w * 8 + 20, h * 16 + 20, BLUE);
+    int n = width(s);
+    print(x + (n < w ? (w - n) / 2 : 0), y, s, c, bg, w);
+}
+
+/* a line as a bar of w characters */
+static void
+bar(int x, int y, int w, const char *s, uint32_t c, uint32_t bg)
+{
+    fill(x, y, w, 1, bg);
+    print(x + 1, y, s, c, bg, w - 2);
+}
+
+static void
+frame(int x, int y, int w, int h, uint32_t c, uint32_t bg)
+{
+    fill(x, y, w, h, bg);
+    for (int i = 1; i < w - 1; i++) { put(x + i, y, 0xCD, c, bg); put(x + i, y + h - 1, 0xCD, c, bg); }
+    for (int j = 1; j < h - 1; j++) { put(x, y + j, 0xBA, c, bg); put(x + w - 1, y + j, 0xBA, c, bg); }
+    put(x, y, 0xC9, c, bg);
+    put(x + w - 1, y, 0xBB, c, bg);
+    put(x, y + h - 1, 0xC8, c, bg);
+    put(x + w - 1, y + h - 1, 0xBC, c, bg);
+}
+
+/* a thin line across */
+static void
+rule(int x, int y, int w, uint32_t c, uint32_t bg)
+{
+    put(x, y, 0xC7, c, bg);
+    for (int i = 1; i < w - 1; i++) put(x + i, y, 0xC4, c, bg);
+    put(x + w - 1, y, 0xB6, c, bg);
+}
+
+/* what lies behind a window: black, its characters grey */
+static void
+shadow(int x, int y, int w, int h)
+{
+    for (int j = y * 16; j < (y + h) * 16 && j < MENU_H_; j++)
+        for (int i = x * 8; i < (x + w) * 8 && i < MENU_W; i++) {
+            uint32_t *p = &px[j * MENU_W + i];
+            *p = *p == BLUE || *p == CYAN || *p == GREY || *p == RED || *p == BLACK ? BLACK : DARK;
+        }
+}
+
+/* window for w x h characters in the middle; returns their place */
+static void
+window(int w, int h, const char *title, uint32_t c, uint32_t bg, int *x, int *y)
+{
+    char b[90];
+    *x = (COLS - w) / 2;
+    *y = (PANEL - h) / 2;
+    shadow(*x + w + 2, *y, 2, h + 2);
+    shadow(*x, *y + h + 1, w + 2, 1);
+    frame(*x - 2, *y - 1, w + 4, h + 2, c, bg);
+    snprintf(b, sizeof b, " %s ", title);
+    centre(*x, *y - 1, w, b, c, bg);
+}
+
+/* a panel; on: the keys go there */
+static void
+panel(int x, int w, const char *title, int on)
+{
+    char b[90];
+    frame(x, 0, w, PANEL, LIGHT, BLUE);
+    rule(x, PANEL - 3, w, LIGHT, BLUE);
+    snprintf(b, sizeof b, " %s ", title);
+    centre(x + 2, 0, w - 4, b, on ? BLACK : LIGHT, on ? CYAN : BLUE);
+}
+
+/* there is more above, below */
+static void
+more(int x, int y, int h, int t, int n, uint32_t c, uint32_t bg)
+{
+    if (t) put(x, y, 0x1E, c, bg);
+    if (n > t + h) put(x, y + h - 1, 0x1F, c, bg);
 }
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, NETS, NETPW };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, NETS, NETPW, SURE };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
@@ -235,7 +318,7 @@ row_label(int r)
         case R_NEWDISK:   return T("Neues Image", "New image");
         case R_NEWFLOPPY: return T("Neue Diskette", "New floppy");
         case R_LANG:      return T("Sprache", "Language");
-        case R_KEYS:      return T("Strg+Esc, Strg+Tab, Druck", "Ctrl+Esc, Ctrl+Tab, Print");
+        case R_KEYS:      return T("Tasten Strg+Esc usw.", "Keys Ctrl+Esc etc.");
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
         case R_WLAN:      return "WLAN";
@@ -417,7 +500,7 @@ row_value(int r)
 
 /* ---------------- lists and files ---------------- */
 
-typedef struct { char name[200]; int dir; } file_t;
+typedef struct { char name[200]; int dir; unsigned long size; } file_t;
 static file_t *files;
 static int     nfiles;
 static char    folder[300];                 /* below the root, without "/" at the end */
@@ -430,6 +513,7 @@ static char    typed[24];                   /* name of a new folder or image */
 static int     making;                      /* what the name is for: R_NEWDIR, R_NEWDISK, R_NEWFLOPPY */
 static int     for_row;                     /* row that gets it, 0: the first empty one */
 static int     hd_size = 5, fd_size = 3;    /* of a new image */
+static int     sure;                        /* what the question is for: A_RESET, A_RESTART */
 static int     busy;                        /* 1: say that it is being made, 2: make it */
 
 /* lines before the files: empty, and what can be made */
@@ -472,6 +556,7 @@ read_folder(void)
         int dir = stat(full, &st) == 0 && S_ISDIR(st.st_mode);
         if (!dir && !wanted(e->d_name)) continue;
         snprintf(files[nfiles].name, sizeof files[0].name, "%s", e->d_name);
+        files[nfiles].size = dir ? 0 : (unsigned long) st.st_size;
         files[nfiles++].dir = dir;
     }
     if (d) closedir(d);
@@ -820,7 +905,7 @@ choose_file(void)
 /* ---------------- keys ---------------- */
 
 enum { K_UP = 0x148, K_DOWN = 0x150, K_LEFT = 0x14B, K_RIGHT = 0x14D, K_PGUP = 0x149, K_PGDN = 0x151,
-       K_HOME = 0x147, K_END = 0x14F, K_ENTER = 0x1C, K_ESC = 0x01, K_TAB = 0x0F, K_BACK = 0x0E, K_F11 = 0x57, K_F12 = 0x58 };
+       K_HOME = 0x147, K_END = 0x14F, K_ENTER = 0x1C, K_ESC = 0x01, K_TAB = 0x0F, K_BACK = 0x0E, K_F1 = 0x3B, K_F2, K_F3, K_F4, K_F5, K_F7 = 0x41, K_F9 = 0x43, K_F10, K_F11 = 0x57, K_F12 = 0x58 };
 
 static int
 move(int v, int n, int k)
@@ -879,6 +964,53 @@ typed_char(unsigned k)
     return (options.language ? us : de)[shift][k];
 }
 
+/* what F1 to F10 do here, for the last line; NULL: nothing */
+static const char *
+fkey(int f)
+{
+    int files = top() == FILES, setup = top() == SETUP;
+    switch (f) {
+        case 1:  return top() == HELP || top() == RATE_OK ? NULL : T("Hilfe", "Help");
+        case 2:  return setup ? T("Speich", "Save") : NULL;
+        case 3:  return setup ? T("Liste", "List") : NULL;
+        case 4:  return setup || (files && for_disk()) ? T("Ordner", "Folder") : NULL;
+        case 5:  return setup || (files && target != R_MEDIA + 2) ? "Image" : NULL;
+        case 7:  return setup ? "Reset" : NULL;
+        case 9:  return setup ? T("Neust", "Restrt") : NULL;
+        case 10: return T("Ende", "Quit");
+    }
+    return NULL;
+}
+
+/* returns the key that is left to do */
+static unsigned
+function_key(unsigned k)
+{
+    int f = k - K_F1 + 1;
+
+    if (f < 1 || f > 10 || !fkey(f)) return k;
+    if (f == 10) return K_ESC;
+    if (f == 1) { push(HELP); return 0; }
+    if (top() == FILES) { ask_name(f == 4 ? R_NEWDIR : for_disk() ? R_NEWDISK : R_NEWFLOPPY, target); return 0; }
+    plearn = 0;
+    switch (f) {
+        case 2: action(A_APPLY); break;
+        case 3:
+            if (area >= AREAS) break;
+            if (!in_rows) { in_rows = 1; break; }
+            f = rows[at];
+            if (f < SET_COUNT) open_list(f, -1);
+            else if ((f >= R_DISK && f < R_LANG) || f == R_RATE || f == R_READY || f == R_NETNAME) return K_ENTER;
+            else snprintf(message, sizeof message, "%s", T("Hier gibt es keine Liste: mit links und rechts ändern.", "There is no list here: left and right change it."));
+            break;
+        case 4: change(R_NEWDIR, 0); break;
+        case 5: change(area == A_FLOPPIES ? R_NEWFLOPPY : R_NEWDISK, 0); break;
+        case 7:
+        case 9: sure = f == 7 ? A_RESET : A_RESTART; question = 0; push(SURE); break;
+    }
+    return 0;
+}
+
 static void
 key(unsigned k)
 {
@@ -886,6 +1018,8 @@ key(unsigned k)
 
     message[0] = 0;
     if (busy) return;
+    if (top() == HELP) { depth--; return; }
+    if (!(k = function_key(k))) return;
     switch (top()) {
         case SETUP:
             if (plearn) { plearn = 0; if (k == K_ESC || k == K_ENTER) break; }
@@ -1056,7 +1190,14 @@ key(unsigned k)
             core_set_turbo(options.turbo);
             apply();
             break;
-        case HELP: depth--; break;
+        case SURE:
+            if (k == K_ESC) { depth--; break; }
+            question = move(question, 2, k);
+            if (k == K_LEFT || k == K_RIGHT) question ^= 1;
+            if (k != K_ENTER) break;
+            depth--;
+            if (question == 0) action(sure);
+            break;
     }
 }
 
@@ -1132,11 +1273,27 @@ scroll(int *t, int cur, int n, int h)
     if (*t < 0) *t = 0;
 }
 
-static void
-bar(int x, int y, int w, const char *s, int sel, uint32_t c)
+/* left and right change this row */
+static int
+turns(int r)
 {
-    if (sel) box(x - 4, y - 1, w * 8 + 8, 18, WHITE);
-    print(x, y, s, sel ? BLUE : c, w);
+    if (r >= R_OPTS && r < R_LANG) return 0;
+    if (r >= R_DISK && r < R_OPTS) return 0;
+    if (r >= R_BTDEV && r <= R_BTPAIRED) return 0;
+    switch (r) {
+        case R_DEFAULT: case R_READY: case R_RATE: case R_TONE: case R_BTSTATE: case R_BTSCAN: case R_PADHELD: case R_NETNAME: case R_NETSTATE:
+        case R_NETIP: case R_SHARE: case R_SHAREPW: case R_NEWDIR: case R_NEWDISK: case R_NEWFLOPPY: return 0;
+    }
+    return r >= SET_COUNT || set_count(r) > 1;
+}
+
+/* the head of a panel with two columns */
+static void
+columns(int x, int w, int split, const char *a, const char *b)
+{
+    for (int j = 1; j < PANEL - 3; j++) put(split, j, 0xB3, LIGHT, BLUE);
+    centre(x + 1, 1, split - x - 1, a, YELLOW, BLUE);
+    centre(split + 1, 1, x + w - split - 2, b, YELLOW, BLUE);
 }
 
 static void
@@ -1146,156 +1303,172 @@ draw_setup(void)
                                       "Pi neu starten", "Ausschalten", "Schließen", "Hilfe" };
     static const char *const en[] = { "PC", "Graphics", "Sound", "Hard disks", "Floppies, CD", "Mouse", "Controller", "Network", "System", "Save", "Ctrl+Alt+Del", "Reset PC",
                                       "Restart Pi", "Power off", "Close", "Help" };
-    int  x, y;
     char info[100];
+    int  w = COLS - LEFT;
 
     if (area == A_PAD) build_rows();        /* found controllers come and go */
-    window(74, 25, &x, &y);
-    print(x, y, T("PiDOS Einstellungen", "PiDOS settings"), WHITE, 40);
-    print(x + 8 * (74 - width(PIDOS_VERSION)), y, PIDOS_VERSION, LIGHT, 10);
-    box(x, y + 20, 74 * 8, 2, ORANGE);
+    panel(0, LEFT, "PiDOS", !in_rows);
+    centre(1, 1, LEFT - 2, T("Einstellungen", "Settings"), YELLOW, BLUE);
+    rule(0, 2 + AREAS, LEFT, LIGHT, BLUE);
     for (int i = 0; i < A_END; i++) {
-        int yy = y + 32 + (i + (i >= AREAS)) * 19;
-        if (i == area && in_rows) box(x - 4, yy - 1, 16 * 8, 18, LIGHT);
-        bar(x, yy, 15, T(de, en)[i], i == area && !in_rows, i == area && in_rows ? BLUE : i < AREAS ? WHITE : LIGHT);
+        int sel = i == area && !in_rows;
+        bar(1, 2 + i + (i >= AREAS), LEFT - 2, T(de, en)[i], sel ? BLACK : i == area ? YELLOW : i < AREAS ? LIGHT : WHITE, sel ? CYAN : BLUE);
     }
-    box(x + 17 * 8 - 6, y + 28, 1, 326, LIGHT);
-    scroll(&rtop, at, nrows, 15);                           /* long lists scroll */
-    if (rtop) print(x + 72 * 8, y + 32, "^", LIGHT, 1);
-    if (nrows > rtop + 15) print(x + 72 * 8, y + 32 + 14 * 20, "v", LIGHT, 1);
-    for (int i = rtop; i < nrows && i < rtop + 15; i++) {
-        int yy = y + 32 + (i - rtop) * 20, sel = in_rows && i == at, r = rows[i];
-        const char *v = row_value(r);
-        if (sel) box(x + 17 * 8, yy - 1, 57 * 8 + 4, 18, WHITE);
-        print(x + 18 * 8, yy, row_label(r), sel ? BLUE : LIGHT, 19);
-        int vx = x + 38 * 8;
-        uint32_t c = sel ? BLUE : WHITE;
-        if (r >= R_OPTS && r < R_MEDIA) continue;
-        print(vx, yy, "<", c, 1);
-        int n = print(vx + 16, yy, v, c, 31);
-        print(vx + 24 + n * 8, yy, ">", c, 1);
-    }
+    print(2, PANEL - 2, PIDOS_VERSION, LIGHT, BLUE, 7);
+    if (set_changed()) print(LEFT - 2 - width(T("* geändert", "* changed")), PANEL - 2, T("* geändert", "* changed"), YELLOW, BLUE, 10);
+
+    panel(LEFT, w, T(de, en)[area], in_rows);
+    menu_info(info, sizeof info);
+    print(LEFT + 2, PANEL - 2, info, LIGHT, BLUE, w - 4);
     if (area >= AREAS) {
         static const char *const hd[] = { "Änderungen speichern und den PC damit neu starten.", "Drei Tasten für den PC.", "Der PC startet neu, wie mit dem Reset-Knopf.",
                                           "Alles speichern und den Raspberry Pi neu starten.", "Alles speichern und ausschalten.", "Zurück zum PC.", "Tasten und Ordner." };
         static const char *const he[] = { "Save the changes and restart the PC with them.", "Three keys for the PC.", "Restarts the PC, like its reset button.",
                                           "Save everything and restart the Raspberry Pi.", "Save everything and switch off.", "Back to the PC.", "Keys and folders." };
-        print(x + 18 * 8, y + 32, T(hd, he)[area - AREAS], LIGHT, 56);
+        print(LEFT + 2, 2, T(hd, he)[area - AREAS], WHITE, BLUE, w - 4);
+        return;
     }
-    menu_info(info, sizeof info);
-    print(x + 18 * 8, y + 21 * 16, info, LIGHT, 56);
-    box(x, y + 23 * 16 - 6, 74 * 8, 2, LIGHT);
-    print(x, y + 23 * 16 + 4, message[0] && top() == SETUP ? message : in_rows ? T("<> Wert   Enter Liste   Esc zurück", "<> value   Enter list   Esc back")
-                                                   : T("Pfeile Auswahl   Enter öffnen   Esc schließen", "Arrows select   Enter open   Esc close"), message[0] ? ORANGE : LIGHT, 74);
-    if (set_changed()) print(x + 61 * 8, y + 23 * 16 + 4, T("* geändert", "* changed"), ORANGE, 13);
+    columns(LEFT, w, SPLIT, "Name", T("Wert", "Value"));
+    scroll(&rtop, at, nrows, LINES);
+    more(COLS - 1, 2, LINES, rtop, nrows, YELLOW, BLUE);
+    for (int i = rtop; i < nrows && i < rtop + LINES; i++) {
+        int         y = 2 + i - rtop, sel = in_rows && i == at, r = rows[i], n;
+        const char *v = r >= R_OPTS && r < R_MEDIA ? "" : row_value(r);
+        uint32_t    bg = sel ? CYAN : BLUE;
+        fill(LEFT + 1, y, w - 2, 1, bg);
+        print(LEFT + 2, y, row_label(r), sel ? BLACK : LIGHT, bg, SPLIT - LEFT - 2);
+        put(SPLIT, y, 0xB3, sel ? BLACK : LIGHT, bg);
+        n = print(SPLIT + 2, y, v, sel ? BLACK : WHITE, bg, COLS - SPLIT - 3);
+        if (sel && turns(r)) {
+            put(SPLIT + 1, y, 0x11, BLACK, bg);
+            if (n < COLS - SPLIT - 5) put(SPLIT + 3 + n, y, 0x10, BLACK, bg);
+        }
+    }
 }
 
 static void
 draw_list(void)
 {
-    int x, y, n = lcount();
-    window(64, 22, &x, &y);
-    print(x, y, lopt >= 0 ? opt_label(lopt) : row_label(lrow), WHITE, 50);
-    char c[24];
+    int  x, y, n = lcount(), h = n < 21 ? n : 21, w = 64;
+    char c[24], t[80];
+
     snprintf(c, sizeof c, "%d / %d", lat + 1, n);
-    print(x + (64 - (int) strlen(c)) * 8, y, c, LIGHT, 20);
-    box(x, y + 20, 64 * 8, 2, ORANGE);
-    scroll(&ltop, lat, n, 17);
-    for (int i = ltop; i < n && i < ltop + 17; i++) bar(x, y + 32 + (i - ltop) * 18, 64, lname(i), i == lat, WHITE);
-    print(x, y + 21 * 16 + 4, T("Enter wählen   Buchstabe springen   Esc zurück", "Enter choose   letter jumps   Esc back"), LIGHT, 64);
+    snprintf(t, sizeof t, "%s", lopt >= 0 ? opt_label(lopt) : row_label(lrow));
+    window(w, h, t, BLACK, CYAN, &x, &y);
+    print(x + w - 1 - (int) strlen(c), y + h, c, BLACK, CYAN, 20);
+    scroll(&ltop, lat, n, h);
+    more(x + w + 1, y, h, ltop, n, BLACK, CYAN);
+    for (int i = ltop; i < n && i < ltop + h; i++) bar(x - 1, y + i - ltop, w + 2, lname(i), i == lat ? WHITE : BLACK, i == lat ? BLACK : CYAN);
 }
 
 static void
 draw_opts(void)
 {
-    int x, y, n = opt_open(rows[at] - R_OPTS);
-    window(70, 22, &x, &y);
-    print(x, y, opt_title(), WHITE, 70);
-    box(x, y + 20, 70 * 8, 2, ORANGE);
-    scroll(&otop, oat, n, 17);
-    for (int i = otop; i < n && i < otop + 17; i++) {
-        int yy = y + 32 + (i - otop) * 18, sel = i == oat;
-        if (sel) box(x - 4, yy - 1, 70 * 8 + 8, 18, WHITE);
-        print(x, yy, opt_label(i), sel ? BLUE : LIGHT, 34);
-        print(x + 36 * 8, yy, "<", sel ? BLUE : WHITE, 1);
-        int w = print(x + 38 * 8, yy, word(opt_name(i, opt_get(i)), -1), sel ? BLUE : WHITE, 29);
-        print(x + (39 + w) * 8, yy, ">", sel ? BLUE : WHITE, 1);
+    int x, y, n = opt_open(rows[at] - R_OPTS), h = n < 21 ? n : 21, w = 70;
+
+    window(w, h, opt_title(), BLACK, CYAN, &x, &y);
+    scroll(&otop, oat, n, h);
+    more(x + w + 1, y, h, otop, n, BLACK, CYAN);
+    for (int i = otop; i < n && i < otop + h; i++) {
+        int      yy = y + i - otop, sel = i == oat;
+        uint32_t c = sel ? WHITE : BLACK, bg = sel ? BLACK : CYAN;
+        bar(x - 1, yy, w + 2, "", c, bg);
+        print(x, yy, opt_label(i), c, bg, 34);
+        put(x + 35, yy, 0xB3, c, bg);
+        int k = print(x + 38, yy, word(opt_name(i, opt_get(i)), -1), c, bg, 30);
+        if (!sel) continue;
+        put(x + 37, yy, 0x11, c, bg);
+        put(x + 39 + k, yy, 0x10, c, bg);
     }
-    print(x, y + 21 * 16 + 4, T("<> Wert   Enter Liste   Esc zurück", "<> value   Enter list   Esc back"), LIGHT, 70);
 }
 
 static void
 draw_files(void)
 {
-    int x, y, n = nfiles + fixed();
-    window(60, 24, &x, &y);
+    int      n = nfiles + fixed(), w = COLS - LEFT, split = COLS - 14;
+    char     b[320];
+
     if (disks_only) {
-        static const char *const d[] = { " A: ", " B: ", " CD " };
+        static const char *const d[] = { "A:", "B:", "CD" };
+        panel(0, LEFT, "PiDOS", 0);
+        centre(1, 1, LEFT - 2, T("Laufwerke", "Drives"), YELLOW, BLUE);
         for (int i = 0; i < 3; i++) {
-            if (i == target - R_MEDIA) box(x + i * 48 - 2, y - 1, 36, 18, WHITE);
-            print(x + i * 48, y, d[i], i == target - R_MEDIA ? BLUE : LIGHT, 4);
+            print(2, 2 + i * 3, d[i], i == target - R_MEDIA ? BLACK : LIGHT, i == target - R_MEDIA ? CYAN : BLUE, 2);
+            print(2, 3 + i * 3, base(media_path(i)), WHITE, BLUE, LEFT - 4);
         }
-    } else print(x, y, row_label(target)[0] == ' ' ? row_label(target) + 2 : row_label(target), WHITE, 30);
-    print(x + (60 - width(folder)) * 8, y, folder, LIGHT, 40);
-    print(x, y + 28, base(target >= R_MEDIA ? media_path(target - R_MEDIA) : set_disk(target - R_DISK)), WHITE, 60);
-    box(x, y + 48, 60 * 8, 2, ORANGE);
-    scroll(&ltop, lat, n, 17);
-    for (int i = ltop; i < n && i < ltop + 17; i++) {
-        char b[220];
-        if (i == 0) snprintf(b, sizeof b, "%s", T("< leer / auswerfen >", "< empty / eject >"));
-        else if (i < fixed()) snprintf(b, sizeof b, "%s", for_disk() && i == 1 ? T("< neuer Ordner als Festplatte ... >", "< new folder as a hard disk ... >") : T("< neues leeres Image ... >", "< new empty image ... >"));
-        else snprintf(b, sizeof b, files[i - fixed()].dir ? "[%s]" : "%s", files[i - fixed()].name);
-        bar(x, y + 58 + (i - ltop) * 18, 60, b, i == lat, i >= fixed() ? WHITE : LIGHT);
+        print(2, PANEL - 2, PIDOS_VERSION, LIGHT, BLUE, LEFT - 4);
     }
-    if (!nfiles) print(x, y + 64 + fixed() * 18, T("Hier liegen keine passenden Dateien.", "No files that fit in here."), LIGHT, 60);
-    print(x, y + 23 * 16 + 4, message[0] ? message : disks_only ? T("<> Laufwerk  Enter einlegen  Rück hoch  Esc schließen", "<> drive  Enter insert  Backspace up  Esc close")
-                          : for_disk() ? T("Enter einbauen  Rechts Ordner öffnen  Rück hoch  Esc zurück", "Enter use  Right open folder  Backspace up  Esc back")
-                                                 : T("Enter wählen   Rück hoch   Esc zurück", "Enter choose   Backspace up   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+    snprintf(b, sizeof b, "%s", folder);
+    for (char *p = b; *p; p++) if (*p == '/') *p = '\\';
+    panel(LEFT, w, b, 1);
+    columns(LEFT, w, split, "Name", T("Größe", "Size"));
+    const char *l = disks_only ? target == R_MEDIA + 2 ? "CD" : target == R_MEDIA ? "A:" : "B:" : row_label(target);
+    while (*l == ' ') l++;
+    snprintf(b, sizeof b, "%s: %s", l[1] == ':' ? target == R_MEDIA ? "A" : "B" : l, base(target >= R_MEDIA ? media_path(target - R_MEDIA) : set_disk(target - R_DISK)));
+    print(LEFT + 2, PANEL - 2, b, LIGHT, BLUE, w - 4);
+    scroll(&ltop, lat, n, LINES);
+    more(COLS - 1, 2, LINES, ltop, n, YELLOW, BLUE);
+    for (int i = ltop; i < n && i < ltop + LINES; i++) {
+        int      y = 2 + i - ltop, sel = i == lat;
+        uint32_t bg = sel ? CYAN : BLUE, c = sel ? BLACK : i < fixed() ? YELLOW : WHITE;
+        file_t  *f = i < fixed() ? NULL : &files[i - fixed()];
+        if (i == 0) snprintf(b, sizeof b, "%s", T("< leer / auswerfen >", "< empty / eject >"));
+        else if (!f) snprintf(b, sizeof b, "%s", for_disk() && i == 1 ? T("< neuer Ordner als Festplatte ... >", "< new folder as a hard disk ... >") : T("< neues leeres Image ... >", "< new empty image ... >"));
+        else snprintf(b, sizeof b, "%s", f->name);
+        fill(LEFT + 1, y, w - 2, 1, bg);
+        print(LEFT + 2, y, b, c, bg, split - LEFT - 2);
+        put(split, y, 0xB3, sel ? BLACK : LIGHT, bg);
+        if (!f) continue;
+        if (f->dir) { put(split + 2, y, 0x10, c, bg); print(split + 3, y, T("ORDNER", "FOLDER"), c, bg, 9); put(split + 9, y, 0x11, c, bg); continue; }
+        snprintf(b, sizeof b, "%11lu", f->size);
+        print(split + 1, y, b, c, bg, 12);
+    }
+    if (!nfiles) print(LEFT + 2, 3 + fixed(), T("Hier liegen keine passenden Dateien.", "No files that fit in here."), LIGHT, BLUE, split - LEFT - 2);
 }
 
 static void
 draw_nets(void)
 {
-    int  x, y, n = bm_wlan_count() + 1;
+    int  x, y, n = bm_wlan_count() + 1, h = 20, w = 60;
     char b[80];
-    window(60, 22, &x, &y);
-    print(x, y, T("Netze in der Nähe", "Networks around"), WHITE, 30);
-    print(x + 31 * 8, y, net_state(), LIGHT, 29);
-    box(x, y + 20, 60 * 8, 2, ORANGE);
+
+    window(w, h, T("Netze in der Nähe", "Networks around"), BLACK, CYAN, &x, &y);
+    snprintf(b, sizeof b, " %s ", net_state());
+    centre(x, y + h, w, b, BLACK, CYAN);
     if (lat >= n) lat = n - 1;
-    scroll(&ltop, lat, n, 17);
-    for (int i = ltop; i < n && i < ltop + 17; i++) {
-        const bm_wlan_net_t *w = i ? bm_wlan_net(i - 1) : NULL;
+    scroll(&ltop, lat, n, h);
+    more(x + w + 1, y, h, ltop, n, BLACK, CYAN);
+    for (int i = ltop; i < n && i < ltop + h; i++) {
+        const bm_wlan_net_t *q = i ? bm_wlan_net(i - 1) : NULL;
+        uint32_t c = i == lat ? WHITE : BLACK, bg = i == lat ? BLACK : CYAN;
         if (!i) snprintf(b, sizeof b, "%s", bm_wlan_scanning() ? T("< sucht ... >", "< searching ... >") : T("< neu suchen >", "< search again >"));
-        else if (w) snprintf(b, sizeof b, "%s  %s", w->rssi >= -55 ? "####" : w->rssi >= -65 ? "### " : w->rssi >= -75 ? "##  " : "#   ", w->ssid);
+        else if (q) snprintf(b, sizeof b, "      %s", q->ssid);
         else break;
-        bar(x, y + 32 + (i - ltop) * 18, 60, b, i == lat, i ? WHITE : LIGHT);
-        if (w && !w->secure) print(x + 50 * 8, y + 32 + (i - ltop) * 18, T("offen", "open"), i == lat ? BLUE : LIGHT, 9);
+        bar(x - 1, y + i - ltop, w + 2, b, c, bg);
+        for (int k = 0; q && k < 4; k++) put(x + k, y + i - ltop, k < (q->rssi >= -55 ? 4 : q->rssi >= -65 ? 3 : q->rssi >= -75 ? 2 : 1) ? 0xFE : 0xFA, c, bg);
+        if (q && !q->secure) print(x + 50, y + i - ltop, T("offen", "open"), c, bg, 9);
     }
-    print(x, y + 21 * 16 + 4, T("Enter verbinden   Esc zurück", "Enter connect   Esc back"), LIGHT, 60);
 }
 
 static void
 draw_netpw(void)
 {
-    int  x, y;
+    int  x, y, n;
     char b[80];
-    window(68, 10, &x, &y);
+
     if (net_share) snprintf(b, sizeof b, "%s", T("Kennwort der Freigabe \\\\PIDOS\\pidos", "Password of the share \\\\PIDOS\\pidos"));
     else snprintf(b, sizeof b, T("Kennwort für %s", "Password for %s"), net_ssid);
-    print(x, y, b, WHITE, 68);
-    box(x, y + 20, 68 * 8, 2, ORANGE);
-    box(x, y + 38, 68 * 8, 22, WHITE);
-    snprintf(b, sizeof b, "%s_", net_pw);
-    print(x + 8, y + 41, b, BLUE, 66);
-    print(x, y + 76, net_share ? T("Der Benutzername ist egal.", "Any user name will do.") : strlen(net_pw) < 8 ? T("Mindestens 8 Zeichen.", "At least 8 characters.") : "", LIGHT, 68);
-    print(x, y + 9 * 16, net_share ? T("Enter speichern   Esc zurück", "Enter save   Esc back") : T("Enter verbinden   Esc zurück", "Enter connect   Esc back"), LIGHT, 68);
+    window(68, 5, b, BLACK, GREY, &x, &y);
+    bar(x, y + 1, 68, "", WHITE, BLUE);
+    n = print(x + 1, y + 1, net_pw, WHITE, BLUE, 65);
+    put(x + 1 + n, y + 1, 0xDC, YELLOW, BLUE);
+    print(x, y + 3, net_share ? T("Der Benutzername ist egal.", "Any user name will do.") : strlen(net_pw) < 8 ? T("Mindestens 8 Zeichen.", "At least 8 characters.") : "", BLACK, GREY, 68);
 }
 
 static void
 draw_name(void)
 {
-    int  x, y, img = making != R_NEWDIR;
+    int  x, y, n, img = making != R_NEWDIR;
     char b[40];
 
     if (busy == 2) {                                        /* the screen says so by now */
@@ -1304,77 +1477,86 @@ draw_name(void)
         make_it();
         return;
     }
-    window(60, 12, &x, &y);
-    print(x, y, making == R_NEWDIR ? T("Neuer Ordner als Festplatte", "New folder as a hard disk") : making == R_NEWDISK ? T("Neue leere Festplatte als Image", "New empty hard disk as an image")
-                                                                                                  : T("Neue leere Diskette als Image", "New empty floppy as an image"), WHITE, 60);
-    box(x, y + 20, 60 * 8, 2, ORANGE);
-    print(x, y + 40, "Name:", LIGHT, 10);
-    box(x + 7 * 8, y + 38, 26 * 8, 20, WHITE);
-    print(x + 8 * 8, y + 40, typed, BLUE, 23);
-    box(x + (8 + strlen(typed)) * 8, y + 54, 8, 2, BLUE);
+    window(62, img ? 8 : 6, making == R_NEWDIR ? T("Neuer Ordner als Festplatte", "New folder as a hard disk") : making == R_NEWDISK ? T("Neue leere Festplatte als Image", "New empty hard disk as an image")
+                                                                                                  : T("Neue leere Diskette als Image", "New empty floppy as an image"), BLACK, GREY, &x, &y);
+    print(x, y + 1, "Name:", BLACK, GREY, 10);
+    bar(x + 7, y + 1, 26, "", WHITE, BLUE);
+    n = print(x + 8, y + 1, typed, WHITE, BLUE, 24);
+    put(x + 8 + n, y + 1, 0xDC, YELLOW, BLUE);
     if (img) {
-        if (making == R_NEWDISK) snprintf(b, sizeof b, "< %d MB >", image_mb[hd_size]);
-        else snprintf(b, sizeof b, fd_size > 1 ? "< %d.%02d MB >" : "< %d KB >", fd_size > 1 ? 1 : image_kb[fd_size], fd_size == 2 ? 20 : 44);
-        print(x + 34 * 8, y + 40, ".img", LIGHT, 4);
-        print(x, y + 66, T("Größe:", "Size:"), LIGHT, 10);
-        print(x + 8 * 8, y + 66, b, WHITE, 20);
+        print(x + 34, y + 1, ".img", BLACK, GREY, 4);
+        if (making == R_NEWDISK) snprintf(b, sizeof b, "%d MB", image_mb[hd_size]);
+        else snprintf(b, sizeof b, fd_size > 1 ? "%d.%02d MB" : "%d KB", fd_size > 1 ? 1 : image_kb[fd_size], fd_size == 2 ? 20 : 44);
+        print(x, y + 3, T("Größe:", "Size:"), BLACK, GREY, 10);
+        fill(x + 7, y + 3, 14, 1, CYAN);
+        put(x + 7, y + 3, 0x11, BLACK, CYAN);
+        centre(x + 8, y + 3, 12, b, BLACK, CYAN);
+        put(x + 20, y + 3, 0x10, BLACK, CYAN);
     }
-    int yy = y + (img ? 94 : 74);
-    print(x, yy, !img ? T("Der PC sieht den Ordner als Festplatte. Auf der Karte", "The PC sees the folder as a hard disk. On the card")
-                      : T("Fertig formatiert (FAT), DOS kann sie gleich benutzen.", "Already formatted (FAT), DOS can use it at once."), LIGHT, 60);
-    print(x, yy + 18, !img ? T("bleiben es normale Dateien, auch was DOS dort speichert.", "they stay normal files, also what DOS saves there.")
-                           : making == R_NEWDISK ? T("Als Platte 1 startet DOS davon erst, wenn es installiert ist.", "As disk 1 it starts DOS only after DOS is installed on it.") : "", LIGHT, 60);
-    print(x, y + 11 * 16, busy ? T("Wird angelegt ...", "Being made ...") : message[0] ? message
-             : img ? T("Enter anlegen und benutzen   <> Größe   Esc zurück", "Enter make and use   <> size   Esc back") : T("Enter anlegen und benutzen   Esc zurück", "Enter make and use   Esc back"),
-          busy || message[0] ? ORANGE : LIGHT, 60);
+    y += img ? 5 : 3;
+    print(x, y, !img ? T("Der PC sieht den Ordner als Festplatte. Auf der Karte", "The PC sees the folder as a hard disk. On the card")
+                     : T("Fertig formatiert (FAT), DOS kann sie gleich benutzen.", "Already formatted (FAT), DOS can use it at once."), BLACK, GREY, 62);
+    print(x, y + 1, !img ? T("bleiben es normale Dateien, auch was DOS dort speichert.", "they stay normal files, also what DOS saves there.")
+                         : making == R_NEWDISK ? T("Als Platte 1 startet DOS davon erst, wenn es installiert ist.", "As disk 1 it starts DOS only after DOS is installed on it.") : "", BLACK, GREY, 62);
     if (busy) { busy = 2; dirty = 1; }
+}
+
+/* a line to choose in a window */
+static void
+choice(int x, int y, int w, int i, const char *s, uint32_t c, uint32_t bg)
+{
+    bar(x, y, w, s, question == i ? BLACK : c, question == i ? bg == RED ? GREY : CYAN : bg);
 }
 
 static void
 draw_reset(void)
 {
     int x, y;
-    window(58, 9, &x, &y);
-    print(x, y, T("Alles auf Standard zurücksetzen?", "Set everything to its default?"), WHITE, 58);
-    box(x, y + 20, 58 * 8, 2, ORANGE);
-    print(x, y + 34, T("PC, Grafik, Ton, Laufwerke, System und BIOS werden wieder", "PC, graphics, sound, drives, system and BIOS become as"), LIGHT, 58);
-    print(x, y + 52, T("wie am Anfang. Sprache und Dateien bleiben erhalten.", "they were at first. Language and files stay."), LIGHT, 58);
-    bar(x, y + 84, 58, T("Ja, zurücksetzen und den Pi neu starten", "Yes, reset and restart the Pi"), question == 0, WHITE);
-    bar(x, y + 104, 58, T("Nein, zurück", "No, go back"), question == 1, WHITE);
+    window(58, 7, T("Alles auf Standard zurücksetzen?", "Set everything to its default?"), WHITE, RED, &x, &y);
+    print(x, y + 1, T("PC, Grafik, Ton, Laufwerke, System und BIOS werden wieder", "PC, graphics, sound, drives, system and BIOS become as"), WHITE, RED, 58);
+    print(x, y + 2, T("wie am Anfang. Sprache und Dateien bleiben erhalten.", "they were at first. Language and files stay."), WHITE, RED, 58);
+    choice(x, y + 4, 58, 0, T("Ja, zurücksetzen und den Pi neu starten", "Yes, reset and restart the Pi"), WHITE, RED);
+    choice(x, y + 5, 58, 1, T("Nein, zurück", "No, go back"), WHITE, RED);
+}
+
+static void
+draw_sure(void)
+{
+    int x, y;
+    window(48, 6, sure == A_RESET ? "Reset" : T("Pi neu starten", "Restart the Pi"), WHITE, RED, &x, &y);
+    print(x, y + 1, sure == A_RESET ? T("Was in DOS nicht gespeichert ist, geht verloren.", "What is not saved in DOS will be lost.")
+                                    : T("Was in DOS nicht gespeichert ist, geht verloren.", "What is not saved in DOS will be lost."), WHITE, RED, 48);
+    choice(x, y + 3, 48, 0, sure == A_RESET ? T("Ja, den PC neu starten", "Yes, restart the PC") : T("Ja, den Raspberry Pi neu starten", "Yes, restart the Raspberry Pi"), WHITE, RED);
+    choice(x, y + 4, 48, 1, T("Nein, zurück", "No, go back"), WHITE, RED);
 }
 
 static void
 draw_ready(void)
 {
-    int x, y;
-    window(60, 14, &x, &y);
-    print(x, y, T("Fertige PCs, von langsam nach schnell", "Ready-made PCs, from slow to fast"), WHITE, 60);
-    box(x, y + 20, 60 * 8, 2, ORANGE);
-    for (int i = 0; i < ready_count(); i++) {
-        int yy = y + 32 + i * 18;
-        bar(x, yy, 60, ready_name(i), i == lat, ready_ok[i] ? WHITE : GREYED);
-        if (!ready_ok[i]) print(x + 43 * 8, yy, T("ROMs benötigt", "ROMs needed"), i == lat ? BLUE : GREYED, 17);
+    int x, y, n = ready_count();
+    window(60, n + 4, T("Fertige PCs, von langsam nach schnell", "Ready-made PCs, from slow to fast"), BLACK, GREY, &x, &y);
+    for (int i = 0; i < n; i++) {
+        uint32_t c = i == lat ? BLACK : ready_ok[i] ? BLACK : DARK, bg = i == lat ? CYAN : GREY;
+        bar(x, y + 1 + i, 60, ready_name(i), c, bg);
+        if (!ready_ok[i]) print(x + 43, y + 1 + i, T("ROMs benötigt", "ROMs needed"), c, bg, 16);
     }
-    print(x, y + 11 * 16 + 4, T("Enter startet diesen PC. Platten und Disketten bleiben.", "Enter starts this PC. Disks stay as they are."), LIGHT, 60);
-    print(x, y + 13 * 16, message[0] ? message : T("Pfeile Auswahl   Enter nehmen   Esc zurück", "Arrows select   Enter take   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+    print(x, y + n + 2, T("Enter startet diesen PC. Platten und Disketten bleiben.", "Enter starts this PC. Disks stay as they are."), BLACK, GREY, 60);
 }
 
 static void
 draw_rate(void)
 {
     int x, y;
-    window(60, 12, &x, &y);
-    print(x, y, T("Bildfrequenz des Monitors", "Picture rate of the monitor"), WHITE, 60);
-    box(x, y + 20, 60 * 8, 2, ORANGE);
+    window(60, RATE_COUNT + 5, T("Bildfrequenz des Monitors", "Picture rate of the monitor"), BLACK, GREY, &x, &y);
     for (int i = 0; i < RATE_COUNT; i++) {
-        int can = i == RATE_AUTO ? 1 : menu_rates() >> i & 0x101, ok = can & 1;
-        bar(x, y + 32 + i * 18, 60, i ? rate_name(i) : T("Auto: was der Monitor am liebsten hat", "Auto: what the monitor likes best"), i == new_rate, ok ? WHITE : GREYED);
-        if (!ok) print(x + 34 * 8, y + 32 + i * 18, can ? T("nicht gemeldet, Versuch", "not reported, try it") : T("geht nicht", "not possible"), i == new_rate ? BLUE : GREYED, 26);
-        else if (i == options.rate) print(x + 50 * 8, y + 32 + i * 18, T("jetzt", "now"), i == new_rate ? BLUE : LIGHT, 9);
+        int      can = i == RATE_AUTO ? 1 : menu_rates() >> i & 0x101, ok = can & 1;
+        uint32_t c = i == new_rate || ok ? BLACK : DARK, bg = i == new_rate ? CYAN : GREY;
+        bar(x, y + 1 + i, 60, i ? rate_name(i) : T("Auto: was der Monitor am liebsten hat", "Auto: what the monitor likes best"), c, bg);
+        if (!ok) print(x + 34, y + 1 + i, can ? T("nicht gemeldet, Versuch", "not reported, try it") : T("geht nicht", "not possible"), c, bg, 25);
+        else if (i == options.rate) print(x + 50, y + 1 + i, T("jetzt", "now"), c, bg, 9);
     }
-    print(x, y + 8 * 16 + 4, T("Dafür startet der Pi neu. Die Auflösung bleibt gleich.", "The Pi restarts for this. The resolution stays the same."), LIGHT, 60);
-    print(x, y + 9 * 16 + 4, T("Bleibt das Bild danach schwarz: eine Minute warten.", "If the screen stays black then: wait a minute."), LIGHT, 60);
-    print(x, y + 11 * 16, message[0] ? message : T("Enter übernehmen   Esc zurück", "Enter take   Esc back"), message[0] ? ORANGE : LIGHT, 60);
+    print(x, y + RATE_COUNT + 2, T("Dafür startet der Pi neu. Die Auflösung bleibt gleich.", "The Pi restarts for this. The resolution stays the same."), BLACK, GREY, 60);
+    print(x, y + RATE_COUNT + 3, T("Bleibt das Bild danach schwarz: eine Minute warten.", "If the screen stays black then: wait a minute."), BLACK, GREY, 60);
 }
 
 static void
@@ -1386,27 +1568,23 @@ draw_rate_ok(void)
     int      left = rate_until > now ? (int) ((rate_until - now + 999999) / 1000000) : 0;
 
     if (rate_until && !left) { rate_answer(0); return; }    /* nobody sees it */
-    window(52, 8, &x, &y);
     if (follow_hz) snprintf(b, sizeof b, T("Der PC nutzt %d Hz. Ist das Bild in Ordnung?", "The PC uses %d Hz. Is the picture fine?"), follow_hz);
     else snprintf(b, sizeof b, T("Ist das Bild mit %s in Ordnung?", "Is the picture fine at %s?"), rate_name(options.rate));
-    print(x, y, b, WHITE, 52);
-    box(x, y + 20, 52 * 8, 2, ORANGE);
-    bar(x, y + 36, 52, T("Ja, so lassen", "Yes, keep it"), question == 0, WHITE);
-    bar(x, y + 56, 52, follow_hz ? T("Nein, dem PC nicht mehr folgen", "No, do not follow the PC") : T("Nein, zurück auf Auto", "No, back to Auto"), question == 1, WHITE);
+    window(52, 6, b, BLACK, GREY, &x, &y);
+    choice(x, y + 1, 52, 0, T("Ja, so lassen", "Yes, keep it"), BLACK, GREY);
+    choice(x, y + 2, 52, 1, follow_hz ? T("Nein, dem PC nicht mehr folgen", "No, do not follow the PC") : T("Nein, zurück auf Auto", "No, back to Auto"), BLACK, GREY);
     snprintf(b, sizeof b, T("Ohne Antwort geht es in %d Sekunden zurück.", "Without an answer it goes back in %d seconds."), left);
-    print(x, y + 96, b, LIGHT, 52);
+    print(x, y + 4, b, BLACK, GREY, 52);
 }
 
 static void
 draw_ask(void)
 {
     int x, y;
-    window(46, 8, &x, &y);
-    print(x, y, T("Änderungen speichern?", "Save the changes?"), WHITE, 46);
-    box(x, y + 20, 46 * 8, 2, ORANGE);
-    bar(x, y + 36, 46, T("Ja, der PC startet damit neu", "Yes, restart the PC with them"), question == 0, WHITE);
-    bar(x, y + 56, 46, T("Nein, verwerfen", "No, forget them"), question == 1, WHITE);
-    bar(x, y + 76, 46, T("Zurück zum Menü", "Back to the menu"), question == 2, WHITE);
+    window(46, 5, T("Änderungen speichern?", "Save the changes?"), BLACK, GREY, &x, &y);
+    choice(x, y + 1, 46, 0, T("Ja, der PC startet damit neu", "Yes, restart the PC with them"), BLACK, GREY);
+    choice(x, y + 2, 46, 1, T("Nein, verwerfen", "No, forget them"), BLACK, GREY);
+    choice(x, y + 3, 46, 2, T("Zurück zum Menü", "Back to the menu"), BLACK, GREY);
 }
 
 static void
@@ -1414,30 +1592,63 @@ draw_help(void)
 {
     static const char *const de[] = {
         "Strg+Esc, Himbeere+Esc, Strg+F11     Einstellungen", "Strg+Tab, Himbeere+Tab, Strg+F12     Disketten und CDs",
-        "Druck                                Bildschirmfoto nach scr", "",
+        "Druck                                Bildschirmfoto nach scr", "F1 bis F10 im Menü                   siehe unterste Zeile", "",
         "Braucht ein Programm diese Tasten selbst", "(Windows, Doom), im Menü unter \"System\" abschalten.", "",
         "Auf dem Laufwerk PIDOS der Karte:", "fdd   Disketten       hdd   Festplatten       cd   CDs",
         "roms  ROM-Paket von 86Box: Ordner machines, video, sound ...", "      Nur was dort liegt, steht in den Listen.", "",
         "Im DOS: Spiele in C:\\GAMES, Benchmarks in C:\\BENCH." };
     static const char *const en[] = {
         "Ctrl+Esc, Raspberry+Esc, Ctrl+F11    settings", "Ctrl+Tab, Raspberry+Tab, Ctrl+F12    floppies and CDs",
-        "Print                                screenshot into scr", "",
+        "Print                                screenshot into scr", "F1 to F10 in the menu                see the last line", "",
         "If a program needs these keys itself", "(Windows, Doom), switch them off under \"System\".", "",
         "On the drive PIDOS of the card:", "fdd   floppies        hdd   hard disks        cd   CDs",
         "roms  ROM set of 86Box: folders machines, video, sound ...", "      Only what is there is offered in the lists.", "",
         "In DOS: games in C:\\GAMES, benchmarks in C:\\BENCH." };
     int x, y;
-    window(64, 17, &x, &y);
-    print(x, y, T("Hilfe", "Help"), WHITE, 20);
-    box(x, y + 20, 64 * 8, 2, ORANGE);
-    for (unsigned i = 0; i < sizeof de / sizeof *de; i++) print(x, y + 34 + i * 18, T(de, en)[i], WHITE, 64);
+    window(62, 16, T("Hilfe", "Help"), BLACK, CYAN, &x, &y);
+    for (unsigned i = 0; i < sizeof de / sizeof *de; i++) print(x, y + 1 + i, T(de, en)[i], BLACK, CYAN, 62);
+}
+
+/* the last two lines: the keys, or what there is to say; and F1 to F10 */
+static void
+draw_bottom(void)
+{
+    const char *s = "";
+    char        b[8];
+
+    switch (top()) {
+        case SETUP: s = in_rows ? T("Links, rechts: Wert   Enter: Liste   Esc: zurück", "Left, right: value   Enter: list   Esc: back")
+                                : T("Pfeile: Auswahl   Enter: öffnen   Esc: schließen", "Arrows: select   Enter: open   Esc: close"); break;
+        case LIST:  s = T("Enter: wählen   Buchstabe: springen   Esc: zurück", "Enter: choose   letter: jumps   Esc: back"); break;
+        case OPTS:  s = T("Links, rechts: Wert   Enter: Liste   Esc: zurück", "Left, right: value   Enter: list   Esc: back"); break;
+        case FILES: s = disks_only ? T("Links, rechts: Laufwerk  Enter: einlegen  Rück: hoch  Esc: schließen", "Left, right: drive  Enter: insert  Backspace: up  Esc: close")
+                      : for_disk() ? T("Enter: einbauen  Rechts: Ordner öffnen  Rück: hoch  Esc: zurück", "Enter: use  Right: open folder  Backspace: up  Esc: back")
+                                   : T("Enter: wählen   Rück: hoch   Esc: zurück", "Enter: choose   Backspace: up   Esc: back"); break;
+        case NAME:  s = busy ? T("Wird angelegt ...", "Being made ...") : making != R_NEWDIR ? T("Enter: anlegen und benutzen   Links, rechts: Größe   Esc: zurück", "Enter: make and use   Left, right: size   Esc: back")
+                                                                                             : T("Enter: anlegen und benutzen   Esc: zurück", "Enter: make and use   Esc: back"); break;
+        case NETS:  s = T("Enter: verbinden   Esc: zurück", "Enter: connect   Esc: back"); break;
+        case NETPW: s = net_share ? T("Enter: speichern   Esc: zurück", "Enter: save   Esc: back") : T("Enter: verbinden   Esc: zurück", "Enter: connect   Esc: back"); break;
+        case HELP:  s = T("Eine Taste: zurück", "Any key: back"); break;
+        default:    s = T("Pfeile: Auswahl   Enter: nehmen   Esc: zurück", "Arrows: select   Enter: take   Esc: back"); break;
+    }
+    fill(0, ROWS - 2, COLS, 2, BLACK);
+    print(0, ROWS - 2, "C:\\>", GREY, BLACK, 4);
+    print(4, ROWS - 2, message[0] ? message : s, message[0] || busy ? YELLOW : GREY, BLACK, COLS - 4);
+    for (int f = 1; f <= 10; f++) {
+        int x = (f - 1) * 8, n = snprintf(b, sizeof b, "%d", f);
+        print(x, ROWS - 1, b, GREY, BLACK, 2);
+        fill(x + n, ROWS - 1, f < 10 ? 6 : 6, 1, CYAN);
+        if (fkey(f)) print(x + n, ROWS - 1, fkey(f), BLACK, CYAN, 6);
+    }
 }
 
 void
 menu_draw(uint32_t *pixels)
 {
     px = pixels;
-    box(0, 0, MENU_W, MENU_H_, GREY);
+    fill(0, 0, COLS, ROWS, BLACK);
+    panel(0, LEFT, "PiDOS", 0);
+    panel(LEFT, COLS - LEFT, "PC", 0);
     for (int i = 1; i <= depth; i++)
         switch (screen[i]) {
             case SETUP: draw_setup(); break;
@@ -1447,6 +1658,7 @@ menu_draw(uint32_t *pixels)
             case NAME:  draw_name(); break;
             case ASK:   draw_ask(); break;
             case RESET: draw_reset(); break;
+            case SURE:  draw_sure(); break;
             case READY: draw_ready(); break;
             case RATE:  draw_rate(); break;
             case RATE_OK: draw_rate_ok(); break;
@@ -1454,4 +1666,5 @@ menu_draw(uint32_t *pixels)
             case NETS:  draw_nets(); break;
             case NETPW: draw_netpw(); break;
         }
+    if (depth) draw_bottom();
 }
