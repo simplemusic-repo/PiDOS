@@ -27,7 +27,7 @@ const uint8_t *bm_wlan_mac(void) { static uint8_t m[6] = { 2, 0, 0, 0, 0, 9 }; r
 int bm_wlan_state(void) { return BM_WLAN_CONNECTED; }
 int bm_wlan_tx(const uint8_t *e, uint32_t n) { return write(tap, e, n) == (ssize_t) n ? 0 : -1; }
 void bm_wlan_set_rx(void (*cb)(const uint8_t *, uint32_t)) { rx = cb; }
-void bm_wlan_request_on(int) {} void bm_wlan_request_join(const char *, const char *, int) {}
+void bm_wlan_request_on(int) {} void bm_wlan_request_join(const char *, const char *, int) {} void bm_wlan_request_join_saved(const char *, const char *, int) {}
 void bm_wlan_service(void) { uint8_t b[2000]; for (int i = 0; i < 16; i++) { ssize_t n = read(tap, b, sizeof b); if (n <= 0) { usleep(300); break; } if (rx) rx(b, n); } }
 DSTATUS disk_initialize(BYTE) { return 0; } DSTATUS disk_status(BYTE) { return 0; }
 DRESULT disk_read(BYTE, BYTE *b, LBA_t s, UINT n) { return pread(card, b, n * 512, s * 512ll) == n * 512 ? RES_OK : RES_ERROR; }

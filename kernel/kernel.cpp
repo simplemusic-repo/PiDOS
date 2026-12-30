@@ -375,6 +375,7 @@ void CKernel::FollowRate (void)
 
 void CKernel::RestartPi (void)
 {
+	bm_wlan_sign_off ();		// or the access point refuses us for some minutes
 	FilesSync ();
 	m_LogBuffer.Flush ();
 	StorageClose ();
@@ -384,6 +385,7 @@ void CKernel::RestartPi (void)
 // Like Linux: a watchdog reset into the firmware's halt partition (63).
 void CKernel::PowerOff (void)
 {
+	bm_wlan_sign_off ();		// or the access point refuses us for some minutes
 	FilesSync ();
 	m_LogBuffer.Flush ();
 	StorageClose ();

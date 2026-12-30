@@ -35,6 +35,9 @@ void bm_wlan_service(void);
 void bm_wlan_request_on(int on);
 void bm_wlan_request_scan(void);
 void bm_wlan_request_join(const char *ssid, const char *pw, int secure);
+void bm_wlan_request_join_saved(const char *ssid, const char *pw, int secure);   /* from wlan.txt: tried again longer */
+void bm_wlan_sign_off(void);   /* before a restart or switching off */
+int  bm_wlan_turning_on(void);
 int  bm_wlan_state(void);
 int  bm_wlan_scanning(void);
 int  bm_wlan_count(void);
