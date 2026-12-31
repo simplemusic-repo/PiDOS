@@ -24,6 +24,9 @@
 #include <string.h>
 #include "btport.h"
 #include "../core/pad.h"
+#if RASPPI >= 5
+#include "pi5.h"
+#endif
 
 #define UART0       (BT_PERI + 0x201000ul)
 #define GPIO_BASE   (BT_PERI + 0x200000ul)
@@ -43,12 +46,18 @@
 #define FR_TXFF 0x20u
 
 #define BT_ON_GPIO 128u                     /* firmware expander line 0 */
+#if RASPPI >= 5
+#define BAUD_FAST  1000000u                 /* 96 MHz / 16 / 6; 921600 would be 7 % off */
+#else
 #define BAUD_FAST  921600u
+#endif
 
+#if RASPPI < 5                              /* the Pi 5 has its own: pi5uart.h */
 static inline uint32_t ur(uint32_t off) { return *(volatile uint32_t *)(UART0 + off); }
 static inline void uw(uint32_t off, uint32_t v) { *(volatile uint32_t *)(UART0 + off) = v; __asm__ volatile("dsb sy" ::: "memory"); }
 static inline uint32_t gr(uint32_t off) { return *(volatile uint32_t *)(GPIO_BASE + off); }
 static inline void gw(uint32_t off, uint32_t v) { *(volatile uint32_t *)(GPIO_BASE + off) = v; __asm__ volatile("dsb sy" ::: "memory"); }
+#endif
 static uint64_t now_ms(void) { return bt_micros() / 1000; }
 static void spin_us(uint32_t us) { uint64_t end = bt_micros() + us; while (bt_micros() < end) ; }
 
@@ -62,7 +71,9 @@ static int retries;
 static char fail_why[40];
 static uint8_t bdaddr[6];
 static char chip[16];
+#if RASPPI < 5
 static uint32_t uart_clk;
+#endif
 
 volatile int bm_bt_enable = 1;        /* options.bluetooth; wlan.c looks too */
 static uint64_t boot_t;               /* the first round */
@@ -160,6 +171,11 @@ static uint16_t next_cid = 0x0040;
 static int use_flow = 0;              /* RTS/CTS: the Pi 3 B has no such wires; tried on the second attempt */
 static uint32_t rx_total, tx_fail, rx_resync;    /* for the log */
 
+static volatile uint32_t rx_overrun, rx_ringfull;
+
+#if RASPPI >= 5
+#include "pi5uart.h"
+#else
 static void uart_baud(uint32_t baud)
 {
     uint32_t clk = uart_clk ? uart_clk : 48000000u;
@@ -204,6 +220,7 @@ static void pins_to_bt(void)
     gw(0xe8, p1); gw(0xec, p2);
 #endif
 }
+#endif /* RASPPI < 5 */
 
 static int tx(const uint8_t *b, int n)
 {
@@ -281,7 +298,6 @@ static void rx_byte(uint8_t c)
 #define RING 32768u
 static uint8_t ring[RING];
 static volatile uint32_t ring_w, ring_r;
-static volatile uint32_t rx_overrun, rx_ringfull;
 
 static void rx_drain(void)
 {
@@ -295,7 +311,11 @@ static void rx_drain(void)
     __atomic_store_n(&ring_w, w, __ATOMIC_RELEASE);
 }
 
+#if RASPPI >= 5
+void bt_interrupt(void) { uint32_t w = ring_w; rx_drain(); uart_after_interrupt(ring_w != w); }
+#else
 void bt_interrupt(void) { rx_drain(); uw(U_ICR, 0x7ffu & ~0x50u); }
+#endif
 
 static void rx_flush(void)
 {
@@ -1392,15 +1412,25 @@ void bt_service(int on)
 }
 
 
+#if RASPPI >= 5
+#include "pi5btstart.h"
+#endif
+
 static void bt_step(void)
 {
     if (!boot_t) boot_t = now_ms();
     if (!bm_bt_enable && st == ST_IDLE) return;
     if (st == ST_FAIL) return;
+#if RASPPI >= 5
+    if (st >= ST_RESET) { bt_critical(1); rx_drain(); bt_critical(0); }  /* the interrupt may have been given up */
+#endif
     if (st >= ST_RESET) { rx_poll(); cmd_pump(); }
     uint64_t t = now_ms();
 
     switch (st) {
+#if RASPPI >= 5
+    case ST_IDLE: case ST_PWR_OFF: case ST_PWR_ON: case ST_RESET: pi5_bt_start(t); break;
+#else
     case ST_IDLE: {
         if (t - boot_t < 3000) return;             /* USB and the PC start first */
         keys_load();
@@ -1445,8 +1475,15 @@ static void bt_step(void)
             else fail("no answer from the radio");
         }
         break;
+#endif
     case ST_VERSION:
         if (!cmd_done) {
+#if RASPPI >= 5
+            if (t - st_t > 1500) again("no version");
+            return;
+        }
+        if (0) {
+#endif
             if (t - st_t > 1500) {
                 if (++retries < 4) { go(ST_PWR_ON);   /* v1.10: radio stays on - a power cut left it without a version */ kprintf("[BT] no version - again (%d)\n", retries); }
                 else fail("no version");
@@ -1519,6 +1556,9 @@ static void bt_step(void)
         break;
     case ST_RESET2:
         if (!cmd_done) { if (t - st_t > 1500) fail("no answer after firmware"); return; }
+#if RASPPI >= 5
+        if (!rested(t)) return;
+#endif
         cmd_done = 0;
         {
             uint8_t p[6] = { 0, 0, (uint8_t)BAUD_FAST, (uint8_t)(BAUD_FAST >> 8), (uint8_t)(BAUD_FAST >> 16), (uint8_t)(BAUD_FAST >> 24) };
@@ -1536,6 +1576,13 @@ static void bt_step(void)
         go(ST_CONFIG);
         break;
     case ST_CONFIG: {
+#if RASPPI >= 5
+        {   /* the patch brings an address, the same on every Pi 5 */
+            const uint8_t *own = pi5_bt_addr();
+            if (own) cmd(0xfc01, own, 6);
+            kprintf("[BT] own address %s\n", own ? "from the device tree" : "not in the device tree");
+        }
+#endif
         cmd0(0x1009);                              /* BD_ADDR */
         cmd0(0x1005);                              /* buffer sizes */
         uint8_t ev[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f };
@@ -1562,6 +1609,9 @@ static void bt_step(void)
         le_service();
         back_watch(t);
         sw_watch(t);
+#if RASPPI >= 5
+        rx_watch(t);
+#endif
         if (scanning && t > scan_end + 2000) { le_search_end(); scanning = 0; }
         {   static uint32_t ov_said;
             if (rx_overrun != ov_said && t % 1000 < 20) { ov_said = rx_overrun; kprintf("[BT] receive overruns so far: %u, headers dropped %u\n", ov_said, rx_resync); } }

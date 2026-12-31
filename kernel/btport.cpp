@@ -23,8 +23,13 @@ uint32_t bt_uart_clock (void) { return CMachineInfo::Get ()->GetClockRate (CLOCK
 
 void bt_take_uart (void)
 {
+#if RASPPI >= 5					// a UART of its own there; 276 in the device tree
+	CKernel::Get ()->Interrupt ().ConnectIRQ (GIC_SPI (276),
+#else
 	CKernel::Get ()->LogBuffer ().SerialOff ();
-	CKernel::Get ()->Interrupt ().ConnectIRQ (ARM_IRQ_UART, [] (void *) { bt_interrupt (); }, nullptr);
+	CKernel::Get ()->Interrupt ().ConnectIRQ (ARM_IRQ_UART,
+#endif
+					          [] (void *) { bt_interrupt (); }, nullptr);
 }
 
 int bt_gpio (uint32_t nGPIO, uint32_t nState)

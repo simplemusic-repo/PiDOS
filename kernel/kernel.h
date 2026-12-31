@@ -56,6 +56,9 @@ private:
 	void CheckRate (void);
 	void FollowRate (void);
 	void UpdateInput (void);
+	void UpdateKeyboards (void);
+	void UpdateKeys (void);
+	static void WhileUSBStarts (void);
 	static void KeyStatus (unsigned char ucModifiers, const unsigned char RawKeys[6], void *pArg);
 	static void KeyboardRemoved (CDevice *pDevice, void *pContext);
 	static void MouseStatus (unsigned nButtons, int dx, int dy, int nWheel);

@@ -1,0 +1,45 @@
+diff --git a/include/circle/devicetreeblob.h b/include/circle/devicetreeblob.h
+index 38501db..518e73a 100644
+--- a/include/circle/devicetreeblob.h
++++ b/include/circle/devicetreeblob.h
+@@ -31,6 +31,8 @@ public:
+ 	/// \param pBuffer Pointer to the begin of the DTB in memory
+ 	CDeviceTreeBlob (const void *pBuffer);
+ 	~CDeviceTreeBlob (void);
++
++	const void *GetBlob (void) const { return m_pFTD; }	// PiDOS
+ 	
+ 	/// \param pPath Path string to the node (e.g. "/node1/node2")
+ 	/// \param pParentNode Search inside this node, 0 for root node
+diff --git a/include/circle/memorymap64.h b/include/circle/memorymap64.h
+index c2d9b4d..da22c16 100644
+--- a/include/circle/memorymap64.h
++++ b/include/circle/memorymap64.h
+@@ -76,7 +76,7 @@
+ // memory >= 3 GB is not safe to be DMA-able and is not used
+ #define MEM_HIGHMEM_END			(3 * GIGABYTE - 1)
+ #else
+-#define MEM_HIGHMEM_END			(8 * GIGABYTE - 1)
++#define MEM_HIGHMEM_END			(4 * GIGABYTE - 1)	// PiDOS: more is not needed
+ #endif
+ 
+ // PCIe memory range (outbound)
+diff --git a/lib/memory64.cpp b/lib/memory64.cpp
+index ed03987..928b6f5 100644
+--- a/lib/memory64.cpp
++++ b/lib/memory64.cpp
+@@ -57,6 +57,14 @@ CMemorySystem::CMemorySystem (boolean bEnableMMU)
+ 
+ 	assert (TagMemory.nBaseAddress == 0);
+ 	m_nMemSize = TagMemory.nSize;
++#if RASPPI >= 5
++	// PiDOS: the picture the firmware has set up lies at the top of the first
++	// GB (/chosen in the device tree), up to 32 MB of it. Not reported as taken.
++	if (m_nMemSize > 0x3C000000)
++	{
++		m_nMemSize = 0x3C000000;
++	}
++#endif
+ 
+ #ifndef KASAN_SUPPORTED
+ 	uintptr ulHeapMemStart = MEM_HEAP_START;

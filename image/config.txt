@@ -1,4 +1,4 @@
-# PiDOS - Raspberry Pi 4 / 400, 64 Bit
+# PiDOS - Raspberry Pi 4 / 400, and 5 / 500 (beta), 64 Bit
 arm_64bit=1
 arm_boost=1
 kernel_address=0x80000
@@ -9,11 +9,22 @@ gpu_mem=128
 
 hdmi_force_hotplug=1
 
+# quick start: no waiting before the kernel is loaded, no search for the memory
+# chip of a board on top of the Pi
+boot_delay=0
+force_eeprom_read=0
+
 [pi3]
 kernel=kernel8.img
 [pi4]
 kernel=kernel8-rpi4.img
 max_framebuffers=2
+# Pi 5, 500 (beta): the picture as the firmware leaves it for the kernel
+[pi5]
+kernel=kernel_2712.img
+os_check=0
+max_framebuffers=2
+framebuffer_depth=16
 [all]
 # the picture rate from the menu
 include hdmi.txt

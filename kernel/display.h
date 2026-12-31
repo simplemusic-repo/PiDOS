@@ -5,7 +5,14 @@
 #define _display_h
 
 #include <circle/bcmframebuffer.h>
+#include "screen5.h"
 #include <circle/types.h>
+
+#if RASPPI >= 5
+typedef CScreen5 CScreen;
+#else
+typedef CBcmFrameBuffer CScreen;
+#endif
 
 class CDisplayPC
 {
@@ -48,6 +55,7 @@ private:
 
 	void DrawCorner (u8 *pPage);
 	void WaitShown (void);			// the page to draw into is no longer on the monitor
+	void Written (unsigned y0, unsigned y1);	// drawn outside of Draw (), on every page
 	void Flipped (void);			// a new page has been handed to the monitor
 
 	void FillSplash (unsigned x, unsigned y, unsigned w, unsigned h, u32 nColor);
@@ -56,7 +64,7 @@ private:
 	bool m_bHold;
 	unsigned m_nBlink;
 	char m_Status[64];
-	CBcmFrameBuffer *m_pFrameBuffer;
+	CScreen *m_pFrameBuffer;
 	char m_Corner[64];
 	unsigned m_nCornerOld;			// pages with an older text in the corner
 	unsigned m_nWidth, m_nHeight;		// of the screen

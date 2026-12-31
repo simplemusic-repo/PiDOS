@@ -748,7 +748,11 @@ static uint32_t of_at; static int of_one;      /* it lies on the card in one pie
 /* the package is on the card and right: choose what is needed */
 static int prepare(void)
 {
+#if RASPPI >= 5
+    static const char *const must[] = { "kernel_2712.img" };
+#else
     static const char *const must[] = { "kernel8-rpi4.img" };
+#endif
     int e = open_zip(), have = 0, ini = -1;
     if (e) return e;
     for (int i = 0; i < nents; i++) {

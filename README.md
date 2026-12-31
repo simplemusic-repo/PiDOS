@@ -3,12 +3,13 @@
 <sub><b>Watch the video</b> on YouTube (5 minutes)</sub>
 </p>
 
-<h3 align="center">A bare-metal 486 PC for the Raspberry Pi 4 / 400</h3>
+<h3 align="center">A bare-metal 486 PC for the Raspberry Pi 4 / 400<br>and, as a beta, for the Pi 5 / 500</h3>
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.46-2b6cb0" alt="v0.46"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.47-2b6cb0" alt="v0.47"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
+<img src="https://img.shields.io/badge/Raspberry%20Pi-5%20%2F%20500%20beta-e0912f" alt="Raspberry Pi 5 / 500: beta">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL%203-3c873a" alt="GPL 3"></a>
@@ -18,7 +19,11 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.46). For trying out, not yet for daily use.
+> Early stage of development (v0.47). For trying out, not yet for daily use.
+
+> **Raspberry Pi 5 and 500: beta.** New in v0.47 and not tried on a real one yet: I do not own either.
+> If you have one, please tell me in an [issue](https://github.com/simplemusic-repo/PiDOS/issues) whether it
+> starts and what works, see [Pi 5 / 500](#raspberry-pi-5--500-beta).
 
 <table>
 <tr>
@@ -41,7 +46,7 @@ card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes f
 ## Quick start
 
 1. **[Download the latest image](https://github.com/simplemusic-repo/PiDOS/releases/latest)** (`PiDOSvX.XX.zip`), unpack it and write the `.img` to an SD card, for example with the Raspberry Pi Imager. This erases the whole card. What is new in each version is in [releases](releases)
-2. Put the card into the Pi 4 / 400, connect a monitor to HDMI 0 and a USB keyboard and mouse, switch on
+2. Put the card into the Pi 4 / 400 (or 5 / 500, beta), connect a monitor to HDMI 0 and a USB keyboard and mouse, switch on
 3. At the first start the Pi sets up the drive **PIDOS**, then FreeDOS starts
 4. Start a game: `CC` (Command & Conquer, German demo), `DOOM`, `DUKE`, `QUAKE`, `QUAKEFX`, `TOMB`, `TURRICAN`. Measure the speed: `PDBENCH`, `VDBENCH`, `QFXBENCH`, `BENCH`
 
@@ -210,6 +215,24 @@ Menu, System, *Set to defaults*: resets all settings including the BIOS and rest
 the language stay. If the menu does not come any more: on a computer, replace `pidos.cfg` on the drive
 PIDOS with the file `data/pidos.cfg` of PIDOSBOOT.
 
+## Raspberry Pi 5 / 500 (beta)
+
+The same image starts on a Pi 4, 400, 5 and 500, each with its own kernel. A Pi 5 / 500 needs the full
+image once; from then on the updates carry its kernel, too.
+
+Built in: picture (also on a 4K monitor), USB, sound over HDMI and USB, SD card, WLAN, Bluetooth, and the
+fan on the socket of the Pi 5. The parts for the Pi 500 come from [Pi4000](https://github.com/simplemusic-repo/Pi4000),
+where **hrwath** wrote them and tried them on a real Pi 500. In PiDOS they have only run in a simulation so far.
+
+Different from the Pi 4 / 400:
+
+- the start is always with the rate the monitor likes best; the other picture rates cannot be chosen. While it runs, the monitor follows the rate of the PC as on the Pi 4, if it can
+- no headphone socket: sound over HDMI or a USB sound card
+- how fast it is, nobody has measured yet
+
+**Please report** with the file `sys/log.txt` (see [Log](#log)): the model, whether there is a picture, and
+whether keyboard, sound and WLAN work.
+
 ## Planned
 
 More speed, above all for the Voodoo.
@@ -247,7 +270,7 @@ post that file in an [issue](https://github.com/simplemusic-repo/PiDOS/issues).
 
 ## Building
 
-On Linux (x86_64) with git, curl, make, gcc, python3, mtools, parted and nasm:
+On Linux (x86_64) with git, curl, make, gcc, python3, mtools, parted, device-tree-compiler and nasm:
 
 ```
 scripts/setup.sh            # compiler, Circle, 86Box, SeaBIOS, firmware
@@ -258,6 +281,8 @@ scripts/make-update.sh      # work/out/PiDOSvX.XX-update.zip
 ```
 
 `FD14LITE.img` is the LiteUSB image of [FreeDOS 1.4](https://www.freedos.org/download/).
+
+`tests/pi5` has a stand-in for a Pi 5 for QEMU, in which the kernel for the Pi 5 / 500 starts on a PC.
 
 ## License
 

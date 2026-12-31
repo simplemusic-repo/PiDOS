@@ -33,7 +33,12 @@
 extern void bm_net_link(int up);
 
 #define PERI        BT_PERI
+#if RASPPI >= 5
+#include "../pi5.h"
+#define EMMC        PI5_SDIO                 /* the same kind of controller elsewhere */
+#else
 #define EMMC        (PERI + 0x300000ul)      /* Arasan SDHCI, 0x7e300000 */
+#endif
 #define GPIO_BASE   (PERI + 0x200000ul)
 #define WL_ON_GPIO  129u                     /* firmware GPIO expander line 1 */
 
@@ -53,8 +58,10 @@ static inline void ewr(uint32_t off, uint32_t v)
     *(volatile uint32_t *)(EMMC + off) = sw32(v);
     __asm__ volatile("dsb sy" ::: "memory");
 }
+#if RASPPI < 5
 static inline uint32_t gr(uint32_t off) { return sw32(*(volatile uint32_t *)(GPIO_BASE + off)); }
 static inline void gw(uint32_t off, uint32_t v) { *(volatile uint32_t *)(GPIO_BASE + off) = sw32(v); __asm__ volatile("dsb sy" ::: "memory"); }
+#endif
 
 static uint64_t us_now(void)
 {
@@ -313,6 +320,10 @@ static int cmd53(int fn, int write, uint32_t addr, int incr, uint8_t *buf, uint3
 
 static void pins_to_wlan(void)
 {
+#if RASPPI >= 5
+    pi5_wlan_pins();
+    kprintf("[WLAN] Pi 5: controller status %08x, caps %08x\n", erd(E_STATUS), erd(E_CAPS));
+#else
     /* GPIO 34-39 ALT3 (EMMC): function select 3 = 34-39 in 0x0c bits 12-29 */
     uint32_t f3 = gr(0x0c);
     for (int p = 34; p <= 39; p++) { int s = (p - 30) * 3; f3 &= ~(7u << s); f3 |= 7u << s; }
@@ -331,10 +342,14 @@ static void pins_to_wlan(void)
     for (int p = 34; p <= 39; p++) { int s = (p - 32) * 2; p2 &= ~(3u << s); if (p != 34) p2 |= 1u << s; }
     gw(0xec, p2);
 #endif
+#endif
 }
 
 static int sdio_card_init(void)
 {
+#if RASPPI >= 5
+    base_hz = 200000000u;                              /* fixed, not one of the firmware's */
+#endif
     if (!base_hz) {
         base_hz = net_emmc_clock();                    /* EMMC */
         if (!base_hz) {
@@ -1338,6 +1353,13 @@ static int proto_init(void)
     }
     iovar_set_int("bus:txglom", 0);                            /* no superframes to us */
     uint8_t mac[8];
+#if RASPPI >= 5
+    {   /* 43455.txt names an address, the same on every Pi 5 */
+        const uint8_t *own = pi5_wlan_mac();
+        int ro = own ? iovar_set3("cur_etheraddr", own, 6) : 0;
+        kprintf("[WLAN] own address %s (%d)\n", own ? "from the device tree" : "not in the device tree", ro);
+    }
+#endif
     if (iovar_get("cur_etheraddr", mac, 6) == 0) memcpy(w_mac, mac, 6);
     kprintf("[WLAN] MAC %02x:%02x:%02x:%02x:%02x:%02x\n", w_mac[0], w_mac[1], w_mac[2], w_mac[3], w_mac[4], w_mac[5]);
     clm_load();
@@ -1857,6 +1879,10 @@ int bm_wlan_scanning(void) { return scanning || w_want_scan || scan_again_at; }
 static int wl_on(int on, int config)
 {
     (void)config;
+#if RASPPI >= 5
+    pi5_wlan_power(on);
+    return 0;
+#endif
     for (int k = 0; k < 3; k++) {
         int rc = bt_gpio(WL_ON_GPIO, (uint32_t)on);
         if (!rc) return 0;

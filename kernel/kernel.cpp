@@ -7,6 +7,9 @@
 #include "threads.h"
 #include "shot.h"
 #include "btport.h"
+#include "pi5.h"
+#include <circle/synchronize.h>
+#include <circle/memorymap.h>
 #include "net/wlan.h"
 #include "net/update.h"
 extern "C" void net_files_idle (void);
@@ -227,10 +230,29 @@ void CKernel::MouseStatus (unsigned nButtons, int dx, int dy, int nWheel)
 
 void CKernel::MouseRemoved (CDevice *, void *) { s_pThis->m_pMouse = nullptr; }
 
+// What goes on while USB waits for its devices at the start: the PC runs already, its
+// picture is shown, and the keyboard is there as soon as it is found, not after the last
+// device. Only this: the controllers and a sound card may be half set up at this moment.
+void CKernel::WhileUSBStarts (void)
+{
+	s_pThis->UpdateKeyboards ();
+	s_pThis->UpdateKeys ();
+	s_pThis->m_Display.SetShape (options.shape, options.border);
+	if (s_bRunning && !menu_is_open () && !s_bMessage && !s_bFatal) s_pThis->m_Display.Update ();
+}
+
 void CKernel::UpdateInput (void)
 {
 	if (!m_bUSB) return;
 	m_USBHCI.UpdatePlugAndPlay ();
+	UpdateKeyboards ();
+	PadsUpdate (m_DeviceNameService);
+	GpioJoyUpdate ();
+	UpdateKeys ();
+}
+
+void CKernel::UpdateKeyboards (void)
+{
 	static const char Names[Keyboards][6] = { "ukbd1", "ukbd2", "ukbd3", "ukbd4", "ukbd5", "ukbd6" };
 	for (uintptr i = 0; i < Keyboards; i++)
 	{
@@ -253,8 +275,10 @@ void CKernel::UpdateInput (void)
 			m_Logger.Write (From, LogNotice, "mouse found");
 		}
 	}
-	PadsUpdate (m_DeviceNameService);
-	GpioJoyUpdate ();
+}
+
+void CKernel::UpdateKeys (void)
+{
 	static unsigned nRepeat, nRepeatAt;
 	while (s_nKeyOut != s_nKeyIn)
 	{
@@ -312,6 +336,9 @@ int CKernel::Rates (void)
 {
 	static char Text[1024];
 	int nResult = 0;
+#if RASPPI >= 5
+	return 0;				// no hdmi.txt on the Pi 5: see CheckRate
+#endif
 	for (int i = RATE_50; i < RATE_COUNT; i++) if (int n = m_Display.RateLines (i, Text, sizeof Text)) nResult |= (n == 1 ? 1 : 0x100) << i;
 	return nResult;
 }
@@ -327,6 +354,9 @@ bool CKernel::SetRate (void)
 // after the start: is the rate the right one for this monitor?
 void CKernel::CheckRate (void)
 {
+#if RASPPI >= 5
+	return;					// the firmware there always starts with the monitor's own rate
+#endif
 	if (options.ratetest == 2)			// switched off without an answer: there was no picture
 	{
 		options.rate = RATE_AUTO;
@@ -428,14 +458,19 @@ void CKernel::PowerOff (void)
 	m_LogBuffer.Flush ();
 	StorageClose ();
 	m_ActLED.Off ();
+#if RASPPI >= 5
+	poweroff ();
+#else
 	PeripheralEntry ();
 	write32 (ARM_PM_RSTS, (read32 (ARM_PM_RSTS) & ARM_PM_RSTS_PART_CLEAR) | ARM_PM_PASSWD | 0x555);
 	write32 (ARM_PM_WDOG, ARM_PM_PASSWD | 10);
 	write32 (ARM_PM_RSTC, (read32 (ARM_PM_RSTC) & ARM_PM_RSTC_CLEAR) | ARM_PM_PASSWD | ARM_PM_RSTC_REBOOT);
+#endif
 	for (;;) asm volatile ("wfi");
 }
 
 extern "C" void menu_info (char *pText, unsigned nSize) { CKernel::Get ()->Info (pText, nSize); }
+extern "C" int pidos_pi_speed;			// core/settings.c
 extern "C" int menu_rates (void) { return CKernel::Get ()->Rates (); }
 extern "C" const char *menu_sound (void) { return CKernel::Get ()->Audio ().State (options.language); }
 extern "C" void menu_action (int nAction)
@@ -469,6 +504,9 @@ void CKernel::IPIHandler (unsigned nCore, unsigned nIPI)
 void CKernel::MainLoop (void)
 {
 	TStorageProgress *pProgress = [] (const char *pText) { s_pThis->m_Display.Status (pText); };
+#if RASPPI >= 5
+	Pi5CardPower ();
+#endif
 	if (!m_EMMC.Initialize () || !StorageInit (&m_EMMC, m_EMMC.GetSize (), pProgress))
 	{
 		Message ("Error / Fehler", "The SD card cannot be used.\nWrite the image again or try another card.\n\n"
@@ -476,9 +514,6 @@ void CKernel::MainLoop (void)
 		return;
 	}
 	m_LogBuffer.EnableFile ();
-	m_Logger.Write (From, LogNotice, "starting USB");
-	m_bUSB = strcmp (m_Options.GetAppOptionString ("usb", "on"), "off") != 0;	// off: for QEMU
-	if (m_bUSB && !m_USBHCI.Initialize ()) m_Logger.Write (From, LogError, "USB does not start");
 	m_Logger.Write (From, LogNotice, "starting the PC");
 	m_LogBuffer.Flush ();
 	ThreadsStart ();
@@ -487,10 +522,29 @@ void CKernel::MainLoop (void)
 	if (strcmp (m_Options.GetSoundDevice (), "none") != 0)
 		m_Audio.Init (&m_Interrupt);
 	ThreadsStartPC (StartPC);
+#if RASPPI >= 5
+	pidos_pi_speed = 2;
+	{	// what a core reads before its MMU is on must be in the memory itself. Cleaning by set
+		// and way, as Circle does, says nothing about the cache the Pi 5's four cores share.
+		extern unsigned char _end;
+		CleanDataCacheRange (MEM_KERNEL_START, (uintptr) &_end - MEM_KERNEL_START);
+	}
+#endif
 	if (!CMultiCoreSupport::Initialize ())
 	{
 		Message ("Error / Fehler", "The processor cores do not start.\nDie Prozessorkerne starten nicht.");
 		return;
+	}
+
+	// the devices take 2 to 4 seconds to come up, the PC does not wait for them
+	m_bUSB = strcmp (m_Options.GetAppOptionString ("usb", "on"), "off") != 0;	// off: for QEMU
+	if (m_bUSB)
+	{
+		m_Logger.Write (From, LogNotice, "starting USB");
+		CTimer::s_pWaitHandler = WhileUSBStarts;
+		if (!m_USBHCI.Initialize ()) m_Logger.Write (From, LogError, "USB does not start");
+		CTimer::s_pWaitHandler = nullptr;
+		m_Logger.Write (From, LogNotice, "USB is ready");
 	}
 
 	bool bMeasure = m_LogBuffer.HasFile ();		// without sys/log.txt nothing is measured
@@ -536,6 +590,9 @@ void CKernel::MainLoop (void)
 			// switched off before that, the next start goes back to Auto (CheckRate)
 			if (options.ratetest == 2 && !bAsked && s_bRunning && nSeconds >= 20) { bAsked = true; options.ratetest = 0; options_save (); }
 			m_CPUThrottle.Update ();
+#if RASPPI >= 5
+			Pi5Fan (m_CPUThrottle.GetTemperature ());
+#endif
 			if (!bMenu)
 			{
 				CString Speed;

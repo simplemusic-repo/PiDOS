@@ -75,6 +75,14 @@ static uint64_t level1[512] __attribute__((aligned(4096)));
 static uint32_t gone[1024];
 static int      gone_n, batch, came;
 static uint64_t tcr_set;
+static int
+this_core(void)                         /* its number: in the second byte on newer cores (Pi 5), bit 24 says so */
+{
+    uint64_t mpidr;
+
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    return (mpidr >> (mpidr & 1 << 24 ? 8 : 0)) & 0xff;
+}
 static int      pc_core = -1;          /* the only core that walks these tables (TCR.EPD1 on the others) */
 
 #define PTE_BASE (3ull | 0ull << 2 /* write-back */ | 3ull << 8 /* inner shareable */ | 1ull << 10 /* used */ \
@@ -98,11 +106,8 @@ sync_table(void)
 {
     if (batch) return;
     if (gone_n) {
-        uint64_t mpidr;
-
-        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
         __asm__ volatile("dsb ishst");
-        if ((int) (mpidr & 0xff) != pc_core) {             /* a device's thread: the PC's core has to hear it */
+        if (this_core() != pc_core) {             /* a device's thread: the PC's core has to hear it */
             for (int i = 0; i < gone_n; i++)
                 __asm__ volatile("tlbi vaae1is, %0" : : "r"((0xFFFFFFFF00000000ull >> 12 & 0xFFFFFFFFFFFull) | gone[i]));
             __asm__ volatile("dsb ish\n\tisb");
@@ -290,11 +295,8 @@ pidos_fast_abort(uintptr_t pc, uintptr_t address, uint64_t esr)
 void
 pidos_fast_core(void)
 {
-    uint64_t mpidr;
-
     if (!pidos_fast) return;
-    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-    pc_core = mpidr & 0xff;
+    pc_core = this_core();
     __asm__ volatile("msr ttbr1_el1, %0\n\tisb\n\tmsr tcr_el1, %1\n\tisb\n\ttlbi vmalle1\n\tdsb nsh\n\tisb" : : "r"((uintptr_t) level1), "r"(tcr_set));
 }
 #else

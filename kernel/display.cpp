@@ -80,15 +80,26 @@ bool CDisplayPC::Initialize (void)
 {
 	for (TPicture *&p : s_Picture) { p = (TPicture *) malloc (sizeof (TPicture)); p->w = p->h = 0; }
 	unsigned w = 1280, h = 720;
+#if RASPPI >= 5
+	m_pFrameBuffer = new CScreen;
+	if (!m_pFrameBuffer->Find ()) return false;
+	w = m_pFrameBuffer->SignalWidth ();
+	h = m_pFrameBuffer->SignalHeight ();
+#else
 	{
 		CBcmFrameBuffer Probe (0, 0, 32);	// 0: what the monitor runs at
 		if (Probe.GetWidth () && Probe.GetHeight ()) { w = Probe.GetWidth (); h = Probe.GetHeight (); }
 	}
+#endif
 	m_nWidth = w;
 	m_nHeight = h;
 	while (m_nWidth > 1920 || m_nHeight > 1200) { m_nWidth /= 2; m_nHeight /= 2; }	// the GPU does the rest
 	m_nWidth &= ~3u;
 	m_nHeight &= ~1u;
+#if RASPPI >= 5
+	m_nPages = 4;
+	if (!m_pFrameBuffer->Open (m_nWidth, m_nHeight, m_nPages)) return false;
+#else
 	// the GPU may have too little memory for this: then smaller
 	bool bOK = false;
 	for (unsigned nTry = 0; nTry < 9 && !bOK; nTry++)
@@ -109,6 +120,7 @@ bool CDisplayPC::Initialize (void)
 		m_pFrameBuffer = nullptr;
 	}
 	if (!bOK) return false;
+#endif
 	m_nSignalWidth = w;
 	m_nSignalHeight = h;
 	m_nBlocks = GetEDID (m_EDID);
@@ -144,13 +156,15 @@ u32 *CDisplayPC::CopyPicture (unsigned *pWidth, unsigned *pHeight) const
 	return pCopy;
 }
 
-// ---------------- the rate of the monitor while it runs (Pi 4) ----------------
+// ---------------- the rate of the monitor while it runs (Pi 4 and 5) ----------------
 
-#if RASPPI == 4
+#if RASPPI >= 4
 
 // The first HDMI socket; names as in Linux, vc4_regs.h and vc4_hdmi_regs.h. Its
 // registers must not be read while its clocks stand still: so only when the
 // picture unit is seen moving.
+#if RASPPI == 4
+#define HAVE_LINE	true
 #define HVS_DISPSTAT1	(ARM_IO_BASE + 0x400058)	// bits 0-11: the line
 #define PV_HORZB	(ARM_IO_BASE + 0x20A010)	// front gap, width; both in clocks
 #define HDMI_HORZA	(ARM_IO_BASE + 0xF007E4)	// front gap 16-28, width 0-12
@@ -158,10 +172,22 @@ u32 *CDisplayPC::CopyPicture (unsigned *pWidth, unsigned *pHeight) const
 #define HDMI_PKT_CONFIG	(ARM_IO_BASE + 0xF007BC)
 #define HDMI_PKT_STATUS	(ARM_IO_BASE + 0xF007C4)
 #define HDMI_AVI	(ARM_IO_BASE + 0xF01B48)	// which TV mode it is
+#else				// the same registers in other places, of the output that is in use
+static u64 s_nLineReg, s_nValve, s_nHDMI, s_nPackets;
+#define HAVE_LINE	(s_nLineReg != 0)
+#define HVS_DISPSTAT1	(s_nLineReg)
+#define PV_HORZB	(s_nValve + 0x10)
+#define HDMI_HORZA	(s_nHDMI + 0xEC)
+#define HDMI_HORZB	(s_nHDMI + 0xF0)
+#define HDMI_PKT_CONFIG	(s_nHDMI + 0xC4)
+#define HDMI_PKT_STATUS	(s_nHDMI + 0xCC)
+#define HDMI_AVI	(s_nPackets + 2 * 0x24)
+#endif
 
 // in thousandths of Hz, over some pictures; 0: there is no picture
 static unsigned MeasureRate (unsigned nPictures)
 {
+	if (!HAVE_LINE) return 0;
 	u64 nStart = CTimer::GetClockTicks64 (), nFirst = 0;
 	u32 nLast = read32 (HVS_DISPSTAT1) & 0xFFF;
 	for (unsigned n = 0;;)
@@ -205,6 +231,12 @@ void CDisplayPC::Flipped (void)
 void CDisplayPC::Measure (void)
 {
 	if (m_nBaseRate) return;
+#if RASPPI >= 5
+	s_nLineReg = m_pFrameBuffer->LineReg ();
+	s_nValve = m_pFrameBuffer->ValveReg ();
+	s_nHDMI = m_pFrameBuffer->HDMIReg ();
+	s_nPackets = m_pFrameBuffer->PacketReg ();
+#endif
 	m_nBaseRate = MeasureRate (12);
 	if (!m_nBaseRate) { m_nBaseRate = 1; CLogger::Get ()->Write ("display", LogNotice, "rate not measured"); }
 	CLogger::Get ()->Write ("display", LogNotice, "monitor at %u.%03u Hz", m_nBaseRate / 1000, m_nBaseRate % 1000);
@@ -291,6 +323,13 @@ bool CDisplayPC::CanShow (unsigned nRate) const
 
 static unsigned s_nMapW;
 
+void CDisplayPC::Written (unsigned y0, unsigned y1)
+{
+#if RASPPI >= 5
+	for (unsigned i = 0; i < m_nPages; i++) m_pFrameBuffer->Written (i, y0, y1);
+#endif
+}
+
 // The PC always made a 4:3 picture. Many 4:3 and 5:4 monitors get a 16:9 signal
 // and squeeze it on their glass (or the other way round): so count in the form
 // of the glass, not in pixels.
@@ -315,6 +354,7 @@ void CDisplayPC::SetShape (unsigned nShape, unsigned nBorder)
 	m_nPicWidth &= ~3u;
 	s_nMapW = 0;
 	memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
+	Written (0, m_nHeight);
 	CLogger::Get ()->Write ("display", LogNotice, "form %u:%u, picture %ux%u", pw, ph, m_nPicWidth, m_nPicHeight);
 	if (m_bSplash) Splash ();
 	else Redraw ();
@@ -448,7 +488,11 @@ void CDisplayPC::Hold (bool bHold)
 {
 	if (bHold == m_bHold) return;
 	m_bHold = bHold;
-	if (bHold && !m_bSplash) memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
+	if (bHold && !m_bSplash)
+	{
+		memset ((void *) (uintptr) m_pFrameBuffer->GetBuffer (), 0, (size_t) m_pFrameBuffer->GetPitch () * m_nHeight * m_nPages);
+		Written (0, m_nHeight);
+	}
 	else Redraw ();
 }
 
@@ -524,6 +568,8 @@ void CDisplayPC::Blink (void)
 	if (!m_bSplash || m_nBlink++ % 35) return;
 	for (unsigned i = 0; i < 3; i++)		// as drawn at 960 x 720: 428 + i * 44, 640, 16 x 16, at 40 % (scripts/gen-splash.py)
 		FillSplash (459 + i * 18, 472, 6, 6, m_nBlink / 35 % 3 == i ? 0xFFC24A : 0x3A4458);
+	unsigned y = (m_nHeight - m_nPicHeight) / 2;
+	Written (y + 472 * m_nPicHeight / SPLASH_H, y + 478 * m_nPicHeight / SPLASH_H);
 }
 
 void CDisplayPC::Status (const char *pText)
@@ -540,6 +586,8 @@ void CDisplayPC::Status (const char *pText)
 				FillSplash ((SPLASH_W - nColumns * 8) / 2 + c * 8 + b, 500 + r, 1, 1,
 					    pidos_font[ucChar * 16 + r] & 0x80 >> b ? 0xA8B4CC : 0);
 	}
+	unsigned y = (m_nHeight - m_nPicHeight) / 2;
+	Written (y + 500 * m_nPicHeight / SPLASH_H, y + 516 * m_nPicHeight / SPLASH_H);
 }
 
 // 80 x 25 characters, Circle's 8x16 font (Latin-1), UTF-8 umlauts

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch compiler, Circle and the Pi firmware (pinned) into work/ and build
-# Circle for the Pi 3 and the Pi 4/400. Re-running skips what is there.
+# Circle for the Pi 3, the Pi 4/400 and the Pi 5/500. Re-running skips what is there.
 # Needs: git, curl, make, python3, mtools, parted on an x86_64 Linux host.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
@@ -13,7 +13,7 @@ if [[ ! -x $TOOLCHAIN/bin/aarch64-none-elf-gcc ]]; then
 		| tar xz -C "$WORK/toolchain"
 fi
 
-for r in 3 4; do
+for r in 3 4 5; do
 	C=$WORK/circle$r
 	if [[ ! -d $C ]]; then
 		git clone -q https://github.com/rsta2/circle.git "$C.tmp"
@@ -61,7 +61,7 @@ if [[ ! -f $WORK/bios/vgabios.bin ]]; then
 	truncate -s 65536 "$WORK/bios/vgabios.bin"
 fi
 
-if [[ ! -f $WORK/firmware/start4.elf ]]; then
+if [[ ! -f $WORK/firmware/start4.elf || ! -f $WORK/firmware/bcm2712-rpi-500.dtb ]]; then
 	rm -rf "$WORK/fwrepo"
 	git init -q "$WORK/fwrepo"
 	git -C "$WORK/fwrepo" remote add origin https://github.com/raspberrypi/firmware.git
@@ -69,11 +69,12 @@ if [[ ! -f $WORK/firmware/start4.elf ]]; then
 	printf '%s\n' boot/bootcode.bin boot/start.elf boot/fixup.dat boot/start4.elf boot/fixup4.dat \
 		boot/LICENCE.broadcom boot/COPYING.linux boot/bcm2710-rpi-zero-2-w.dtb \
 		boot/bcm2711-rpi-4-b.dtb boot/bcm2711-rpi-400.dtb boot/bcm2711-rpi-cm4.dtb \
+		boot/bcm2712-rpi-5-b.dtb boot/bcm2712d0-rpi-5-b.dtb boot/bcm2712-rpi-500.dtb boot/overlays/bcm2712d0.dtbo \
 		> "$WORK/fwrepo/.git/info/sparse-checkout"
 	git -C "$WORK/fwrepo" fetch -q --depth 1 --filter=blob:none origin "$FW_REV"
 	git -C "$WORK/fwrepo" checkout -q FETCH_HEAD
 	mkdir -p "$WORK/firmware"
-	cp "$WORK/fwrepo/boot/"*.* "$WORK/firmware/"
+	cp "$WORK/fwrepo/boot/"*.* "$WORK/fwrepo/boot/overlays/"*.dtbo "$WORK/firmware/"
 	rm -rf "$WORK/fwrepo"
 fi
 echo "setup done"

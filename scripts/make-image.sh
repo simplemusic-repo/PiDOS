@@ -5,7 +5,8 @@ set -euo pipefail
 . "$(dirname "$0")/env.sh"
 NAME=PiDOS${VERSION}
 OUT=$WORK/out; IMG=$OUT/$NAME.img; FW=$WORK/firmware
-for k in "$WORK"/build/rpi4/kernel8-rpi4.img; do	# no old kernel under a new name
+KERNELS="$WORK/build/rpi4/kernel8-rpi4.img $WORK/build/rpi5/kernel_2712.img"
+for k in $KERNELS; do	# no old kernel under a new name
 	grep -qa "PiDOS $VERSION" "$k" || { echo "$k is not $VERSION: build it first" >&2; exit 1; }
 done
 python3 "$PD_ROOT/scripts/check-default.py"
@@ -16,7 +17,16 @@ P="$IMG@@1M"
 mformat -i "$P" -F -v PIDOSBOOT ::
 mcopy -i "$P" "$FW"/{start4.elf,fixup4.dat,LICENCE.broadcom,COPYING.linux} "$FW"/bcm2711*.dtb ::
 mcopy -i "$P" "$PD_ROOT"/image/{config.txt,hdmi.txt,cmdline.txt,README.txt} ::
-[[ -f $WORK/build/rpi4/kernel8-rpi4.img ]] && mcopy -i "$P" "$WORK/build/rpi4/kernel8-rpi4.img" ::
+mcopy -i "$P" $KERNELS ::
+# Pi 5 / 500: the firmware hands its picture over (/chosen/framebuffer) only if the tree's
+# own node for it is off. Without that PiDOS asks the mailbox.
+T=$(mktemp -d); mmd -i "$P" ::overlays
+for d in bcm2712-rpi-5-b bcm2712d0-rpi-5-b bcm2712-rpi-500; do
+	cp "$FW/$d.dtb" "$T/"
+	fdtput -t s "$T/$d.dtb" "$(fdtget -t s "$T/$d.dtb" /__symbols__ fb)" status disabled
+	mcopy -i "$P" "$T/$d.dtb" ::
+done
+mcopy -i "$P" "$FW/bcm2712d0.dtbo" ::overlays/; rm -rf "$T"
 for d in data data/fdd data/hdd data/cd data/sys data/sys/bt data/sys/wlan data/scr data/roms data/roms/pidos data/roms/video data/roms/video/bochs; do mmd -i "$P" ::$d; done
 mcopy -i "$P" "$PD_ROOT/image/pidos.cfg" "$PD_ROOT/image/README.txt" ::data/
 mcopy -i "$P" "$PD_ROOT"/image/bt/* ::data/sys/bt/

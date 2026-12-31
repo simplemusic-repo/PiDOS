@@ -1,0 +1,13 @@
+diff --git a/src/boot.c b/src/boot.c
+index 5c37daf..795c3de 100644
+--- a/src/boot.c
++++ b/src/boot.c
+@@ -680,7 +680,7 @@ get_keystroke(int msec)
+  * Boot menu and BCV execution
+  ****************************************************************/
+ 
+-#define DEFAULT_BOOTMENU_WAIT 2500
++#define DEFAULT_BOOTMENU_WAIT 1500
+ 
+ static const char menuchars[] = {
+     '1', '2', '3', '4', '5', '6', '7', '8', '9',

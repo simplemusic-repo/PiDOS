@@ -1,0 +1,28 @@
+diff --git a/lib/sound/hdmisoundbasedevice.cpp b/lib/sound/hdmisoundbasedevice.cpp
+index 2f73a43d..ec82acab 100644
+--- a/lib/sound/hdmisoundbasedevice.cpp
++++ b/lib/sound/hdmisoundbasedevice.cpp
+@@ -233,9 +233,23 @@ boolean CHDMISoundBaseDevice::Start (void)
+ #else
+ 		// TODO? manage clocks for RASPPI >= 4
+ 		m_ulAudioClockRate = 108000000UL;
++#if RASPPI >= 5
++		// the clock of the picture itself: the firmware may have set up any
++		// signal, 4K with 594 MHz included. It counts for the number shown in
++		// the CTS registers only, the hardware measures CTS by itself.
++		CBcmPropertyTags PixelTags;
++		TPropertyTagClockRate PixelRate;
++		PixelRate.nClockId = 9;
++		if (   PixelTags.GetTag (PROPTAG_GET_CLOCK_RATE_MEASURED, &PixelRate, sizeof PixelRate, 4)
++		    && 25000000 <= PixelRate.nRate && PixelRate.nRate <= 600000000)
++			m_ulPixelClockRate = PixelRate.nRate;
++		else
++			m_ulPixelClockRate = 148500000UL;
++#else
+ 		m_ulPixelClockRate = CMachineInfo::Get ()->GetClockRate (CLOCK_ID_PIXEL_BVB);
+ 		assert (m_ulPixelClockRate <= 340000000UL);
+ #endif
++#endif
+ 
+ #ifdef HDMI_DEBUG
+ 		CLogger::Get ()->Write (From, LogDebug, "HDMI clock rate is %lu Hz",

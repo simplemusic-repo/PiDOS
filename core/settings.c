@@ -62,14 +62,18 @@ device_of(int row)
     }
 }
 
+int pidos_pi_speed = 1;         /* so many times a Pi 400; the kernel says 2 on a Pi 5, not measured, on the safe side */
+
 /* Whether a Pi 400 can run it at full speed; what it can not is offered with a remark. A 486 does less per cycle than a
    Pentium, so it may have a higher clock. Measured with Doom and Quake. */
 static int
 fits(const CPU *c)
 {
-    if (!(c->cpu_flags & CPU_SUPPORTS_DYNAREC)) return c->rspeed <= 17 * 1000000;       /* only interpreted */
-    if (c->cpu_type < CPU_WINCHIP) return c->rspeed <= 101 * 1000000;
-    return c->rspeed <= 76 * 1000000;
+    uint32_t mhz = 1000000 * pidos_pi_speed;
+
+    if (!(c->cpu_flags & CPU_SUPPORTS_DYNAREC)) return c->rspeed <= 17 * mhz;       /* only interpreted */
+    if (c->cpu_type < CPU_WINCHIP) return c->rspeed <= 101 * mhz;
+    return c->rspeed <= 76 * mhz;
 }
 
 static int

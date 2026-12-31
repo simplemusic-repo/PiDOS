@@ -1,0 +1,2 @@
+# config.txt of v0.47: adds the Pi 5 / 500 and the quick start; a Pi 4 / 400 runs with the one before as well
+9306ae93dddf2e92e84eb6c909bc56055c9de2ba0a8865f7a521fc737942a411  config.txt
