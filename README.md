@@ -244,7 +244,8 @@ The same image and the same update also start a **Pi 3B and 3B+** (1 GB of memor
 only 512 MB, that is too little: PiDOS says so and stops.
 
 **Do not expect too much of it.** A Pi 3 is roughly a third as fast as a Pi 400 (an estimate, not measured). DOS programs
-and older games should be fine, and Doom is playable on a 3B+ with the details turned down: 40 pictures a second in full screen (Doom benchmark). Quake with the Voodoo
+and older games should be fine, and Doom is playable on a 3B+ with the details turned down. In full screen the Doom
+benchmark shows 40 pictures a second with low details and 19.7 with high details. Quake with the Voodoo
 starts and runs there, but too slowly to play: roughly 6 to 10 pictures a second (counted in a video). Turbo 2 (*as fast as it goes*) is the right setting, as it is from the start.
 
 Different from the Pi 4 / 400:
