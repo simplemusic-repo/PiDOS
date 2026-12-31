@@ -7,7 +7,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.47-2b6cb0" alt="v0.47"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.48-2b6cb0" alt="v0.48"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/Raspberry%20Pi-5%20%2F%20500%20beta-e0912f" alt="Raspberry Pi 5 / 500: beta">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
@@ -19,9 +19,10 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.47). For trying out, not yet for daily use.
+> Early stage of development (v0.48). For trying out, not yet for daily use.
 
-> **Raspberry Pi 5 and 500: beta.** New in v0.47 and not tried on a real one yet: I do not own either.
+> **Raspberry Pi 5 and 500: beta.** New, and not running on a real one yet as far as I know: I do not own either.
+> With v0.47, cards that had only been updated did not start there. v0.48 should change that.
 > If you have one, please tell me in an [issue](https://github.com/simplemusic-repo/PiDOS/issues) whether it
 > starts and what works, see [Pi 5 / 500](#raspberry-pi-5--500-beta).
 
@@ -217,8 +218,9 @@ PIDOS with the file `data/pidos.cfg` of PIDOSBOOT.
 
 ## Raspberry Pi 5 / 500 (beta)
 
-The same image starts on a Pi 4, 400, 5 and 500, each with its own kernel. A Pi 5 / 500 needs the full
-image once; from then on the updates carry its kernel, too.
+The same image starts on a Pi 4, 400, 5 and 500, each with its own kernel. From v0.48 on
+a card that has only been updated is meant to run on both, too: the update carries what a Pi 5 / 500 needs,
+and PiDOS adds the missing lines to `config.txt` at its first start (the file before stays as `config.old`).
 
 Built in: picture (also on a 4K monitor), USB, sound over HDMI and USB, SD card, WLAN, Bluetooth, and the
 fan on the socket of the Pi 5. The parts for the Pi 500 come from [Pi4000](https://github.com/simplemusic-repo/Pi4000),
@@ -257,16 +259,19 @@ After the first start the card has a drive **PIDOS**:
 
 ## Log
 
-The log is off, and then nothing is measured either. To switch it on, create an empty file `log.txt` in the
-folder `sys` of the drive PIDOS and start again; to switch it off, delete the file.
+The log is off, and then nothing is measured either. To switch it on: menu (Ctrl+Esc), System,
+*Log file*. It is then `sys/log.txt` on the drive PIDOS and stays on after a restart, too. Switched off, the
+file is called `sys/log-old.txt`.
+
+Without the menu: create an empty file `log.txt` in the folder `sys` of the drive PIDOS and start again; to
+switch it off, delete the file.
 
 PiDOS then writes into it what happens at the start, and while it runs every 10 seconds the speed, the
 clock, the Voodoo, the program running and the places where the cores spend their time. Every start begins
 the file anew. It can also be fetched over the network and in the browser. `tools/profile.py` shows the names
 of the places.
 
-**Problems?** Create the empty file `sys/log.txt` on the drive PIDOS, start again, reproduce the problem and
-post that file in an [issue](https://github.com/simplemusic-repo/PiDOS/issues).
+**Problems?** Switch the log on, restart the Pi, reproduce the problem and post the file `sys/log.txt` in an [issue](https://github.com/simplemusic-repo/PiDOS/issues).
 
 ## Building
 

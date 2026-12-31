@@ -28,7 +28,9 @@ static void Tick (void)
 
 void ProfileStart (void)
 {
-	CTimer::Get ()->RegisterPeriodicHandler (Tick);
+	static bool s_bRegistered;
+	if (!s_bRegistered) CTimer::Get ()->RegisterPeriodicHandler (Tick);
+	s_bRegistered = true;
 	s_bOn = true;
 }
 

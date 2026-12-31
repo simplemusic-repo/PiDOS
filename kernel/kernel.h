@@ -51,6 +51,9 @@ public:
 
 	static void StartPC (void *);		// core 1
 
+	void SetLog (bool bOn) { m_LogBuffer.SetFile (bOn); }
+	bool HasLog (void) const { return m_LogBuffer.HasFile (); }
+
 private:
 	void DrawMenu (void);
 	void CheckRate (void);

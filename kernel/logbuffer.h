@@ -18,6 +18,7 @@ public:
 	int Write (const void *pBuffer, size_t nCount) override;
 
 	bool HasFile (void) const { return m_bFile; }
+	void SetFile (bool bOn);	// from the menu: makes sys/log.txt, or renames it to log-old.txt
 	void EnableFile (void);		// call after mounting; looks for sys/log.txt
 	// the end of the log as lines of 74 characters, for the screen
 	void GetTail (char *pText, unsigned nSize, unsigned nLines);

@@ -211,9 +211,9 @@ static void mb_write(void *o, hwaddr a, uint64_t v, unsigned n)
         case 0x0003000a: b[1] = 85000; break;
         case 0x00030020: memset(b, 0, sizeof b); break;          /* EDID: all zero, as seen */
         case 0x00040013: b[0] = 1; break;
-        case 0x00040003: b[0] = fb_w; b[1] = fb_h; break;
+        case 0x00040003: if (getenv("PI5_NOPIC")) { b[0] = b[1] = 0; break; } b[0] = fb_w; b[1] = fb_h; break;
         case 0x00048003: case 0x00048004: case 0x00048005: case 0x00048009: break;
-        case 0x00040001: if (no_fb) { b[0] = FB_AT; b[1] = fb_w * fb_h * fb_bytes; } else b[0] = b[1] = 0; break;
+        case 0x00040001: if (no_fb && !getenv("PI5_NOPIC")) { b[0] = FB_AT; b[1] = fb_w * fb_h * fb_bytes; } else b[0] = b[1] = 0; break;
         case 0x00040008: b[0] = fb_w * fb_bytes; break;
         case 0x00060001: b[0] = 0x7f5; break;
         default: qemu_log_mask(LOG_UNIMP, "mailbox: tag %08x\n", tag); ok = tag == 0x00038002 || tag == 0x00048013;

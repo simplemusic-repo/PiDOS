@@ -28,10 +28,10 @@ net/update.o: $(SRC)/../VERSION
 NETOUT	= bm_net_service bm_net_ip bm_wlan_cfg_on bm_wlan_cfg_set_on bm_wlan_cfg_saved bm_wlan_cfg_save bm_wlan_state bm_wlan_scanning \
 	  bm_wlan_count bm_wlan_net bm_wlan_error bm_wlan_ssid bm_wlan_request_scan bm_wlan_request_join bm_net_smb_password \
 	  bm_net_set_smb_password net_files_idle pidos_unix bm_wlan_request_join_saved bm_wlan_sign_off bm_wlan_turning_on \
-	  bm_aes128_key bm_aes128_enc bm_upd_service bm_upd_state bm_upd_busy bm_upd_percent bm_upd_error bm_upd_version \
+	  bm_aes128_key bm_aes128_enc bm_upd_service bfat_mount bfat_swap bm_upd_state bm_upd_busy bm_upd_percent bm_upd_error bm_upd_version \
 	  bm_upd_previous bm_upd_settings_lost bm_upd_line bm_upd_ask_check bm_upd_ask_start bm_upd_ask_back bm_upd_ask_restart
-net.o: $(NETOBJ)
-	$(LD) -r -o net/all.o $^
+net.o: $(NETOBJ) $(SRC)/Makefile
+	$(LD) -r -o net/all.o $(NETOBJ)
 	$(PREFIX)objcopy $(NETOUT:%=--keep-global-symbol=%) net/all.o $@
 net/%.o: $(SRC)/net/%.c $(wildcard $(SRC)/net/*.h) $(wildcard $(SRC)/net/port/*.h) $(SRC)/btport.h
 	@mkdir -p $(dir $@)

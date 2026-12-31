@@ -18,7 +18,8 @@
 # replaced. If they differ from the base, there is no package: that release needs the
 # full image, and the menu says so. Afterwards --new-base.
 # Unless scripts/update-base/config-ok.txt lists the new config.txt: then a card with the
-# old one runs with the new version too, and only a new card gets the new config.txt.
+# old one runs with the new version too. What is missing in it, the kernel adds at its
+# first start (kernel/bootconfig.h).
 #
 # If the settings are useless after a version: SETTINGS_RESET=1 here, and this line in
 # releases/vX.XX.md: <!-- pidos-update: settings=reset -->
@@ -40,7 +41,7 @@ V=${VERSION#v}; FROM=$(cat "$BASE/from.txt"); PKG=$OUT/PiDOS$VERSION-update.zip;
 for f in $OWN; do
 	if ! cmp -s "$W/new/$f" "$BASE/$f"; then
 		if grep -q "^$(sha256sum "$W/new/$f" | cut -d' ' -f1)  $f\b" "$BASE/config-ok.txt" 2>/dev/null; then
-			echo "$f is new, the old one is fine too (config-ok.txt)"; continue
+			echo "$f is new, the kernel completes the old one (config-ok.txt)"; continue
 		fi
 		diff -u "$BASE/$f" "$W/new/$f" || true
 		echo "make-update: $f differs from v$FROM: NO update package, this release needs the full image; then --new-base"; exit 0
@@ -55,7 +56,6 @@ done
 while IFS= read -r -d '' f; do
 	case " $OWN $KERNELS " in *" $f "*) continue;; esac
 	grep -qxF "$(sha256sum "$W/new/$f" | cut -d' ' -f1)  $f" "$BASE/files.txt" && continue
-	case $f in bcm2712*|overlays/*) continue;; esac		# a Pi 5 needs config.txt too: the full image once
 	mkdir -p "$B/$(dirname "$f")"; cp "$W/new/$f" "$B/$f"; echo "changed: $f"
 done < <(cd "$W/new" && find . -type f -printf '%P\0' | sort -z)
 for d in roms/pidos roms/video/bochs sys/bt sys/wlan; do mkdir -p "$D/$d"; cp "$W/new/data/$d"/* "$D/$d/"; done

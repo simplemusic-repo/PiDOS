@@ -6,6 +6,7 @@
 #include <fatfs/ff.h>
 
 #define LOG_FILE	"SD:/sys/log.txt"
+#define LOG_OLD		"SD:/sys/log-old.txt"
 
 CLogBuffer::CLogBuffer (CDevice *pSerial)
 :	m_pSerial (pSerial),
@@ -36,6 +37,26 @@ void CLogBuffer::EnableFile (void)
 	if (!m_bFile) return;
 	FIL File;
 	if (f_open (&File, LOG_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) f_close (&File);
+	Flush ();
+}
+
+void CLogBuffer::SetFile (bool bOn)
+{
+	if (bOn == m_bFile) return;
+	if (!bOn)
+	{
+		Flush ();
+		f_unlink (LOG_OLD);
+		if (f_rename (LOG_FILE, LOG_OLD) != FR_OK) f_unlink (LOG_FILE);
+		FILINFO Info;
+		m_bFile = f_stat (LOG_FILE, &Info) == FR_OK;
+		return;
+	}
+	FIL File;
+	if (f_open (&File, LOG_FILE, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return;
+	if (f_close (&File) != FR_OK) return;
+	m_nWritten = 0;			// from the start of the Pi on, as far as it is still in memory
+	m_bFile = true;
 	Flush ();
 }
 

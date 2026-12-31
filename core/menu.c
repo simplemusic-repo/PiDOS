@@ -238,7 +238,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DISKS, A_FLOPPIES, A_MOUSE, A_PAD, A_NET, A_MEN
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
        R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADF0, R_PADFLAST = R_PADF0 + PADFN_COUNT - 1, R_PADRATE, R_PADHELD, R_GPIOJOY,
-       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY, R_UPDATE, R_BEFORE };
+       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY, R_UPDATE, R_BEFORE, R_LOG };
 static int  rows[40], nrows, rtop;
 static char message[100];
 
@@ -251,7 +251,7 @@ build_rows(void)
     static const int hd[]    = { R_DISK, R_DISK + 1, R_DISK + 2, R_NEWDIR, R_NEWDISK, -1 };
     static const int fd[]    = { SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, R_NEWFLOPPY, SET_CD, R_MEDIA + 2, -1 };
     static const int mou[]   = { SET_MOUSE, R_OPTS + SET_MOUSE, R_MOUSE, -1 };
-    static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, R_UPDATE, R_BEFORE, -1 };
+    static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, R_UPDATE, R_BEFORE, R_LOG, -1 };
     static int       pad[40];
     static const int net[]   = { R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, -1 };
     static const int *const all[] = { pc, video, sound, hd, fd, mou, pad, net, men };
@@ -321,6 +321,7 @@ row_label(int r)
         case R_LANG:      return T("Sprache", "Language");
         case R_UPDATE:    return "Update";
         case R_BEFORE:    return T("Version davor", "Version before");
+        case R_LOG:       return T("Log-Datei", "Log file");
         case R_KEYS:      return T("Tasten Strg+Esc usw.", "Keys Ctrl+Esc etc.");
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
@@ -419,6 +420,7 @@ row_value(int r)
         case R_LANG:  return options.language ? "English" : "Deutsch";
         case R_KEYS:  return onoff(options.hotkeys);
         case R_SPEED: return onoff(options.speed);
+        case R_LOG:   return onoff(menu_log());
         case R_FOLLOW: return onoff(options.follow);
         case R_WLAN:  return onoff(bm_wlan_cfg_on());
         case R_NETNAME: {
@@ -789,6 +791,14 @@ change(int r, int d)
         case R_LANG:  options.language ^= 1; break;
         case R_KEYS:  options.hotkeys ^= 1; break;
         case R_SPEED: options.speed ^= 1; break;
+        case R_LOG: {
+            int on = !menu_log();
+            menu_action(ACT_LOG);
+            snprintf(message, sizeof message, "%s", menu_log() != on ? T("Das geht nicht: Die Karte lässt sich nicht beschreiben.", "Not possible: the card cannot be written.")
+                     : on ? T("Ab jetzt steht alles in sys/log.txt auf PIDOS.", "From now on everything is in sys/log.txt on PIDOS.")
+                     : T("Aus. Das Log ist jetzt sys/log-old.txt auf PIDOS.", "Off. The log is now sys/log-old.txt on PIDOS."));
+            break;
+        }
         case R_WLAN:  bm_wlan_cfg_set_on(!bm_wlan_cfg_on()); break;
         case R_BT:    options.bluetooth ^= 1; build_rows(); break;
         case R_GPIOJOY: options.gpiojoy = wrap(options.gpiojoy + d, 3); break;

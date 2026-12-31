@@ -53,6 +53,7 @@ void pidos_picture(const uint32_t *p, unsigned pitch, unsigned w, unsigned h)
 static void key_to_pc(int d, unsigned k) { if (!menu_key(d, k)) keyboard_input(d, k); }
 void menu_action(int a) { printf("[action %d]\n", a); }
 int menu_rates(void) { return 0x1A; }
+int menu_log(void) { return 0; }
 const char *menu_sound(void) { return "Monitor nimmt keinen Ton an"; }
 void menu_info(char *t, unsigned n) { snprintf(t, n, "Raspberry Pi 400   1800 MHz   48 C   PC %d %%", pidos_core_speed()); }
 /* a text on the screen, in the memory of a VGA in text mode */

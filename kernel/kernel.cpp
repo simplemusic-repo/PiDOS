@@ -87,6 +87,11 @@ boolean CKernel::Initialize (void)
 	if (!m_Display.Initialize ())
 	{
 		m_Logger.Write (From, LogError, "no screen");
+#if RASPPI >= 5
+		// a card that has only been updated: the picture may need what is missing in config.txt
+		Pi5CardPower ();
+		if (m_EMMC.Initialize () && StorageInit (&m_EMMC, m_EMMC.GetSize (), nullptr) && StorageConfig ()) { StorageClose (); reboot (); }
+#endif
 		m_ActLED.Blink (1000);
 		return FALSE;
 	}
@@ -472,10 +477,12 @@ void CKernel::PowerOff (void)
 extern "C" void menu_info (char *pText, unsigned nSize) { CKernel::Get ()->Info (pText, nSize); }
 extern "C" int pidos_pi_speed;			// core/settings.c
 extern "C" int menu_rates (void) { return CKernel::Get ()->Rates (); }
+extern "C" int menu_log (void) { return CKernel::Get ()->HasLog (); }
 extern "C" const char *menu_sound (void) { return CKernel::Get ()->Audio ().State (options.language); }
 extern "C" void menu_action (int nAction)
 {
 	if (nAction == ACT_TONE) { CKernel::Get ()->Audio ().TestTone (); return; }
+	if (nAction == ACT_LOG) { CKernel::Get ()->SetLog (!menu_log ()); return; }
 	if (nAction == ACT_RATE) { options.monitor = CKernel::Get ()->Display ().MonitorId (); options_save (); CKernel::Get ()->SetRate (); }
 	if (nAction == ACT_RESTART_PI || nAction == ACT_RATE) CKernel::Get ()->RestartPi ();
 	else CKernel::Get ()->PowerOff ();
@@ -514,6 +521,14 @@ void CKernel::MainLoop (void)
 		return;
 	}
 	m_LogBuffer.EnableFile ();
+	if (StorageConfig ())
+	{
+#if RASPPI >= 5
+		// the firmware has started us without these lines: once more, with them
+		m_Logger.Write (From, LogNotice, "starting again with the new config.txt");
+		RestartPi ();
+#endif
+	}
 	m_Logger.Write (From, LogNotice, "starting the PC");
 	m_LogBuffer.Flush ();
 	ThreadsStart ();
@@ -547,9 +562,7 @@ void CKernel::MainLoop (void)
 		m_Logger.Write (From, LogNotice, "USB is ready");
 	}
 
-	bool bMeasure = m_LogBuffer.HasFile ();		// without sys/log.txt nothing is measured
-	pidos_measure = bMeasure;
-	if (bMeasure) ProfileStart ();
+	bool bMeasure = false;				// without sys/log.txt nothing is measured
 	unsigned nLast = m_Timer.GetTicks (), nSeconds = 0;
 	bool bBluetooth = strcmp (m_Options.GetAppOptionString ("bluetooth", "on"), "off") != 0;
 	bool bWLAN = strcmp (m_Options.GetAppOptionString ("wlan", "on"), "off") != 0;
@@ -619,5 +632,6 @@ void CKernel::MainLoop (void)
 			m_LogBuffer.Flush ();
 			if (bMeasure && !m_LogBuffer.HasFile ()) { bMeasure = false; pidos_measure = 0; ProfileStop (); }
 		}
+		if (!bMeasure && m_LogBuffer.HasFile ()) { bMeasure = true; pidos_measure = 1; ProfileStart (); }	// the menu can switch it on
 	}
 }

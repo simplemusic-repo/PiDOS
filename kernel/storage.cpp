@@ -2,6 +2,10 @@
 // storage.cpp
 //
 #include "storage.h"
+#include "bootconfig.h"
+extern "C" {
+#include "net/bootfat.h"
+}
 #include <circle/logger.h>
 #include <circle/string.h>
 #include <circle/util.h>
@@ -206,6 +210,39 @@ bool StorageHDMI (const char *pText)
 		bResult =    StorageSave ("SD2:/hdmi.txt", pText, nText)
 			  && StorageLoad ("SD2:/hdmi.txt", Have, sizeof Have) == (int) nText && memcmp (Have, pText, nText) == 0;
 		CLogger::Get ()->Write (From, bResult ? LogNotice : LogError, "hdmi.txt %s", bResult ? "written" : "NOT written");
+	}
+	f_mount (0, "SD2:", 0);
+	return bResult;
+}
+
+// The new text goes into a file of its own and is read back. Then the two files change their
+// contents with one sector (bfat_swap), so the Pi starts even if the power goes. The old
+// text stays as config.old.
+bool StorageConfig (void)
+{
+	static char Text[8192], Check[8192];
+	if (!StorageMountBoot ()) return false;
+	int n = StorageLoad ("SD2:/config.txt", Text, sizeof Text - 1);
+	bool bResult = false;
+	if (n > 0)
+	{
+		Text[n] = 0;
+		int nTodo = strlen (Text) == (size_t) n ? config_complete (Text, sizeof Text) : -1;
+		unsigned nText = strlen (Text);
+		if (nTodo < 0) CLogger::Get ()->Write (From, LogWarning, "config.txt: not ours, left alone");
+		if (nTodo > 0)
+		{
+			bResult =    StorageSave ("SD2:/config.new", Text, nText)
+				  && StorageLoad ("SD2:/config.new", Check, sizeof Check) == (int) nText && memcmp (Check, Text, nText) == 0;
+			f_mount (0, "SD2:", 0);
+			bResult = bResult && bfat_mount (1) == 0 && bfat_swap ("config.txt", "config.new") == 0;
+			if (StorageMountBoot ())
+			{
+				bResult = bResult && StorageLoad ("SD2:/config.txt", Check, sizeof Check) == (int) nText && memcmp (Check, Text, nText) == 0;
+				if (bResult) { f_unlink ("SD2:/config.old"); f_rename ("SD2:/config.new", "SD2:/config.old"); }
+			}
+			CLogger::Get ()->Write (From, bResult ? LogNotice : LogError, "config.txt %s", bResult ? "completed for the Pi 5 / 500 and the quick start" : "NOT completed");
+		}
 	}
 	f_mount (0, "SD2:", 0);
 	return bResult;

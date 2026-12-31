@@ -46,9 +46,10 @@ void menu_draw(uint32_t *pixels);       /* MENU_W x MENU_H_, 0xRRGGBB */
 int  menu_dirty(void);                  /* something to draw? */
 
 /* the host gives */
-enum { ACT_RESTART_PI, ACT_POWER_OFF, ACT_TONE, ACT_RATE };     /* RATE: writes options.rate for the firmware, restarts the Pi */
+enum { ACT_RESTART_PI, ACT_POWER_OFF, ACT_TONE, ACT_RATE, ACT_LOG };     /* RATE: writes options.rate for the firmware, restarts the Pi */
 void menu_action(int action);
 void menu_info(char *text, unsigned size);      /* one line about the Pi */
+int  menu_log(void);                            /* is sys/log.txt being written? ACT_LOG changes it */
 int  menu_rates(void);                          /* bit n: the monitor says it can do RATE_ n; bit n + 8: one may try */
 void menu_ask_follow(int hz);                   /* while the PC runs: the monitor has just changed to it */
 void menu_ask_rate(void);                       /* after the start with a new rate */

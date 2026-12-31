@@ -12,7 +12,8 @@ Copy your own files to the drive PIDOS:
                   video, sound ... go straight into roms. Then the menu
                   offers real boards and cards.
 
-Problems: create the empty file sys/log.txt and restart, then look into it.
+Problems: menu, System, Log file: On, and restart. Then look into sys/log.txt.
+No picture? Create the empty file sys/log.txt on a computer instead.
 
 Warning: when the image is written again, the first start erases everything
 on the drive PIDOS. Save your own files first.

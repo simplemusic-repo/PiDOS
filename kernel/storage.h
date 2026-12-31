@@ -19,6 +19,8 @@ bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress);
 bool StorageMountBoot (void);
 // hdmi.txt, which config.txt includes: true if it was another one and is pText now
 bool StorageHDMI (const char *pText);
+// config.txt of a card that has only been updated: true if lines were missing and are there now
+bool StorageConfig (void);
 void StorageClose (void);	// before switching off
 
 // whole file into pBuffer; -1 if it is missing or larger than nMax
