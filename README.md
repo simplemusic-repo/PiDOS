@@ -244,13 +244,13 @@ The same image and the same update also start a **Pi 3B and 3B+** (1 GB of memor
 only 512 MB, that is too little: PiDOS says so and stops.
 
 **Do not expect too much of it.** A Pi 3 is roughly a third as fast as a Pi 400 (an estimate, not measured). DOS programs
-and older games should be fine, Doom will be slow. Quake with the Voodoo
-starts and runs on a 3B+, but with roughly 6 to 10 pictures a second (counted in a video). Turbo 2 (*as fast as it goes*) is the right setting, as it is from the start.
+and older games should be fine, and Doom is playable on a 3B+. Quake with the Voodoo
+starts and runs there, but too slowly to play: roughly 6 to 10 pictures a second (counted in a video). Turbo 2 (*as fast as it goes*) is the right setting, as it is from the start.
 
 Different from the Pi 4 / 400:
 
 - 128 MB of memory for the PC at most
-- sound over HDMI or the headphone socket, no USB sound cards
+- sound over HDMI or the headphone socket, no USB sound cards. *Auto* takes HDMI if the monitor says it can play sound; for headphones choose menu, Sound, *Output*: Headphones
 - the picture is drawn with 1280x720 on a Full HD monitor, and the monitor does not follow the rate of the PC
 
 Tried on a real Pi 3B+, not on a 3B yet. WLAN and Bluetooth come from
