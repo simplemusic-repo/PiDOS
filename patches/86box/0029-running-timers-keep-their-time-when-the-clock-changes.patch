@@ -1,0 +1,122 @@
+diff --git a/src/cpu/cpu.c b/src/cpu/cpu.c
+index 67c5654..f4446de 100644
+--- a/src/cpu/cpu.c
++++ b/src/cpu/cpu.c
+@@ -443,6 +443,9 @@ cpu_select_clock(void)
+     }
+ }
+ 
++/* PiDOS: the clock changes while the PC runs, its timers go on (pit_set_clock()) */
++int pidos_keep_timers = 0;
++
+ /* Apply a change of the turbo state or the clock divider. Unlike cpu_set(),
+    this leaves the state of the CPU alone. */
+ void
+@@ -470,10 +473,12 @@ cpu_update_clock(void) /* PiDOS: also for the turbo. */
+ 
+     cpu_update_waitstates();
+ 
++    pidos_keep_timers = 1;
+     cpu_set_pci_speed(0);
+     cpu_set_agp_speed(0);
+     /* Last, as this updates everything that is timed from the CPU clock. */
+     cpu_set_isa_speed(0);
++    pidos_keep_timers = 0;
+ }
+ 
+ /* Back to full speed, for a hard reset: the machine is set up for the speed
+diff --git a/src/include/86box/timer.h b/src/include/86box/timer.h
+index 3ba546a..a96916f 100644
+--- a/src/include/86box/timer.h
++++ b/src/include/86box/timer.h
+@@ -235,6 +235,8 @@ extern void timer_on_auto(pc_timer_t *timer, double period);
+ 
+ /* Change TSC, taking into account the timers. */
+ extern void timer_set_new_tsc(uint64_t new_tsc);
++/*PiDOS: the running timers after a change of the CPU clock*/
++extern void timer_rescale(double times);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/src/nvr_at.c b/src/nvr_at.c
+index ca5c235..f7851bc 100644
+--- a/src/nvr_at.c
++++ b/src/nvr_at.c
+@@ -1107,6 +1107,16 @@ nvr_at_speed_changed(void *priv)
+     nvr_t   *nvr   = (nvr_t *) priv;
+     local_t *local = (local_t *) nvr->data;
+ 
++    /* PiDOS: the timers go on as they are (timer_rescale()); started again they
++       would lose time with every change of the turbo's clock */
++    extern int      pidos_keep_timers;
++    extern uint64_t pidos_usec_before;
++    if (pidos_keep_timers) {
++        if (pidos_usec_before)
++            local->ecount = (local->ecount / pidos_usec_before) * TIMER_USEC;
++        return;
++    }
++
+     timer_load_count(nvr);
+ 
+     timer_disable(&local->update_timer);
+diff --git a/src/pit.c b/src/pit.c
+index 17edae5..b63fde4 100644
+--- a/src/pit.c
++++ b/src/pit.c
+@@ -1856,9 +1856,15 @@ pit_change_pas16_consts(double prescale)
+     PAS16CONST2 = (uint64_t) ((PAS16CONST2D / prescale) * (double) (1ULL << 32));
+ }
+ 
++uint64_t pidos_usec_before; /* PiDOS: TIMER_USEC of the clock before */
++
+ void
+ pit_set_clock(uint32_t clock)
+ {
++    /* PiDOS: see timer_rescale(). */
++    extern int   pidos_keep_timers;
++    const double old_clock = cpuclock;
++
+     /* Set default CPU/crystal clock and xt_cpu_multi. */
+     if (cpu_s->cpu_type >= CPU_286) {
+         uint32_t remainder = (clock % 100000000);
+@@ -1976,7 +1982,10 @@ pit_set_clock(uint32_t clock)
+     VGACONST2 = (uint64_t) (cpuclock / 28322000.0 * (double) (1ULL << 32));
+     RTCCONST  = (uint64_t) (cpuclock / 32768.0 * (double) (1ULL << 32));
+ 
+-    TIMER_USEC = (uint64_t) ((cpuclock / 1000000.0) * (double) (1ULL << 32));
++    pidos_usec_before = TIMER_USEC;
++    TIMER_USEC        = (uint64_t) ((cpuclock / 1000000.0) * (double) (1ULL << 32));
++    if (pidos_keep_timers && (old_clock > 0.0) && (cpuclock != old_clock))
++        timer_rescale(cpuclock / old_clock);
+ 
+     PAS16CONSTD = (cpuclock / 441000.0);
+     PAS16CONST  = (uint64_t) (PAS16CONSTD * (double) (1ULL << 32));
+diff --git a/src/timer.c b/src/timer.c
+index f570874..bc2751e 100644
+--- a/src/timer.c
++++ b/src/timer.c
+@@ -324,6 +324,24 @@ timer_on_auto(pc_timer_t *timer, double period)
+         timer_stop(timer);
+ }
+ 
++/* PiDOS: the CPU clock has changed, and with it what a tsc tick is worth. The
++   timers already running keep the real time they have left: times is the new
++   clock by the old one. */
++void
++timer_rescale(double times)
++{
++    for (pc_timer_t *timer = timer_head; timer != NULL; timer = timer->next) {
++        const int128_t now  = (int128_t) (uint64_t) tsc << 32;
++        const int128_t left = (((int128_t) timer->ts_integer << 32) | timer->ts_frac) - now;
++        const int128_t due  = now + (int128_t) ((double) left * times);
++
++        timer->ts_integer = (uint64_t) (due >> 32);
++        timer->ts_frac    = (uint32_t) due;
++    }
++    if (timer_head != NULL)
++        timer_new_target();
++}
++
+ void
+ timer_set_new_tsc(uint64_t new_tsc)
+ {
