@@ -1,3 +1,8 @@
+<p align="center">
+<a href="https://www.youtube.com/watch?v=HccKX6JLves"><img src="docs/video.jpg" width="720" alt="Watch the PiDOS video on YouTube"></a><br>
+<sub><b>Watch the video</b> on YouTube (5 minutes)</sub>
+</p>
+
 <p align="center"><img src="docs/logo.svg" width="360" alt="PiDOS"></p>
 
 <h3 align="center">A bare-metal 486 PC for the Raspberry Pi 4 / 400</h3>
