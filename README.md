@@ -3,8 +3,6 @@
 <sub><b>Watch the video</b> on YouTube (5 minutes)</sub>
 </p>
 
-<p align="center"><img src="docs/logo.svg" width="360" alt="PiDOS"></p>
-
 <h3 align="center">A bare-metal 486 PC for the Raspberry Pi 4 / 400</h3>
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
