@@ -12,6 +12,9 @@ LIBS	= $(CIRCLEHOME)/addon/fatfs/libfatfs.a \
 	  $(CIRCLEHOME)/lib/libcircle.a
 
 include $(CIRCLEHOME)/Rules.mk
+ifeq ($(strip $(RASPPI)),3)
+LDFLAGS	+= --fix-cortex-a53-835769 --fix-cortex-a53-843419	# errors of the Pi 3's processor, the linker goes round them
+endif
 
 # the network: lwIP and net/*.c, one object file, so that its names stay apart
 NETSRC	= $(wildcard $(SRC)/net/*.c) $(wildcard $(SRC)/net/lwip/core/*.c) $(wildcard $(SRC)/net/lwip/core/ipv4/*.c) \

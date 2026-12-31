@@ -76,8 +76,13 @@ CDisplayPC::CDisplayPC (void)
 	m_Corner[0] = m_Status[0] = 0;
 }
 
+extern "C" int hdmi_limit;			// core/hdmi.c
+
 bool CDisplayPC::Initialize (void)
 {
+#if RASPPI == 3
+	hdmi_limit = 162;			// what the Pi 3 can send
+#endif
 	for (TPicture *&p : s_Picture) { p = (TPicture *) malloc (sizeof (TPicture)); p->w = p->h = 0; }
 	unsigned w = 1280, h = 720;
 #if RASPPI >= 5
@@ -94,6 +99,10 @@ bool CDisplayPC::Initialize (void)
 	m_nWidth = w;
 	m_nHeight = h;
 	while (m_nWidth > 1920 || m_nHeight > 1200) { m_nWidth /= 2; m_nHeight /= 2; }	// the GPU does the rest
+#if RASPPI == 3
+	// its memory is too slow to fill 1920x1080 70 times a second: 1280x720, the GPU does the rest
+	if (m_nWidth > 1400) { m_nWidth = m_nWidth * 2 / 3; m_nHeight = m_nHeight * 2 / 3; }
+#endif
 	m_nWidth &= ~3u;
 	m_nHeight &= ~1u;
 #if RASPPI >= 5

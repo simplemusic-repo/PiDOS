@@ -15,6 +15,9 @@ for l in out.splitlines():
         f = m.group(1)
     elif re.search(r'\b[xw]18\b', l) and f not in ALLOWED:
         bad.add(f)
+    # Pi 3: the linker moves single instructions out of a function; the jump back names it
+    elif f.startswith('__erratum_') and f in bad and (m := re.search(r'\bb\t[0-9a-f]+ <([^+>]+)', l)) and m.group(1) in ALLOWED:
+        bad.discard(f)
 if bad:
     print('X18 used by:', ' '.join(sorted(bad)))
     sys.exit(1)

@@ -9,7 +9,7 @@
 # or it is unpacked on a PC and copied over the drives. Attach it to the release
 # under exactly this name.
 #
-# In it: both kernels (Pi 4 / 400 and Pi 5 / 500), every other file of PIDOSBOOT that differs from the BASE (the
+# In it: all three kernels (Pi 4 / 400, Pi 5 / 500, Pi 3), every other file of PIDOSBOOT that differs from the BASE (the
 # version in scripts/update-base/from.txt, so a card may skip versions back to that
 # one), and what belongs to PiDOS on the drive PIDOS: the free BIOS and the firmware
 # of the radio. Not in it: the FreeDOS disk, it belongs to the user.
@@ -48,7 +48,7 @@ for f in $OWN; do
 	fi
 done
 B=$W/pkg/PIDOSBOOT; D=$W/pkg/PIDOS; mkdir -p "$B" "$D"
-KERNELS="kernel8-rpi4.img kernel_2712.img"
+KERNELS="kernel8-rpi4.img kernel_2712.img kernel8.img"
 for k in $KERNELS; do
 	grep -qa "PiDOS $VERSION" "$W/new/$k" || die "$k in the image is not $VERSION"
 	cp "$W/new/$k" "$B/"

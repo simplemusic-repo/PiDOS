@@ -3,13 +3,14 @@
 <sub><b>Watch the video</b> on YouTube (5 minutes)</sub>
 </p>
 
-<h3 align="center">A bare-metal 486 PC for the Raspberry Pi 4 / 400<br>and, as a beta, for the Pi 5 / 500</h3>
+<h3 align="center">A bare-metal 486 PC for the Raspberry Pi 4 / 400<br>and, as a beta, for the Pi 5 / 500 and the Pi 3</h3>
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.48-2b6cb0" alt="v0.48"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.49-2b6cb0" alt="v0.49"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/Raspberry%20Pi-5%20%2F%20500%20beta-e0912f" alt="Raspberry Pi 5 / 500: beta">
+<img src="https://img.shields.io/badge/Raspberry%20Pi-3%20beta-e0912f" alt="Raspberry Pi 3: beta">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL%203-3c873a" alt="GPL 3"></a>
@@ -19,12 +20,14 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.48). For trying out, not yet for daily use.
+> Early stage of development (v0.49). For trying out, not yet for daily use.
 
 > **Raspberry Pi 5 and 500: beta.** New, and not running on a real one yet as far as I know: I do not own either.
 > With v0.47, cards that had only been updated did not start there. v0.48 should change that.
 > If you have one, please tell me in an [issue](https://github.com/simplemusic-repo/PiDOS/issues) whether it
 > starts and what works, see [Pi 5 / 500](#raspberry-pi-5--500-beta).
+>
+> **Raspberry Pi 3: beta**, new in v0.49 and not tried on a real one yet either. It is much slower, see [Pi 3](#raspberry-pi-3-beta).
 
 <table>
 <tr>
@@ -47,7 +50,7 @@ card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes f
 ## Quick start
 
 1. **[Download the latest image](https://github.com/simplemusic-repo/PiDOS/releases/latest)** (`PiDOSvX.XX.zip`), unpack it and write the `.img` to an SD card, for example with the Raspberry Pi Imager. This erases the whole card. What is new in each version is in [releases](releases)
-2. Put the card into the Pi 4 / 400 (or 5 / 500, beta), connect a monitor to HDMI 0 and a USB keyboard and mouse, switch on
+2. Put the card into the Pi 4 / 400 (or 5 / 500 or 3, beta), connect a monitor to HDMI 0 and a USB keyboard and mouse, switch on
 3. At the first start the Pi sets up the drive **PIDOS**, then FreeDOS starts
 4. Start a game: `CC` (Command & Conquer, German demo), `DOOM`, `DUKE`, `QUAKE`, `QUAKEFX`, `TOMB`, `TURRICAN`. Measure the speed: `PDBENCH`, `VDBENCH`, `QFXBENCH`, `BENCH`
 
@@ -218,7 +221,7 @@ PIDOS with the file `data/pidos.cfg` of PIDOSBOOT.
 
 ## Raspberry Pi 5 / 500 (beta)
 
-The same image starts on a Pi 4, 400, 5 and 500, each with its own kernel. From v0.48 on
+The same image starts on a Pi 3, 4, 400, 5 and 500, each with its own kernel. From v0.48 on
 a card that has only been updated is meant to run on both, too: the update carries what a Pi 5 / 500 needs,
 and PiDOS adds the missing lines to `config.txt` at its first start (the file before stays as `config.old`).
 
@@ -234,6 +237,24 @@ Different from the Pi 4 / 400:
 
 **Please report** with the file `sys/log.txt` (see [Log](#log)): the model, whether there is a picture, and
 whether keyboard, sound and WLAN work.
+
+## Raspberry Pi 3 (beta)
+
+The same image and the same update also start a **Pi 3B and 3B+** (1 GB of memory). The 3A+ and the Zero 2 W have
+only 512 MB, that is too little: PiDOS says so and stops.
+
+**Do not expect too much of it.** A Pi 3 is roughly a third as fast as a Pi 400 (an estimate, not measured). DOS programs
+and older games should be fine, Doom will be slow, and Quake, Duke Nukem 3D and everything for the Voodoo are too
+much for it. Turbo 2 (*as fast as it goes*) is the right setting, as it is from the start.
+
+Different from the Pi 4 / 400:
+
+- 128 MB of memory for the PC at most
+- sound over HDMI or the headphone socket, no USB sound cards
+- the picture is drawn with 1280x720 on a Full HD monitor, and the monitor does not follow the rate of the PC
+
+Start, FreeDOS, menu and Doom have been tested in a simulation only. WLAN and Bluetooth come from
+[Pi4000](https://github.com/simplemusic-repo/Pi4000), which runs on the Pi 3.
 
 ## Planned
 

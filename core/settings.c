@@ -62,14 +62,15 @@ device_of(int row)
     }
 }
 
-int pidos_pi_speed = 1;         /* so many times a Pi 400; the kernel says 2 on a Pi 5, not measured, on the safe side */
+int pidos_pi_speed = 100;       /* percent of a Pi 400; the kernel says 200 on a Pi 5 and 33 on a Pi 3, neither is measured */
+int pidos_ram_max = 1 << 30;    /* KB for the PC at most; less on a Pi with 1 GB */
 
 /* Whether a Pi 400 can run it at full speed; what it can not is offered with a remark. A 486 does less per cycle than a
    Pentium, so it may have a higher clock. Measured with Doom and Quake. */
 static int
 fits(const CPU *c)
 {
-    uint32_t mhz = 1000000 * pidos_pi_speed;
+    uint32_t mhz = 10000 * pidos_pi_speed;
 
     if (!(c->cpu_flags & CPU_SUPPORTS_DYNAREC)) return c->rspeed <= 17 * mhz;       /* only interpreted */
     if (c->cpu_type < CPU_WINCHIP) return c->rspeed <= 101 * mhz;
@@ -195,6 +196,7 @@ set_lists(void)
     /* memory in KB: the usual sizes */
     int min = machine_get_min_ram(m), max = machine_get_max_ram(m), step = machine_get_ram_granularity(m);
     if (max > 262144) max = 262144;
+    if (max > pidos_ram_max) max = pidos_ram_max;
     for (i = 64; i < 1024 && i <= max && min < 1024; i += 64)
         if (i >= min && (i <= 256 || i % 128 == 0) && (i - min) % (step ? step : 1) == 0)
             add(SET_MEM, i);
@@ -652,7 +654,7 @@ opt_count(int i)
         case CONFIG_BINARY:  return 2;
         case CONFIG_SPINNER: return c->spinner.step ? (c->spinner.max - c->spinner.min) / c->spinner.step + 1 : 1;
         case CONFIG_BIOS:
-            for (const device_config_bios_t *b = c->bios; b->name && b->internal_name && b->name[0] && b->files_no; b++)
+            for (const device_config_bios_t *b = c->bios; b && b->name && b->internal_name && b->name[0] && b->files_no; b++)
                 n += bios_there(b);
             return n;
         default:
@@ -664,7 +666,7 @@ opt_count(int i)
 static const device_config_bios_t *
 bios_nr(int i, int k)
 {
-    for (const device_config_bios_t *b = opt[i]->bios; b->name && b->internal_name && b->name[0] && b->files_no; b++)
+    for (const device_config_bios_t *b = opt[i]->bios; b && b->name && b->internal_name && b->name[0] && b->files_no; b++)
         if (bios_there(b) && k-- == 0) return b;
     return NULL;
 }

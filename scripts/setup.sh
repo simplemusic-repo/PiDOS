@@ -41,6 +41,7 @@ if [[ ! -d $WORK/86Box ]]; then
 	git -C "$WORK/86Box.tmp" fetch -q --depth 1 origin "$BOX_REV"
 	git -C "$WORK/86Box.tmp" -c advice.detachedHead=false checkout -q FETCH_HEAD
 	for p in "$PD_ROOT"/patches/86box/*.patch; do git -C "$WORK/86Box.tmp" apply "$p"; done
+	python3 "$PD_ROOT/scripts/slim-config.py" "$WORK/86Box.tmp/src"
 	mv "$WORK/86Box.tmp" "$WORK/86Box"
 fi
 
@@ -67,7 +68,7 @@ if [[ ! -f $WORK/firmware/start4.elf || ! -f $WORK/firmware/bcm2712-rpi-500.dtb 
 	git -C "$WORK/fwrepo" remote add origin https://github.com/raspberrypi/firmware.git
 	git -C "$WORK/fwrepo" config core.sparseCheckout true
 	printf '%s\n' boot/bootcode.bin boot/start.elf boot/fixup.dat boot/start4.elf boot/fixup4.dat \
-		boot/LICENCE.broadcom boot/COPYING.linux boot/bcm2710-rpi-zero-2-w.dtb \
+		boot/LICENCE.broadcom boot/COPYING.linux boot/bcm2710-rpi-3-b.dtb boot/bcm2710-rpi-3-b-plus.dtb \
 		boot/bcm2711-rpi-4-b.dtb boot/bcm2711-rpi-400.dtb boot/bcm2711-rpi-cm4.dtb \
 		boot/bcm2712-rpi-5-b.dtb boot/bcm2712d0-rpi-5-b.dtb boot/bcm2712-rpi-500.dtb boot/overlays/bcm2712d0.dtbo \
 		> "$WORK/fwrepo/.git/info/sparse-checkout"

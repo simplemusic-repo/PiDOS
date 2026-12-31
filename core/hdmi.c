@@ -57,6 +57,8 @@ vga_timing(int w, int h, char *out, unsigned size)
     return clock / 1000000 + 1;
 }
 
+int hdmi_limit = 297;           /* MHz the Pi can send at most; the kernel says 162 on a Pi 3 */
+
 int
 hdmi_lines(const unsigned char *e, int blocks, int w, int h, int rate, char *out, unsigned size)
 {
@@ -112,7 +114,8 @@ hdmi_lines(const unsigned char *e, int blocks, int w, int h, int rate, char *out
     {
         int line  = (h + h / 20) * hz / 1000, shortgap = 0;
         int vmin = 0, vmax = 0, hmax = 0;
-        if (hdmi) most = 297;
+        if (hdmi) most = hdmi_limit;
+        if (most > hdmi_limit) most = hdmi_limit;
         if (limits) {
             vmin = limits[5] + ((limits[4] & 3) == 3 ? 255 : 0);
             vmax = limits[6] + (limits[4] & 2 ? 255 : 0);
@@ -139,7 +142,7 @@ attempt:
     clock = 0;
     if (hz == 70) {
         clock = vga_timing(w, h, extra, sizeof extra);
-        if (clock > 297) return 0;
+        if (clock > hdmi_limit) return 0;
     }
     else if (w == 1920 && h == 1080 && hz != 75) { group = 1; mode = hz == 50 ? 31 : 16; }
     else if (w == 1280 && h == 720 && hz != 75) { group = 1; mode = hz == 50 ? 19 : 4; }
@@ -149,7 +152,7 @@ attempt:
         if (mode == 87) {
             int full = (int) ((long long) (w + w / 3) * (h + h / 20) * hz / 1000000), gap = full > 165;
             clock = gap ? (int) ((long long) (w + 160) * (h + h / 25) * hz / 1000000) : full;
-            if (clock > 297) return 0;
+            if (clock > hdmi_limit) return 0;
             snprintf(extra, sizeof extra, "hdmi_cvt%%s=%d %d %d %d 0 0 %d\n", w, h, hz, aspect(w, h), gap);
         }
     }

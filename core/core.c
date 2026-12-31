@@ -77,12 +77,15 @@ pidos_core_refresh(void)
 int
 pidos_core_init(void)
 {
+    extern int   pidos_ram_max;
     extern int   pidos_turbo;
     static char *argv[] = { "pidos", "-C", "pidos.cfg", NULL };
 
     pidos_turbo = options.turbo;
     if (!pc_init(3, argv) || !pc_init_roms() || !pc_init_modules())
         return 0;
+    if (mem_size > (uint32_t) pidos_ram_max)   /* the card comes from a larger Pi */
+        mem_size = pidos_ram_max;
     extern int cpu_legacy_808x;
     cpu_legacy_808x = 1;                /* the exact 8088 of 86Box is not built in */
     joystick_type[0] = joystick_get_from_internal_name("2axis_4button");     /* what pad.c moves */

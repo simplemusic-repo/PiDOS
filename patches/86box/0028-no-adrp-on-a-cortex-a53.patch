@@ -1,0 +1,12 @@
+--- a/src/codegen/codegen_backend_arm64_ops.c
++++ b/src/codegen/codegen_backend_arm64_ops.c
+@@ -661,6 +661,9 @@
+ int
+ host_arm64_ADRP_in_range(uintptr_t target)
+ {
++#ifdef PIDOS_A53 /* erratum 843419 of the Pi 3's processor: no ADRP in what is compiled here */
++    return 0;
++#endif
+     int64_t pages = (int64_t) (target >> 12) - (int64_t) ((uintptr_t) &block_write_data[block_pos] >> 12);
+ 
+     return pages >= -(1 << 20) && pages < (1 << 20);

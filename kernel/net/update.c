@@ -750,6 +750,8 @@ static int prepare(void)
 {
 #if RASPPI >= 5
     static const char *const must[] = { "kernel_2712.img" };
+#elif RASPPI == 3 && !defined(BM_NET_HOST_TEST)
+    static const char *const must[] = { "kernel8.img" };
 #else
     static const char *const must[] = { "kernel8-rpi4.img" };
 #endif

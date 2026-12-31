@@ -1,5 +1,5 @@
 PiDOS - a PC without an operating system on the Raspberry Pi 4 / 400
-and, as a beta, on the Pi 5 / 500
+and, as a beta, on the Pi 5 / 500 and the Pi 3 (3B, 3B+)
 
 At the first start the Pi sets up the drive PIDOS on the card.
 Then FreeDOS starts. Menu: Ctrl+Esc, floppies and CDs: Ctrl+Tab.

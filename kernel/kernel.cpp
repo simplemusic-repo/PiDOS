@@ -75,6 +75,8 @@ void CKernel::Panic (void)
 	s_pThis->ShowLog (options.language ? "PiDOS " PIDOS_VERSION " - ERROR, please take a photo of this screen" : "PiDOS " PIDOS_VERSION " - FEHLER, bitte diesen Bildschirm fotografieren");
 }
 
+extern "C" int pidos_pi_speed, pidos_ram_max;	// core/settings.c
+
 boolean CKernel::Initialize (void)
 {
 	m_Serial.Initialize (115200);
@@ -96,6 +98,16 @@ boolean CKernel::Initialize (void)
 		return FALSE;
 	}
 	m_Logger.RegisterPanicHandler (Panic);
+#if RASPPI == 3
+	pidos_pi_speed = 33;
+	pidos_ram_max = 128 * 1024;
+	if (CMemorySystem::Get ()->GetMemSize () < 700 * 0x100000ul)
+	{
+		Message ("Error / Fehler", "PiDOS needs a Raspberry Pi with 1 GB of memory.\nThis one has 512 MB.\n\n"
+			 "PiDOS braucht einen Raspberry Pi mit 1 GB Speicher.\nDieser hat 512 MB.");
+		for (;;) asm volatile ("wfi");
+	}
+#endif
 	m_Display.Splash ();
 	m_Timer.RegisterPeriodicHandler ([] (void) { s_pThis->m_Display.Blink (); });
 	return TRUE;
@@ -475,7 +487,6 @@ void CKernel::PowerOff (void)
 }
 
 extern "C" void menu_info (char *pText, unsigned nSize) { CKernel::Get ()->Info (pText, nSize); }
-extern "C" int pidos_pi_speed;			// core/settings.c
 extern "C" int menu_rates (void) { return CKernel::Get ()->Rates (); }
 extern "C" int menu_log (void) { return CKernel::Get ()->HasLog (); }
 extern "C" const char *menu_sound (void) { return CKernel::Get ()->Audio ().State (options.language); }
@@ -538,7 +549,7 @@ void CKernel::MainLoop (void)
 		m_Audio.Init (&m_Interrupt);
 	ThreadsStartPC (StartPC);
 #if RASPPI >= 5
-	pidos_pi_speed = 2;
+	pidos_pi_speed = 200;
 	{	// what a core reads before its MMU is on must be in the memory itself. Cleaning by set
 		// and way, as Circle does, says nothing about the cache the Pi 5's four cores share.
 		extern unsigned char _end;

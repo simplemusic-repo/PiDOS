@@ -5,7 +5,7 @@ set -euo pipefail
 . "$(dirname "$0")/env.sh"
 NAME=PiDOS${VERSION}
 OUT=$WORK/out; IMG=$OUT/$NAME.img; FW=$WORK/firmware
-KERNELS="$WORK/build/rpi4/kernel8-rpi4.img $WORK/build/rpi5/kernel_2712.img"
+KERNELS="$WORK/build/rpi4/kernel8-rpi4.img $WORK/build/rpi5/kernel_2712.img $WORK/build/rpi3/kernel8.img"
 for k in $KERNELS; do	# no old kernel under a new name
 	grep -qa "PiDOS $VERSION" "$k" || { echo "$k is not $VERSION: build it first" >&2; exit 1; }
 done
@@ -15,6 +15,7 @@ truncate -s 260M "$IMG"
 parted -s "$IMG" mklabel msdos mkpart primary fat32 1MiB 100% set 1 boot on
 P="$IMG@@1M"
 mformat -i "$P" -F -v PIDOSBOOT ::
+mcopy -i "$P" "$FW"/{bootcode.bin,start.elf,fixup.dat,bcm2710-rpi-3-b.dtb,bcm2710-rpi-3-b-plus.dtb} ::		# Pi 3
 mcopy -i "$P" "$FW"/{start4.elf,fixup4.dat,LICENCE.broadcom,COPYING.linux} "$FW"/bcm2711*.dtb ::
 mcopy -i "$P" "$PD_ROOT"/image/{config.txt,hdmi.txt,cmdline.txt,README.txt} ::
 mcopy -i "$P" $KERNELS ::

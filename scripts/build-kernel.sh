@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build kernel8-rpi4.img (Pi 4 / 400), kernel_2712.img (Pi 5 / 500) and kernel8.img (Pi 3, for tests in QEMU).
+# Build kernel8-rpi4.img (Pi 4 / 400), kernel_2712.img (Pi 5 / 500) and kernel8.img (Pi 3).
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 for r in ${MODELS:-4 5 3}; do
