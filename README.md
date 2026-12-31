@@ -27,7 +27,7 @@ card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes f
 > If you have one, please tell me in an [issue](https://github.com/simplemusic-repo/PiDOS/issues) whether it
 > starts and what works, see [Pi 5 / 500](#raspberry-pi-5--500-beta).
 >
-> **Raspberry Pi 3: beta**, new in v0.49 and not tried on a real one yet either. It is much slower, see [Pi 3](#raspberry-pi-3-beta).
+> **Raspberry Pi 3: beta**, new in v0.49. It runs on a real 3B+, but it is much slower, see [Pi 3](#raspberry-pi-3-beta).
 
 <table>
 <tr>
@@ -244,8 +244,8 @@ The same image and the same update also start a **Pi 3B and 3B+** (1 GB of memor
 only 512 MB, that is too little: PiDOS says so and stops.
 
 **Do not expect too much of it.** A Pi 3 is roughly a third as fast as a Pi 400 (an estimate, not measured). DOS programs
-and older games should be fine, Doom will be slow, and Quake, Duke Nukem 3D and everything for the Voodoo are too
-much for it. Turbo 2 (*as fast as it goes*) is the right setting, as it is from the start.
+and older games should be fine, Doom will be slow. Quake with the Voodoo
+starts and runs on a 3B+, but with roughly 6 to 10 pictures a second (counted in a video). Turbo 2 (*as fast as it goes*) is the right setting, as it is from the start.
 
 Different from the Pi 4 / 400:
 
@@ -253,8 +253,8 @@ Different from the Pi 4 / 400:
 - sound over HDMI or the headphone socket, no USB sound cards
 - the picture is drawn with 1280x720 on a Full HD monitor, and the monitor does not follow the rate of the PC
 
-Start, FreeDOS, menu and Doom have been tested in a simulation only. WLAN and Bluetooth come from
-[Pi4000](https://github.com/simplemusic-repo/Pi4000), which runs on the Pi 3.
+Tried on a real Pi 3B+, not on a 3B yet. WLAN and Bluetooth come from
+[Pi4000](https://github.com/simplemusic-repo/Pi4000), which runs on the Pi 3; in PiDOS they have not been tried on it yet.
 
 ## Planned
 
