@@ -14,6 +14,7 @@
 #include "menu.h"
 #include "pad.h"
 #include "../kernel/net/wlan.h"
+#include "../kernel/net/update.h"
 #include "hdmi.h"
 #include "settings.h"
 #include "image.h"
@@ -226,7 +227,7 @@ more(int x, int y, int h, int t, int n, uint32_t c, uint32_t bg)
 
 /* ---------------- what is on the screen ---------------- */
 
-enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, NETS, NETPW, SURE };
+enum { NONE, SETUP, LIST, FILES, OPTS, ASK, HELP, NAME, RESET, READY, RATE, RATE_OK, NETS, NETPW, SURE, UPDATE };
 static int screen[8], depth;                /* screens on top of each other */
 static int dirty;
 static int area, in_rows, at;
@@ -237,7 +238,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DISKS, A_FLOPPIES, A_MOUSE, A_PAD, A_NET, A_MEN
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
        R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADF0, R_PADFLAST = R_PADF0 + PADFN_COUNT - 1, R_PADRATE, R_PADHELD, R_GPIOJOY,
-       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY };
+       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY, R_UPDATE, R_BEFORE };
 static int  rows[40], nrows, rtop;
 static char message[100];
 
@@ -250,7 +251,7 @@ build_rows(void)
     static const int hd[]    = { R_DISK, R_DISK + 1, R_DISK + 2, R_NEWDIR, R_NEWDISK, -1 };
     static const int fd[]    = { SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, R_NEWFLOPPY, SET_CD, R_MEDIA + 2, -1 };
     static const int mou[]   = { SET_MOUSE, R_OPTS + SET_MOUSE, R_MOUSE, -1 };
-    static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, -1 };
+    static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, R_UPDATE, R_BEFORE, -1 };
     static int       pad[40];
     static const int net[]   = { R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, -1 };
     static const int *const all[] = { pc, video, sound, hd, fd, mou, pad, net, men };
@@ -274,7 +275,7 @@ build_rows(void)
         for (int i = 0; i < n; i++) if (pad[i] == was) at = i;         /* the cursor stays on its row */
     }
     for (const int *r = all[area]; *r >= 0; r++)
-        if (*r < R_OPTS || *r >= R_MEDIA || opt_open(*r - R_OPTS) > 0)
+        if (*r == R_BEFORE ? bm_upd_previous()[0] : *r < R_OPTS || *r >= R_MEDIA || opt_open(*r - R_OPTS) > 0)
             rows[nrows++] = *r;
     if (at >= nrows) at = nrows ? nrows - 1 : 0;
 }
@@ -318,6 +319,8 @@ row_label(int r)
         case R_NEWDISK:   return T("Neues Image", "New image");
         case R_NEWFLOPPY: return T("Neue Diskette", "New floppy");
         case R_LANG:      return T("Sprache", "Language");
+        case R_UPDATE:    return "Update";
+        case R_BEFORE:    return T("Version davor", "Version before");
         case R_KEYS:      return T("Tasten Strg+Esc usw.", "Keys Ctrl+Esc etc.");
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
@@ -483,6 +486,8 @@ row_value(int r)
         case R_NEWFLOPPY: return T("leeres Image anlegen ...", "make an empty image ...");
         case R_READY: return T("vom 286 bis zum Pentium ...", "from 286 to Pentium ...");
         case R_DEFAULT: return T("alles zurücksetzen ...", "reset everything ...");
+        case R_UPDATE: return T("neue Version suchen ...", "look for a new version ...");
+        case R_BEFORE: snprintf(b, sizeof b, T("zurück zu v%s ...", "back to v%s ..."), bm_upd_previous()); return b;
         case R_TURBO: {
             static const char *const de[] = { "Aus", "1: eingestellter Takt", "2: so schnell es geht" }, *const en[] = { "Off", "1: at the clock set", "2: as fast as it goes" };
             return T(de, en)[options.turbo];
@@ -734,13 +739,21 @@ rate_answer(int ok)
 }
 
 static void ask_name(int what, int row);
+static int  utop, upd_back;                  /* the update: first line shown; the question is about going back */
 
 static void
 change(int r, int d)
 {
-    if (r == R_RATE) {
+    if (r == R_RATE || r == R_UPDATE || r == R_BEFORE) {    /* the Pi starts again for these */
         if (set_changed()) {
             snprintf(message, sizeof message, "%s", T("Bitte zuerst die anderen Änderungen speichern.", "Please save the other changes first."));
+            return;
+        }
+        if (r != R_RATE) {
+            utop     = 0;
+            upd_back = r == R_BEFORE;
+            if (!upd_back && bm_upd_state() != BM_UPD_NEW && bm_upd_state() != BM_UPD_FULL) bm_upd_ask_check();
+            push(UPDATE);
             return;
         }
         new_rate = options.rate;
@@ -970,14 +983,14 @@ fkey(int f)
 {
     int files = top() == FILES, setup = top() == SETUP;
     switch (f) {
-        case 1:  return top() == HELP || top() == RATE_OK ? NULL : T("Hilfe", "Help");
+        case 1:  return top() == HELP || top() == RATE_OK || top() == UPDATE ? NULL : T("Hilfe", "Help");
         case 2:  return setup ? T("Speich", "Save") : NULL;
         case 3:  return setup ? T("Liste", "List") : NULL;
         case 4:  return setup || (files && for_disk()) ? T("Ordner", "Folder") : NULL;
         case 5:  return setup || (files && target != R_MEDIA + 2) ? "Image" : NULL;
         case 7:  return setup ? "Reset" : NULL;
         case 9:  return setup ? T("Neust", "Restrt") : NULL;
-        case 10: return T("Ende", "Quit");
+        case 10: return bm_upd_busy() ? NULL : T("Ende", "Quit");
     }
     return NULL;
 }
@@ -1000,7 +1013,7 @@ function_key(unsigned k)
             if (!in_rows) { in_rows = 1; break; }
             f = rows[at];
             if (f < SET_COUNT) open_list(f, -1);
-            else if ((f >= R_DISK && f < R_LANG) || f == R_RATE || f == R_READY || f == R_NETNAME) return K_ENTER;
+            else if ((f >= R_DISK && f < R_LANG) || f == R_RATE || f == R_UPDATE || f == R_BEFORE || f == R_READY || f == R_NETNAME) return K_ENTER;
             else snprintf(message, sizeof message, "%s", T("Hier gibt es keine Liste: mit links und rechts ändern.", "There is no list here: left and right change it."));
             break;
         case 4: change(R_NEWDIR, 0); break;
@@ -1018,6 +1031,7 @@ key(unsigned k)
 
     message[0] = 0;
     if (busy) return;
+    if (bm_upd_busy()) { if (bm_upd_state() == BM_UPD_DONE && k == K_ENTER) bm_upd_ask_restart(); return; }
     if (top() == HELP) { depth--; return; }
     if (!(k = function_key(k))) return;
     switch (top()) {
@@ -1190,6 +1204,18 @@ key(unsigned k)
             core_set_turbo(options.turbo);
             apply();
             break;
+        case UPDATE:
+            if (k == K_ESC || k == K_BACK) { depth--; break; }
+            if (k == K_UP) utop--;
+            if (k == K_DOWN) utop++;
+            if (k == K_PGUP) utop -= 10;
+            if (k == K_PGDN) utop += 10;
+            if (k != K_ENTER) break;
+            if (upd_back) { upd_back = 0; core_sync(); bm_upd_ask_back(); }
+            else if (bm_upd_state() == BM_UPD_NEW) { core_sync(); bm_upd_ask_start(); }
+            else if (bm_upd_state() == BM_UPD_FAILED) bm_upd_ask_check();
+            else if (bm_upd_state() == BM_UPD_NONE || bm_upd_state() == BM_UPD_FULL) depth--;
+            break;
         case SURE:
             if (k == K_ESC) { depth--; break; }
             question = move(question, 2, k);
@@ -1202,7 +1228,15 @@ key(unsigned k)
 }
 
 int menu_is_open(void) { return depth > 0; }
-int menu_dirty(void)   { int d = dirty; dirty = 0; return d && depth; }
+int
+menu_dirty(void)
+{
+    static int was;
+    int        d = dirty, now = top() == UPDATE ? bm_upd_state() * 1000 + bm_upd_percent() : 0;
+    dirty = 0;
+    if (now != was) { was = now; d = 1; }
+    return d && depth;
+}
 
 int
 menu_key(int down, unsigned scan)
@@ -1223,7 +1257,7 @@ menu_key(int down, unsigned scan)
     int want = (scan == K_F11 && ctrl) || (scan == K_ESC && (gui || (ctrl && options.hotkeys))) ? SETUP
              : (scan == K_F12 && ctrl) || (scan == K_TAB && (gui || (ctrl && options.hotkeys))) ? FILES : NONE;
     if (want) {
-        if (!eaten[scan]) {
+        if (!eaten[scan] && !bm_upd_busy()) {
             if (!depth) open_menu(want);
             else if (screen[1] == FILES || want == SETUP) { if (screen[1] == SETUP && !set_changed()) close_all(); else if (screen[1] == FILES) close_all(); }
         }
@@ -1282,7 +1316,7 @@ turns(int r)
     if (r >= R_BTDEV && r <= R_BTPAIRED) return 0;
     switch (r) {
         case R_DEFAULT: case R_READY: case R_RATE: case R_TONE: case R_BTSTATE: case R_BTSCAN: case R_PADHELD: case R_NETNAME: case R_NETSTATE:
-        case R_NETIP: case R_SHARE: case R_SHAREPW: case R_NEWDIR: case R_NEWDISK: case R_NEWFLOPPY: return 0;
+        case R_NETIP: case R_SHARE: case R_SHAREPW: case R_NEWDIR: case R_NEWDISK: case R_NEWFLOPPY: case R_UPDATE: case R_BEFORE: return 0;
     }
     return r >= SET_COUNT || set_count(r) > 1;
 }
@@ -1530,6 +1564,96 @@ draw_sure(void)
     choice(x, y + 4, 48, 1, T("Nein, zurück", "No, go back"), WHITE, RED);
 }
 
+/* a text of the update, broken at the blanks; its rows from "from" on, n of them, are drawn. Returns how many it has */
+static int
+upd_rows(const char *l, int cols, int x, int y, int from, int n)
+{
+    int  row = 0, in = *l == '-' ? 2 : 0;
+    char b[100];
+    for (l++;; row++) {
+        int len = strlen(l), k = len;
+        if (k > cols - in) {
+            for (k = cols - in; k > cols / 2 && l[k] != ' '; k--) ;
+            if (l[k] != ' ') k = cols - in;
+        }
+        if (row >= from && row < from + n) {
+            snprintf(b, sizeof b, "%.*s", k, l);
+            if (in && !row) put(x, y + row - from, 0xFE, BLACK, GREY);
+            print(x + in, y + row - from, b, in ? BLACK : BLUE, GREY, cols - in);
+        }
+        l += k;
+        while (*l == ' ') l++;
+        if (!*l) return row + 1;
+    }
+}
+
+static void
+draw_update(void)
+{
+    static const char *const ede[] = { "", "Keine Verbindung: WLAN im Menü unter Netzwerk einschalten.", "Keine Verbindung zu GitHub.", "Keine sichere Verbindung zu GitHub.", "GitHub antwortet nicht wie erwartet.",
+                                       "Zu wenig Speicher.", "Die Karte läßt sich nicht lesen oder schreiben.", "Die Uhrzeit aus dem Internet fehlt.", "Das Paket ist beschädigt.",
+                                       "Auf der Karte ist zu wenig Platz.", "Der Wechsel wurde nicht fertig. Bitte den Pi neu starten." };
+    static const char *const een[] = { "", "No connection: switch WLAN on in the menu, Network.", "No connection to GitHub.", "No safe connection to GitHub.", "GitHub does not answer as expected.",
+                                       "Not enough memory.", "The card can not be read or written.", "The time from the internet is missing.", "The package is damaged.",
+                                       "Not enough room on the card.", "The change was not finished. Please restart the Pi." };
+    int         x, y, st = bm_upd_state(), w = 70, h = 22, big = !upd_back && (st == BM_UPD_NEW || st == BM_UPD_FULL);
+    const char *l;
+    char        b[100];
+
+    window(w, big ? h : 8, T("PiDOS-Update", "PiDOS update"), BLACK, GREY, &x, &y);
+    if (upd_back) {
+        snprintf(b, sizeof b, T("Zurück zu v%s?", "Back to v%s?"), bm_upd_previous());
+        print(x, y + 1, b, BLACK, GREY, w);
+        print(x, y + 3, T("Einstellungen, Platten und Spiele bleiben. Danach startet der Pi neu.", "Settings, disks and games stay. The Pi restarts after it."), BLACK, GREY, w);
+        print(x, y + 5, T("Enter: ja   Esc: nein", "Enter: yes   Esc: no"), BLUE, GREY, w);
+        return;
+    }
+    if (big) {
+        int all = 0, at = 0, rows = h - 6;
+        snprintf(b, sizeof b, T("v%s ist da. Neu seit %s:", "v%s is there. New since %s:"), bm_upd_version(), PIDOS_VERSION);
+        print(x, y, b, BLACK, GREY, w);
+        for (int i = 0; (l = bm_upd_line(i)); i++) all += upd_rows(l, w - 2, 0, 0, 0, 0);
+        if (utop > all - rows) utop = all - rows;
+        if (utop < 0) utop = 0;
+        for (int i = 0; (l = bm_upd_line(i)); i++) {
+            int from = utop > at ? utop - at : 0, row = at > utop ? at - utop : 0;
+            if (row >= rows) break;
+            at += upd_rows(l, w - 2, x, y + 2 + row, from, rows - row);
+        }
+        more(x + w, y + 2, rows, utop, all, BLACK, GREY);
+        if (st == BM_UPD_FULL) {
+            print(x, y + h - 3, T("Diese Version geht nicht von hier aus:", "This version can not be installed from here:"), RED, GREY, w);
+            print(x, y + h - 2, T("Bitte das volle Image auf die Karte schreiben.", "please write the full image to the card."), RED, GREY, w);
+        } else if (bm_upd_settings_lost()) {
+            print(x, y + h - 3, T("ACHTUNG: Die Einstellungen passen danach nicht mehr.", "ATTENTION: the settings do not fit any more after it."), RED, GREY, w);
+        }
+        if (st == BM_UPD_NEW) print(x, y + h - 2, T("Enter: installieren. Einstellungen, Platten und Spiele bleiben.", "Enter: install. Settings, disks and games stay."), BLUE, GREY, w);
+        return;
+    }
+    if (st == BM_UPD_NONE) {
+        snprintf(b, sizeof b, T("%s ist die neueste Version.", "%s is the newest version."), PIDOS_VERSION);
+        print(x, y + 2, b, BLACK, GREY, w);
+    } else if (st == BM_UPD_FAILED) {
+        int e = bm_upd_error();
+        print(x, y + 1, T(ede, een)[e > 0 && e < (int) (sizeof ede / sizeof *ede) ? e : 0], RED, GREY, w);
+        if (e != BM_UPDE_HALF) print(x, y + 3, T("Auf der Karte ist alles wie vorher.", "Everything on the card is as it was."), BLACK, GREY, w);
+        if (e == BM_UPDE_WLAN) print(x, y + 4, T("Ohne WLAN: PiDOSvX.XX-update.zip auf das Laufwerk PIDOS kopieren.", "Without WLAN: copy PiDOSvX.XX-update.zip to the drive PIDOS."), BLACK, GREY, w);
+        print(x, y + 6, T("Enter: nochmal   Esc: zurück", "Enter: try again   Esc: back"), BLUE, GREY, w);
+    } else if (st == BM_UPD_DONE) {
+        snprintf(b, sizeof b, T("v%s ist installiert.", "v%s is installed."), bm_upd_version());
+        print(x, y + 2, b, BLACK, GREY, w);
+        print(x, y + 4, T("Enter: den Pi neu starten", "Enter: restart the Pi"), BLUE, GREY, w);
+    } else if (bm_upd_busy()) {
+        int n = st == BM_UPD_QUIET ? 0 : bm_upd_percent();
+        snprintf(b, sizeof b, "v%s: %s", bm_upd_version(), st == BM_UPD_LOAD ? T("wird heruntergeladen", "downloading") : T("wird installiert", "installing"));
+        print(x, y + 1, b, BLACK, GREY, w);
+        for (int i = 0; i < 60; i++) put(x + i, y + 3, i < n * 60 / 100 ? 0xDB : 0xB0, BLUE, GREY);
+        snprintf(b, sizeof b, "%3d %%", n);
+        print(x + 62, y + 3, b, BLACK, GREY, 6);
+        print(x, y + 5, T("Bitte den Pi nicht ausschalten.", "Please do not switch the Pi off."), BLACK, GREY, w);
+    } else print(x, y + 2, T("Frage bei GitHub nach ...", "Asking GitHub ..."), BLACK, GREY, w);
+}
+
 static void
 draw_ready(void)
 {
@@ -1629,6 +1753,8 @@ draw_bottom(void)
         case NETS:  s = T("Enter: verbinden   Esc: zurück", "Enter: connect   Esc: back"); break;
         case NETPW: s = net_share ? T("Enter: speichern   Esc: zurück", "Enter: save   Esc: back") : T("Enter: verbinden   Esc: zurück", "Enter: connect   Esc: back"); break;
         case HELP:  s = T("Eine Taste: zurück", "Any key: back"); break;
+        case UPDATE: s = bm_upd_state() == BM_UPD_DONE ? T("Enter: neu starten", "Enter: restart") : bm_upd_busy() ? T("Bitte warten ...", "Please wait ...")
+                       : bm_upd_state() == BM_UPD_NEW && !upd_back ? T("Hoch, runter: lesen   Enter: installieren   Esc: zurück", "Up, down: read   Enter: install   Esc: back") : T("Esc: zurück", "Esc: back"); break;
         default:    s = T("Pfeile: Auswahl   Enter: nehmen   Esc: zurück", "Arrows: select   Enter: take   Esc: back"); break;
     }
     fill(0, ROWS - 2, COLS, 2, BLACK);
@@ -1659,6 +1785,7 @@ menu_draw(uint32_t *pixels)
             case ASK:   draw_ask(); break;
             case RESET: draw_reset(); break;
             case SURE:  draw_sure(); break;
+            case UPDATE: draw_update(); break;
             case READY: draw_ready(); break;
             case RATE:  draw_rate(); break;
             case RATE_OK: draw_rate_ok(); break;

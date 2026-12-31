@@ -50,7 +50,7 @@ void kprintf (const char *pFormat, ...)
 	va_end (Args);
 	size_t n = Text.GetLength ();
 	if (n && ((const char *) Text)[n - 1] == '\n') ((char *) (const char *) Text)[n - 1] = 0;
-	static const struct { const char *pTag, *pName; } Tags[] = { { "[BT] ", "bluetooth" }, { "[WLAN] ", "wlan" }, { "[NET] ", "net" }, { "[SMB] ", "smb" } };
+	static const struct { const char *pTag, *pName; } Tags[] = { { "[BT] ", "bluetooth" }, { "[WLAN] ", "wlan" }, { "[NET] ", "net" }, { "[SMB] ", "smb" }, { "[UPDATE] ", "update" }, { "[BM-FAT] ", "update" } };
 	for (auto &t : Tags)
 		if (strncmp (Text, t.pTag, strlen (t.pTag)) == 0) { CLogger::Get ()->Write (t.pName, LogNotice, "%s", (const char *) Text + strlen (t.pTag)); return; }
 	CLogger::Get ()->Write ("net", LogNotice, "%s", (const char *) Text);

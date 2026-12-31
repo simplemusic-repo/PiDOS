@@ -8,6 +8,7 @@
 #include "shot.h"
 #include "btport.h"
 #include "net/wlan.h"
+#include "net/update.h"
 extern "C" void net_files_idle (void);
 #include "../core/pad.h"
 #include "../core/pidos.h"
@@ -23,6 +24,8 @@ extern "C" void net_files_idle (void);
 #include <circle/synchronize.h>
 #include <circle/util.h>
 #include <fatfs/ff.h>
+#include <fatfs/diskio.h>
+extern "C" void core_save (void);
 
 static const char From[] = "kernel";
 CKernel *CKernel::s_pThis = nullptr;
@@ -390,6 +393,24 @@ void CKernel::FollowRate (void)
 	// no question: a monitor that does not take it is what "follow the PC" in the menu is there for
 }
 
+void CKernel::DrawMenu (void)
+{
+	static u32 Pixels[MENU_W * MENU_H_];
+	menu_draw (Pixels);
+	m_Display.Show (Pixels, MENU_W, MENU_H_);
+}
+
+// ---------------- for net/update.c ----------------
+
+extern "C" int bm_upd_drives_quiet (int bFirst) { if (!bFirst) FilesSync (); return !bFirst; }	// the PC stands, the menu has called core_sync ()
+extern "C" void bm_upd_restart (void) { core_save (); options_save (); CKernel::Get ()->RestartPi (); }
+extern "C" void bm_upd_say_restart (void) { pidos_message (0, "PiDOS", options.language ? "The update is finished. Please restart the Pi." : "Das Update ist fertig. Bitte den Pi neu starten."); }
+extern "C" void bm_upd_show (void) { if (menu_is_open () && menu_dirty ()) CKernel::Get ()->ShowUpdate (); }
+
+// sectors of the card, the same way as those of FatFs (its cache stays right)
+extern "C" int bm_sd_read (u32 nSector, u32 nCount, void *p) { return disk_read (0, (BYTE *) p, nSector, nCount) == RES_OK ? 0 : -1; }
+extern "C" int bm_sd_write (u32 nSector, u32 nCount, const void *p) { return disk_write (0, (const BYTE *) p, nSector, nCount) == RES_OK ? 0 : -1; }
+
 void CKernel::RestartPi (void)
 {
 	bm_wlan_sign_off ();		// or the access point refuses us for some minutes
@@ -486,13 +507,13 @@ void CKernel::MainLoop (void)
 		if (bBluetooth) bt_service (options.bluetooth);
 		if (s_bRunning) pad_poll ();
 		if (bWLAN) bm_net_service ();
+		bm_upd_service ();
 		m_Audio.SetVolume (options.volume);
 		m_Display.SetShape (options.shape, options.border);
 		m_Audio.Update (options.sound);
 		if (menu_is_open ())
 		{
-			static u32 Pixels[MENU_W * MENU_H_];
-			if (menu_dirty () || !bMenu || bSecond) { menu_draw (Pixels); m_Display.Show (Pixels, MENU_W, MENU_H_); }
+			if (menu_dirty () || !bMenu || bSecond) DrawMenu ();
 			bMenu = true;
 			bSecond = false;
 		}

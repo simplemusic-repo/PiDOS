@@ -174,3 +174,23 @@ void bm_wlan_request_join(const char *s, const char *p, int secure) { printf("jo
 int  bm_net_ip(char *o) { strcpy(o, w_ssid[0] ? "192.168.178.40" : ""); return w_ssid[0]; }
 const char *bm_net_smb_password(void) { return w_smb; }
 void bm_net_set_smb_password(const char *s) { strcpy(w_smb, s); }
+/* the update as net/update.c has it: UPD=new, none, full, failed, load, done */
+#include "../kernel/net/update.h"
+static int upd_st; static uint64_t upd_t; static int upd_back_;
+int bm_upd_state(void) {
+    static const char *const n[] = { "", "", "none", "new", "full", "failed" }; const char *e = getenv("UPD");
+    if (upd_st == BM_UPD_CHECK && pidos_micros() > upd_t + 500000) { upd_st = BM_UPD_NEW; for (int i = 2; e && i < 6; i++) if (!strcmp(e, n[i])) upd_st = i; }
+    if (upd_st == BM_UPD_LOAD && bm_upd_percent() >= 100) { upd_st = BM_UPD_INSTALL; upd_t = pidos_micros(); }
+    if (upd_st == BM_UPD_INSTALL && bm_upd_percent() >= 100) upd_st = BM_UPD_DONE;
+    return upd_st;
+}
+int bm_upd_percent(void) { int p = upd_st >= BM_UPD_LOAD ? (pidos_micros() - upd_t) / 20000 : 0; return p > 100 ? 100 : p; }
+int bm_upd_busy(void) { return upd_st >= BM_UPD_QUIET; } int bm_upd_error(void) { return BM_UPDE_WLAN; }
+const char *bm_upd_version(void) { return upd_back_ ? "0.45" : "0.47"; } const char *bm_upd_previous(void) { return "0.45"; }
+int bm_upd_settings_lost(void) { return getenv("LOST") != 0; }
+const char *bm_upd_line(int i) {
+    static const char *const l[] = { "Vv0.47", "HMenu", "-The menu now looks like the file managers of the DOS days: two blue panels, settings on the right, and the function keys in the last line", "-The file lists show the size",
+        "HUSB", "-A device goes on after a failed transfer", "-Keyboards that send reports of their own: 8BitDo with cable and receiver, and keyboards made with an Arduino (Leonardo, Pro Micro)", "HBluetooth", "-One", "-Two", "-Three", "-Four", "-Five", "Vv0.46", "HOther", "-Six", "-Seven", "-Eight is the last one" };
+    return i < (int) (sizeof l / sizeof *l) ? l[i] : NULL; }
+void bm_upd_ask_check(void) { upd_st = BM_UPD_CHECK; upd_t = pidos_micros(); } void bm_upd_ask_start(void) { upd_st = BM_UPD_LOAD; upd_t = pidos_micros(); upd_back_ = 0; }
+void bm_upd_ask_back(void) { upd_st = BM_UPD_INSTALL; upd_t = pidos_micros(); upd_back_ = 1; } void bm_upd_ask_restart(void) { printf("[restart after the update]\n"); upd_st = 0; }

@@ -126,6 +126,15 @@ bool StorageInit (CDevice *pCard, u64 ullCardSize, TStorageProgress *pProgress)
 		// card of v0.01, or power lost between formatting and copying
 		FILINFO Info;
 		if (f_stat ("SD:/sys", &Info) != FR_OK) CopyStarterFiles (false);
+		// the free BIOS is missing: the power went during an update, or somebody emptied the folder
+		else if (   (   f_stat ("SD:/roms/pidos/bios.bin", &Info) != FR_OK
+			     || f_stat ("SD:/roms/video/bochs/VGABIOS-lgpl-latest.bin", &Info) != FR_OK)
+			 && f_mount (&s_Boot, "SD2:", 1) == FR_OK)
+		{
+			f_mkdir ("SD:/roms");
+			pLog->Write (From, LogNotice, "the free BIOS was missing, put back: %s", CopyTree ("SD2:/data/roms", "SD:/roms", true) ? "yes" : "NO");
+			f_mount (0, "SD2:", 0);
+		}
 		return true;
 	}
 

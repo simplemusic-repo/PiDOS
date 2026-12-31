@@ -4,7 +4,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.45-2b6cb0" alt="v0.45"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.46-2b6cb0" alt="v0.46"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/CPU-486DX2--66%20%2B%20Turbo-555" alt="486DX2-66">
 <img src="https://img.shields.io/badge/3dfx-Voodoo-6b46c1" alt="Voodoo">
@@ -15,7 +15,7 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.45). For trying out, not yet for daily use.
+> Early stage of development (v0.46). For trying out, not yet for daily use.
 
 <table>
 <tr>
@@ -54,6 +54,7 @@ The keyboard in DOS is the line `KEYB` in `C:\FDAUTO.BAT` (German: delete the `R
 - floppy, hard disk and CD as image files, a folder as a hard disk; new ones are made in the menu
 - USB keyboards and mice (speed of the mouse from 10 to 200 % in the menu), also several keyboards at once and those that send reports of their own (8BitDo, made with an Arduino)
 - controllers over USB and Bluetooth, also Xbox controllers over Bluetooth LE
+- update from the menu, over WLAN or with a file copied to the card. Settings, disks and games stay
 - WLAN: the card as a network drive in your home network and in the browser
 - its own benchmarks: `PDBENCH` for the PC, `VDBENCH` for the Voodoo
 - screenshots with the *Print* key
@@ -183,6 +184,23 @@ with the turbo or stop with "Runtime error 200": then choose Off.
 *Show Pi speed* (menu, Graphics) shows: PC = the speed of the PC (should be 100 %), Pi = how much of its
 time the Pi needs for that; with the turbo also the clock and a real processor that would be about as fast in Doom.
 
+## Update
+
+Each version has two files in the [releases](https://github.com/simplemusic-repo/PiDOS/releases):
+
+| File | For |
+|---|---|
+| `PiDOSvX.XX.zip` | the full image, for a new card. Writing it erases the card |
+| `PiDOSvX.XX-update.zip` | the update, for a card that has PiDOS already. Settings, disks, games and ROMs stay |
+
+- **With WLAN** (from v0.46 on): menu, System, *Update*. PiDOS asks GitHub, shows what is new and installs it after Enter. It asks only then, never by itself
+- **Without WLAN** (from v0.46 on): copy `PiDOSvX.XX-update.zip`, as it is, to the drive PIDOS, then menu, System, *Update*
+- **From an older version**: unpack the update on a computer and copy what is in its two folders onto the drives PIDOSBOOT and PIDOS, as `UPDATE.txt` in it says
+
+If the power goes off in the middle, the Pi still starts, and the next start finishes the update. *Version
+before* in the same menu goes back to the version that was there. The FreeDOS disk `freedos.img` belongs to you and is not changed by an
+update: newer games or tools on it come only with the full image.
+
 ## Back to the start
 
 Menu, System, *Set to defaults*: resets all settings including the BIOS and restarts the Pi. Files and
@@ -233,6 +251,7 @@ scripts/setup.sh            # compiler, Circle, 86Box, SeaBIOS, firmware
 scripts/build-kernel.sh
 scripts/make-freedos.py FD14LITE.img work/freedos/freedos.img   # if you like
 scripts/make-image.sh       # work/out/PiDOSvX.XX.img
+scripts/make-update.sh      # work/out/PiDOSvX.XX-update.zip
 ```
 
 `FD14LITE.img` is the LiteUSB image of [FreeDOS 1.4](https://www.freedos.org/download/).
@@ -240,6 +259,7 @@ scripts/make-image.sh       # work/out/PiDOSvX.XX.img
 ## License
 
 GPL 3, see [LICENSE](LICENSE). Firmware for Bluetooth and WLAN: Cypress, see
-`image/bt/LICENCE.cypress.txt` and `image/wlan/LICENCE.txt`. Network: [lwIP](https://savannah.nongnu.org/projects/lwip/) (BSD).
+`image/bt/LICENCE.cypress.txt` and `image/wlan/LICENCE.txt`. Network: [lwIP](https://savannah.nongnu.org/projects/lwip/) (BSD),
+[Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (Apache 2.0), [miniz](https://github.com/richgel999/miniz) (MIT), certificates: Mozilla (MPL 2.0).
 86Box: GPL 2 or later. Circle: GPL 3. SeaBIOS: LGPL 3. FreeDOS: mostly GPL, the details and sources of the
 single programs are on the FreeDOS disk in `C:\FREEDOS\APPINFO` and `DOC`.

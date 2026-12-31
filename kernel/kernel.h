@@ -46,11 +46,13 @@ public:
 	int Rates (void);
 	bool SetRate (void);			// options.rate for the firmware; true: the Pi has to restart
 	void PowerOff (void);
+	void ShowUpdate (void) { DrawMenu (); }
 	static CKernel *Get (void) { return s_pThis; }
 
 	static void StartPC (void *);		// core 1
 
 private:
+	void DrawMenu (void);
 	void CheckRate (void);
 	void FollowRate (void);
 	void UpdateInput (void);

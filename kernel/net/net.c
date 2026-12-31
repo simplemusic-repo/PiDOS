@@ -219,6 +219,7 @@ static void link_apply(int up)
     }
 }
 
+int bm_upd_online(void) { char t[16]; return bm_net_ip(t) != 0; }       /* update.c */
 int bm_net_ip(char *out)
 {
     if (!nif_added || !link_is_up || ip4_addr_isany_val(*netif_ip4_addr(&nif))) { out[0] = 0; return 0; }
