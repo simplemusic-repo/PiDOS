@@ -35,10 +35,14 @@ mcopy -i "$P" "$PD_ROOT"/image/wlan/* ::data/sys/wlan/
 mcopy -i "$P" "$WORK/bios/bios.bin" ::data/roms/pidos/
 mcopy -i "$P" "$WORK/bios/vgabios.bin" ::data/roms/video/bochs/VGABIOS-lgpl-latest.bin
 # no data/sys/log.txt: the log and all measuring are off until the user makes that file
+# for DOS disks that are there already (README, "D: for the CD drive")
+FT=$(mktemp -d); nasm -f bin -o "$FT/CDFIRST.COM" "$PD_ROOT/dos/cdfirst.asm"
+mcopy -i "$P" "$FT/CDFIRST.COM" ::data/roms/pidos/	# a folder every updater fills
+CDF=$FT/CDFIRST.COM
 # FreeDOS hard disk, if it was made (scripts/make-freedos.py)
 # the batch and text files of freedos/ always as they are now, also on a disk made earlier
 if [[ -f $WORK/freedos/freedos.img ]]; then
-	FI="$WORK/freedos/freedos.img@@$((63 * 512))"; FT=$(mktemp -d)
+	FI="$WORK/freedos/freedos.img@@$((63 * 512))"; FT=$(mktemp -d); cp "$CDF" "$FT/"
 	sed 's/\r$//; s/$/\r/' "$PD_ROOT/freedos/fdauto.bat" > "$FT/FDAUTO.BAT"; mcopy -o -i "$FI" "$FT/FDAUTO.BAT" ::/FDAUTO.BAT
 	sed 's/\r$//; s/$/\r/' "$PD_ROOT/freedos/fdconfig.sys" > "$FT/FDCONFIG.SYS"; mcopy -o -i "$FI" "$FT/FDCONFIG.SYS" ::/FDCONFIG.SYS
 	for f in bench:/BENCH.BAT doom:/GAMES/DOOM.BAT quake:/GAMES/QUAKE.BAT duke:/GAMES/DUKE.BAT turrican:/GAMES/TURRICAN.BAT \
@@ -48,6 +52,7 @@ if [[ -f $WORK/freedos/freedos.img ]]; then
 	mdir -i "$FI" ::/GAMES/QUAKEFX >/dev/null 2>&1 && mcopy -o -i "$FI" "$PD_ROOT/freedos/qfxbench.cfg" ::/GAMES/QUAKEFX/QFXBENCH.CFG \
 		&& mcopy -o -i "$FI" "$PD_ROOT/freedos/qfxown.bat" ::/GAMES/QUAKEFX/QFXOWN.BAT
 	nasm -f bin -o "$FT/PDBENCH.COM" "$PD_ROOT/dos/pdbench.asm" && mcopy -o -i "$FI" "$FT/PDBENCH.COM" ::/FREEDOS/BIN/PDBENCH.COM
+	mcopy -o -i "$FI" "$FT/CDFIRST.COM" ::/FREEDOS/BIN/CDFIRST.COM
 	bash "$PD_ROOT/dos/voodoo/build.sh" "$FT/VDBENCH.COM" && mcopy -o -i "$FI" "$FT/VDBENCH.COM" ::/FREEDOS/BIN/VDBENCH.COM
 	rm -rf "$FT"
 	mcopy -i "$P" "$WORK/freedos/freedos.img" ::data/hdd/

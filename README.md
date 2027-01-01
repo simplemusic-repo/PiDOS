@@ -179,6 +179,18 @@ at Disk 1 to 3.
 Menu, *Floppies, CD*: insert images, or make an empty floppy with **New floppy** (360 KB to 1.44 MB).
 Ctrl+Tab does the same while the PC runs.
 
+**D: for the CD drive:** DOS gives the letters to the hard disks first, so with a second hard disk the CD drive
+becomes E:. Many games expect it at D:. With *CD is always D:* in the menu under *Floppies, CD* (off at first,
+valid from the next start of the PC) the CD drive keeps D:, and the hard disks from D: on move up one letter.
+Programs that were installed on D: may then have to be told the new letter. The FreeDOS disk of a new card has
+the program for this, `CDFIRST`. A DOS disk from before v0.50 needs it once:
+
+1. Copy `CDFIRST.COM` from the folder `roms/pidos` on the drive PIDOS into a folder that is a hard disk of the PC
+2. In DOS: `copy d:\cdfirst.com c:\freedos\bin`
+3. `edit c:\fdauto.bat`, and add a line `CDFIRST` above the line with `SHSUCDX`
+
+With MS-DOS it belongs into `AUTOEXEC.BAT` above `MSCDEX`; that has not been tried yet.
+
 ## Turbo
 
 Menu, PC, Turbo:

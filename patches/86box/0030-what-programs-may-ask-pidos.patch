@@ -1,0 +1,15 @@
+--- a/src/86box.c
++++ b/src/86box.c
+@@ -2186,6 +2186,12 @@
+        the IDE controllers present are not some form of PCI. */
+     ide_drives_set_shadow();
+ 
++    /* PiDOS: what programs of the PC may ask it */
++    {
++        extern void pidos_ports(void);
++        pidos_ports();
++    }
++
+     /* Every IDE board is up by now: check them against what the settings
+        show for each. */
+     ide_plan_check();

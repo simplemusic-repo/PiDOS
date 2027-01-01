@@ -58,7 +58,7 @@ static const struct { const char *name; int *v; int max; } ini[] = {
     { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
     { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 },
     { "turbo", &options.turbo, 2 }, { "rate", &options.rate, RATE_COUNT - 1 }, { "rateset", &options.rateset, 1 }, { "follow", &options.follow, 1 }, { "followok", &options.followok, 3 }, { "ratetest", &options.ratetest, 2 }, { "monitor", &options.monitor, 65535 },
-    { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 }, { "mousespeed", &options.mousespeed, 200 },
+    { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "cdfirst", &options.cdfirst, 1 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 }, { "mousespeed", &options.mousespeed, 200 },
     { "pada", &options.pad[0], 0x3FF }, { "padb", &options.pad[1], 0x3FF }, { "padc", &options.pad[2], 0x3FF }, { "padd", &options.pad[3], 0x3FF }, { "pade", &options.pad[4], 0x3FF }, { "padf", &options.pad[5], 0x3FF }, { "padg", &options.pad[6], 0x3FF }, { "padh", &options.pad[7], 0x3FF }, { "padi", &options.pad[8], 0x3FF }, { "padj", &options.pad[9], 0x3FF }, { "padk", &options.pad[10], 0x3FF }, { "padl", &options.pad[11], 0x3FF }, { "padm", &options.pad[12], 0x3FF },
     { "pfn0", &options.padfn[0], 31 }, { "pfn1", &options.padfn[1], 31 }, { "pfn2", &options.padfn[2], 31 }, { "pfn3", &options.padfn[3], 31 }, { "pfn4", &options.padfn[4], 31 }, { "pfn5", &options.padfn[5], 31 }, { "pfn6", &options.padfn[6], 31 }, { "pfn7", &options.padfn[7], 31 }, { "pfn8", &options.padfn[8], 31 }, { "pfn9", &options.padfn[9], 31 }, { "pfna", &options.padfn[10], 31 }
 };
@@ -238,7 +238,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DISKS, A_FLOPPIES, A_MOUSE, A_PAD, A_NET, A_MEN
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
        R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADF0, R_PADFLAST = R_PADF0 + PADFN_COUNT - 1, R_PADRATE, R_PADHELD, R_GPIOJOY,
-       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY, R_UPDATE, R_BEFORE, R_LOG };
+       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY, R_UPDATE, R_BEFORE, R_LOG, R_CDFIRST };
 static int  rows[40], nrows, rtop;
 static char message[100];
 
@@ -249,7 +249,7 @@ build_rows(void)
     static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_RATE, R_FOLLOW, R_SHAPE, R_BORDER, R_SPEED, -1 };
     static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
     static const int hd[]    = { R_DISK, R_DISK + 1, R_DISK + 2, R_NEWDIR, R_NEWDISK, -1 };
-    static const int fd[]    = { SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, R_NEWFLOPPY, SET_CD, R_MEDIA + 2, -1 };
+    static const int fd[]    = { SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, R_NEWFLOPPY, SET_CD, R_MEDIA + 2, R_CDFIRST, -1 };
     static const int mou[]   = { SET_MOUSE, R_OPTS + SET_MOUSE, R_MOUSE, -1 };
     static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, R_UPDATE, R_BEFORE, R_LOG, -1 };
     static int       pad[40];
@@ -322,6 +322,7 @@ row_label(int r)
         case R_UPDATE:    return "Update";
         case R_BEFORE:    return T("Version davor", "Version before");
         case R_LOG:       return T("Log-Datei", "Log file");
+        case R_CDFIRST:   return T("CD ist immer D:", "CD is always D:");
         case R_KEYS:      return T("Tasten Strg+Esc usw.", "Keys Ctrl+Esc etc.");
         case R_SPEED:     return T("Pi-Tempo zeigen", "Show Pi speed");
         case R_OUT:       return T("Ausgang", "Output");
@@ -421,6 +422,7 @@ row_value(int r)
         case R_KEYS:  return onoff(options.hotkeys);
         case R_SPEED: return onoff(options.speed);
         case R_LOG:   return onoff(menu_log());
+        case R_CDFIRST: return onoff(options.cdfirst);
         case R_FOLLOW: return onoff(options.follow);
         case R_WLAN:  return onoff(bm_wlan_cfg_on());
         case R_NETNAME: {
@@ -791,6 +793,10 @@ change(int r, int d)
         case R_LANG:  options.language ^= 1; break;
         case R_KEYS:  options.hotkeys ^= 1; break;
         case R_SPEED: options.speed ^= 1; break;
+        case R_CDFIRST:
+            options.cdfirst ^= 1;
+            snprintf(message, sizeof message, "%s", T("Gilt nach dem Neustart des PCs. Platten ab D: rücken einen Buchstaben weiter.", "From the next start of the PC on. Hard disks from D: on move up one letter."));
+            break;
         case R_LOG: {
             int on = !menu_log();
             menu_action(ACT_LOG);

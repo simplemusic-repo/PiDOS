@@ -13,6 +13,8 @@
 #include <86box/runctl.h>
 #include <86box/mouse.h>
 #include <86box/hdd.h>
+#include <86box/io.h>
+#include <86box/cdrom.h>
 #include <86box/gameport.h>
 #include <86box/mem.h>
 #include <86box/rom.h>
@@ -132,4 +134,18 @@ pidos_mouse(int dx, int dy, int wheel, int buttons)
     if (wheel)
         mouse_set_z(wheel);
     mouse_set_buttons_ex(buttons);
+}
+
+/* What the programs in dos/ ask PiDOS: 5044h 'P', 5045h A0h, bit 0: the CD drive is to be D: (dos/cdfirst.asm) */
+static uint8_t
+ask_read(uint16_t port, UNUSED(void *priv))
+{
+    return port & 1 ? 0xA0 | (options.cdfirst && cdrom[0].bus_type != CDROM_BUS_DISABLED) : 'P';
+}
+
+/* on every board, at the end of pc_reset_hard_init() */
+void
+pidos_ports(void)
+{
+    io_sethandler(0x5044, 2, ask_read, NULL, NULL, NULL, NULL, NULL, NULL);
 }

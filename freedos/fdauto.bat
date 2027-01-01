@@ -9,6 +9,7 @@ SET BLASTER=A220 I5 D1 H5 T6
 REM Keyboard: US. Another one, e.g. German: remove REM from the next line
 REM LH KEYB GR
 LH CTMOUSE
+CDFIRST
 LH SHSUCDX /QQ /D:CDROM001
 ECHO.
 ECHO  PiDOS with FreeDOS 1.4
