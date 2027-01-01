@@ -19,6 +19,9 @@ void        pidos_power_off(void);
 void       *pidos_audio_open(int rate);
 void        pidos_audio_close(void *src);
 void        pidos_audio(void *src, const void *buf, int frames, int gain);
+/* to the USB-MIDI cable, whole messages; never waits */
+void        pidos_midi(const uint8_t *msg, int n);
+const char *pidos_midi_cable(void);                 /* its name, NULL: none plugged in */
 /* a finished picture, 0xXXRRGGBB; must be copied before it returns */
 void        pidos_picture(const uint32_t *pixels, unsigned pitch, unsigned w, unsigned h);
 
@@ -48,6 +51,7 @@ void        pidos_closedir(void *dir);
 /* the core gives */
 void keyboard_input(int down, uint16_t scan);
 void pidos_mouse(int dx, int dy, int wheel, int buttons);
+int  pidos_font_state(void);                        /* core/midiout.c */
 int  pidos_core_init(void);                         /* settings, ROMs, hard reset; 0: no */
 void pidos_core_run(void);                          /* the PC, until it is switched off */
 int  pidos_core_load(void);                         /* percent of the time of one core of the Pi the PC needs */

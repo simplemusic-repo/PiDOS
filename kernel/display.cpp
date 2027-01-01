@@ -71,7 +71,7 @@ static bool GetPanel (const u8 *b, unsigned *pWidth, unsigned *pHeight)
 
 CDisplayPC::CDisplayPC (void)
 :	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_bHold (false), m_nBlink (0), m_nCornerOld (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
-	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nSignalWidth (0), m_nSignalHeight (0), m_nBlocks (0), m_nPage (0), m_nPages (0), m_nBaseRate (0), m_nBaseGap (0), m_nLineLength (0), m_nFlipTicks (0), m_nFlipLine (0)
+	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nFilter (FILTER_SHARP), m_nSignalWidth (0), m_nSignalHeight (0), m_nBlocks (0), m_nPage (0), m_nPages (0), m_nBaseRate (0), m_nBaseGap (0), m_nLineLength (0), m_nFlipTicks (0), m_nFlipLine (0)
 {
 	m_Corner[0] = m_Status[0] = 0;
 }
@@ -330,7 +330,7 @@ bool CDisplayPC::CanShow (unsigned nRate) const
 	       && (u64) (m_nSignalHeight + m_nSignalHeight / 30) * nRate / 1000 >= (unsigned) (nLines - 1) * 1000;
 }
 
-static unsigned s_nMapW;
+static unsigned s_nMapW, s_nMapFilter;
 
 void CDisplayPC::Written (unsigned y0, unsigned y1)
 {
@@ -369,6 +369,13 @@ void CDisplayPC::SetShape (unsigned nShape, unsigned nBorder)
 	else Redraw ();
 }
 
+void CDisplayPC::SetFilter (unsigned nFilter)
+{
+	if (nFilter == m_nFilter || nFilter >= FILTER_COUNT) return;
+	m_nFilter = nFilter;
+	if (!m_bSplash) Redraw ();
+}
+
 // one line of the PC, stretched; soft edges only where pixels meet
 static void ScaleLine (u32 *pDest, const u32 *pSource, unsigned n)
 {
@@ -382,10 +389,11 @@ static void ScaleLine (u32 *pDest, const u32 *pSource, unsigned n)
 	}
 }
 
-static void MixLines (u32 *pDest, const u32 *a, const u32 *b, unsigned m, unsigned n)
+// nLight: 0..256, how bright the line is
+static void MixLines (u32 *pDest, const u32 *a, const u32 *b, unsigned m, unsigned n, unsigned nLight)
 {
 	if (m == 0) b = a;
-	uint8x8_t ma = vdup_n_u8 (255 - m), mb = vdup_n_u8 (m);
+	uint8x8_t ma = vdup_n_u8 ((255 - m) * nLight >> 8), mb = vdup_n_u8 (m * nLight >> 8);
 	for (unsigned x = 0; x < n; x += 4)
 	{
 		uint8x16_t va = vreinterpretq_u8_u32 (vld1q_u32 (a + x)), vb = vreinterpretq_u8_u32 (vld1q_u32 (b + x));
@@ -396,13 +404,14 @@ static void MixLines (u32 *pDest, const u32 *a, const u32 *b, unsigned m, unsign
 }
 
 // place of output pixel i (of nOut) in nIn pixels: 24.8, with steep edges
-static void Place (unsigned i, unsigned nIn, unsigned nOut, unsigned *pLeft, unsigned *pMix)
+// bSoft: the plain middle between two pixels, as a tube blurs them
+static void Place (unsigned i, unsigned nIn, unsigned nOut, unsigned *pLeft, unsigned *pMix, bool bSoft)
 {
 	int p = (int) (((2 * (u64) i + 1) * nIn * 256) / (2 * nOut)) - 128;
 	if (p < 0) p = 0;
 	unsigned nLeft = p >> 8;
 	int m = p & 255;
-	if (nOut > nIn) m = (m - 128) * (int) nOut / (int) nIn + 128;	// sharper the more it grows
+	if (nOut > nIn && !bSoft) m = (m - 128) * (int) nOut / (int) nIn + 128;	// sharper the more it grows
 	if (m < 0) m = 0;
 	if (m > 255) m = 255;
 	if (nLeft >= nIn - 1) { nLeft = nIn - 1; m = 0; }
@@ -410,18 +419,19 @@ static void Place (unsigned i, unsigned nIn, unsigned nOut, unsigned *pLeft, uns
 	*pMix = m;
 }
 
-void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h)
+void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h, unsigned nFilter)
 {
-	if (w != s_nMapW)
+	if (w != s_nMapW || nFilter != s_nMapFilter)
 	{
 		for (unsigned x = 0; x < m_nPicWidth; x++)
 		{
 			unsigned l, m;
-			Place (x, w, m_nPicWidth, &l, &m);
+			Place (x, w, m_nPicWidth, &l, &m, nFilter != FILTER_SHARP);
 			s_Left[x] = l == w - 1 && w > 1 ? l - 1 : l;
 			s_Mix[x] = l == w - 1 && w > 1 ? 255 : m;
 		}
 		s_nMapW = w;
+		s_nMapFilter = nFilter;
 	}
 	if (m_nPages <= 2) WaitShown ();
 	m_nPage = (m_nPage + 1) % m_nPages;
@@ -439,15 +449,24 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 			for (unsigned x = 0; x < CORNER_W * 8 * z; x++) p[x] = 0;
 		}
 	}
+	// the lines of the old games: VGA shows 200 of them twice; the finer pictures have none to see
+	unsigned nLines = nFilter != FILTER_LINES || h > 480 || h < 100 ? 0 : h > 300 ? h / 2 : h;
+	if (nLines * 3 > m_nPicHeight) nLines = 0;
 	int Have[2] = { -1, -1 };
 	for (unsigned y = 0; y < m_nPicHeight; y++, pDest += nPitchOut)
 	{
 		unsigned l, m;
-		Place (y, h, m_nPicHeight, &l, &m);
+		Place (y, h, m_nPicHeight, &l, &m, nFilter == FILTER_SOFT);
+		unsigned nLight = 256;
+		if (nLines)			// dark between two lines: up to 45 %
+		{
+			int d = (int) ((2 * y + 1) * nLines * 256 / (2 * m_nPicHeight) & 255) - 128;
+			nLight -= d * d * 115 >> 14;
+		}
 		unsigned l2 = l + 1 < h ? l + 1 : l;
 		if (Have[l & 1] != (int) l) { ScaleLine (s_Line[l & 1], pPixels + l * nPitch, m_nPicWidth); Have[l & 1] = l; }
 		if (m && Have[l2 & 1] != (int) l2) { ScaleLine (s_Line[l2 & 1], pPixels + l2 * nPitch, m_nPicWidth); Have[l2 & 1] = l2; }
-		MixLines ((u32 *) pDest, s_Line[l & 1], s_Line[l2 & 1], m, m_nPicWidth);
+		MixLines ((u32 *) pDest, s_Line[l & 1], s_Line[l2 & 1], m, m_nPicWidth, nLight);
 	}
 	DrawCorner ((u8 *) (uintptr) m_pFrameBuffer->GetBuffer () + (size_t) m_nPage * m_nHeight * nPitchOut);
 	DataSyncBarrier ();
@@ -509,10 +528,10 @@ void CDisplayPC::Redraw (void)
 {
 	if (m_bHold) return;
 	const TPicture *p = s_Picture[s_nRead];
-	if (m_nShown && p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h);
+	if (m_nShown && p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h, m_nFilter);
 }
 
-void CDisplayPC::Show (const u32 *pPixels, unsigned w, unsigned h) { m_bSplash = false; Draw (pPixels, w, w, h); }
+void CDisplayPC::Show (const u32 *pPixels, unsigned w, unsigned h) { m_bSplash = false; Draw (pPixels, w, w, h, FILTER_SHARP); }
 
 void CDisplayPC::Update (void)
 {
@@ -528,7 +547,7 @@ void CDisplayPC::Update (void)
 		m_bSplash = false;
 	}
 	if (m_bHold) return;
-	if (p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h);
+	if (p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h, m_nFilter);
 	t = CTimer::GetClockTicks () - t;
 	if (t > m_nMaxUs) m_nMaxUs = t;
 	m_nShown++;
@@ -552,7 +571,7 @@ void CDisplayPC::Splash (void)
 		for (unsigned i = 0; i < SPLASH_W * SPLASH_H; i++) s_pPixels[i] = s_Splash[p[i]];
 	}
 	m_bSplash = false;				// no dots while the page changes
-	for (unsigned i = 0; i < m_nPages; i++) Draw (s_pPixels, SPLASH_W, SPLASH_W, SPLASH_H);
+	for (unsigned i = 0; i < m_nPages; i++) Draw (s_pPixels, SPLASH_W, SPLASH_W, SPLASH_H, FILTER_SHARP);
 	m_bSplash = true;
 	if (m_Status[0]) { char Text[sizeof m_Status]; strcpy (Text, m_Status); Status (Text); }
 }
@@ -625,5 +644,5 @@ void CDisplayPC::Text (const char *pTitle, const char *pText)
 	};
 	Line (pTitle, 4, 3, 0xFFA000);
 	for (unsigned y = 6; y < 24 && *pText; y++) pText = Line (pText, 4, y, 0xFFFFFF);
-	for (unsigned i = 0; i < m_nPages; i++) Draw (Pixels, 640, 640, 400);
+	for (unsigned i = 0; i < m_nPages; i++) Draw (Pixels, 640, 640, 400, FILTER_SHARP);
 }

@@ -11,6 +11,7 @@ NOT_MACHINES = {'unittester'}
 # cards that are left out: chips whose code is not built in
 NOT_VIDEO = r'verite|creative_ct6240|voodoo_(banshee|3)|rage|xpert128|aiw128|mach64gt|millennium|mystique|mga_|matrox|productiva|savage|trio3d|velocity|hd44780|im1024|pgc|iskra|nga|gb1024|qvision|inmos'
 NOT_SOUND = r'mca|pc98|ct2720|ac97|ad1881|cs4297a|si3036|usb|opl2board|imfc|speech|ssi2001|soundmaster|voicemaster|reply|mcv|chipchat|acpa|ncr|entertainer|pssj|tndy|saaym|mmb|vortex2|sscape'
+NOT_NETWORK = r'modem_device|plip|pe1_|pe2_|pe3_|lgy98|threec592|threec597|threec529|ibm_|ethernext|wd8003eta|wd8003ea_|wd8013epa|nec_pk|de202|de220p'
 
 def read(p): return open(os.path.join(src, p), encoding='utf-8', errors='replace').read()
 def write(p, t):
@@ -45,3 +46,4 @@ a = t.index('video_cards_migrate[] = {') + 25; b = t.index('\n};', a)
 t = t[:a] + '\n'.join(l for l in t[a:b].split('\n') if not ((m := re.search(r'\.device = &(\w+)', l)) and re.search(NOT_VIDEO, m.group(1)))) + t[b:]
 open(p, 'w').write(t)
 cut('sound/sound.c', 'sound.c', 'sound_cards[] = {', NOT_SOUND, r'\{\s*&(\w+)')
+cut('network/network.c', 'network.c', 'net_cards[] = {', NOT_NETWORK, r'\{\s*&(\w+)')

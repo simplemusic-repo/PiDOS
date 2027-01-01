@@ -61,7 +61,8 @@ The keyboard in DOS is the line `KEYB` in `C:\FDAUTO.BAT` (German: delete the `R
 
 - 486DX2-66 with 64 MB of RAM (changeable in the menu), its own recompiler (JIT) for ARM64, turbo up to 400 MHz
 - 3dfx Voodoo 1 / 2 on two cores of the Pi of its own
-- Sound Blaster 16, sound over HDMI, USB or the jack
+- Sound Blaster 16, sound over HDMI, USB or the jack. General MIDI with SoundFonts, or a real synthesizer on a USB-MIDI cable
+- a network card for the PC, through the WLAN of the Pi
 - a free BIOS ([SeaBIOS](https://www.seabios.org)): starts without any other ROMs; with the ROM set of 86Box (not included) all its boards, from the IBM PC of 1981 to the Pentium III
 - floppy, hard disk and CD as image files, a folder as a hard disk; new ones are made in the menu
 - USB keyboards and mice (speed of the mouse from 10 to 200 % in the menu), also several keyboards at once and those that send reports of their own (8BitDo, made with an Arduino)
@@ -140,6 +141,34 @@ after the next start of the PC.
 
 The WLAN password is stored readable in `sys/wlan.txt` on the card.
 
+### A network card for the PC
+
+Menu, Network, *Card in the PC*: choose *NE2000 Compatible*, *Save*. The WLAN has to be connected. Two ways, row *the PC is*:
+
+- **behind the Pi** (default): the PC gets its address from PiDOS (DHCP, 10.0.2.15) and reaches everything through the Pi, nobody reaches the PC
+- **in the home network**: the PC gets an address of its own from your router, for network games and for servers on the PC
+
+In DOS type `NET`: it loads the driver, gets the address and gives you `PING` and `HTGET` ([mTCP](http://www.brutman.com/mTCP/)). On an 8088 or 8086
+choose *NE2000 Compatible 8-bit* and type `NET XT`. Windows 95 and 98 have drivers for the NE2000 and, on a PC with PCI, the *Realtek RTL8139C+* of their own or on the
+disks of the cards.
+
+`NET` is on the FreeDOS disk of a new card. For a DOS disk from before v0.51: copy `tools.img` from `roms/pidos` into the folder `fdd` of the card,
+insert it as A: and type `A:\INSTALL`.
+
+## MIDI
+
+Menu, Sound, *MIDI*:
+
+- **SoundFont**: PiDOS plays General MIDI itself. A small SoundFont comes with it. Others (`.sf2`) go into the folder `soundfonts` of the card and are chosen in the row below
+- **USB-MIDI**: everything goes to a synthesizer on a USB-MIDI cable, for example a Roland SC-55 or an MT32-Pi
+
+In the setup of the game choose *General MIDI*, *Roland MPU-401* or *Sound Canvas*, port 330. The Sound Blaster 16 has such a port, with other sound cards
+PiDOS adds an MPU-401 card by itself.
+
+## Picture filter
+
+Menu, Graphics, *Picture filter*: **Sharp** (default), **Smooth**, or **Scanlines** with the dark lines of an old monitor for pictures of up to 480 lines.
+
 ## Real boards and cards
 
 Unpack the [ROM set of 86Box](https://github.com/86Box/roms/releases) into the folder `roms` of the card.
@@ -149,14 +178,18 @@ of 1981 to the Pentium III, with many video and sound cards, each with its own o
 missing is not in the list.
 
 Nothing is left out for being too fast: what the Pi cannot run at full speed has the remark *Pi too slow*. It can
-still be chosen, but the PC then runs slower than real time and the sound falters.
+still be chosen. The games then run slower, but sound, music and the clock keep their speed.
 
 Some BIOSes measure times at the start and do not get along with the turbo. If the screen stays black for 12
 seconds, PiDOS starts such a board again, and from then on it has the turbo only after its BIOS. Still black: take
 another processor. Old boards with the micro channel bus (IBM PS/2) do not see the hard disks of
 PiDOS.
 
-Menu, System, *Ready-made PCs*: 286, 386DX, 486DX2, 486DX4 and Pentium, all set up.
+Menu, System, *Ready-made PCs*: 8088 with CGA and 8086 with VGA (both with an AdLib, for the games that run too fast
+anywhere else), 286, 386DX, 486DX2, 486DX4 and Pentium, all set up.
+
+**BASIC games:** GW-BASIC runs on any of them. `BASICA.COM` of PC-DOS needs the BASIC in the ROM of an original IBM: the ready-made
+8088 is an IBM PC XT with it. Neither program comes with PiDOS.
 
 If the BIOS of a board asks about the empty battery at its first start, PiDOS presses the key itself and
 saves the setup. If it does not find the hard disk, an extra BIOS from the ROM set helps (XT-IDE); the PC
@@ -328,5 +361,8 @@ scripts/make-update.sh      # work/out/PiDOSvX.XX-update.zip
 GPL 3, see [LICENSE](LICENSE). Firmware for Bluetooth and WLAN: Cypress, see
 `image/bt/LICENCE.cypress.txt` and `image/wlan/LICENCE.txt`. Network: [lwIP](https://savannah.nongnu.org/projects/lwip/) (BSD),
 [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) (Apache 2.0), [miniz](https://github.com/richgel999/miniz) (MIT), certificates: Mozilla (MPL 2.0).
+SoundFont player: [TinySoundFont](https://github.com/schellingb/TinySoundFont) (MIT), the SoundFont: TimGM6mb by Tim Brechbill (GPL 2).
+Network for DOS: packet drivers of Crynwr (GPL) and [mTCP](http://www.brutman.com/mTCP/) by Michael Brutman (GPL 3), both with their sources in
+[MicroWeb](https://github.com/jhhoward/MicroWeb).
 86Box: GPL 2 or later. Circle: GPL 3. SeaBIOS: LGPL 3. FreeDOS: mostly GPL, the details and sources of the
 single programs are on the FreeDOS disk in `C:\FREEDOS\APPINFO` and `DOC`.

@@ -8,6 +8,7 @@ Copy your own files to the drive PIDOS:
 
   fdd, hdd, cd    floppies, hard disks and CDs (image files)
   hdd/<folder>    a folder as a hard disk: add it in the menu under Hard disks
+  soundfonts      SoundFonts (.sf2) for MIDI: menu, Sound
   roms            if you like, the ROM set of 86Box: the folders machines,
                   video, sound ... go straight into roms. Then the menu
                   offers real boards and cards.

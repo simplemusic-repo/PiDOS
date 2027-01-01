@@ -36,6 +36,9 @@
 #include "settings.h"
 #include "menu.h"
 #include <86box/keyboard.h>
+#include <86box/midi.h>
+#include <86box/network.h>
+#include <dirent.h>
 
 extern void config_save(void);
 
@@ -58,6 +61,7 @@ device_of(int row)
         case SET_SOUND:
         case SET_SOUND2:  return val[row] == 1 ? machine_get_snd_device(val[SET_MACHINE]) : sound_card_getdevice(val[row]);
         case SET_MOUSE:   return mouse_get_device(val[row]);
+        case SET_NET:     return val[row] ? network_card_getdevice(val[row]) : NULL;
         default:          return NULL;
     }
 }
@@ -132,6 +136,36 @@ xt_board(int m)
     int t = machine_get_type(m);
     return t == MACHINE_TYPE_8088 || t == MACHINE_TYPE_8086 || t == MACHINE_TYPE_186;
 }
+
+/* ---------------- SoundFonts ---------------- */
+
+#define FONTS 100
+static char fonts[FONTS][64];                   /* 0: the one that comes with PiDOS */
+static int  nfonts;
+static int  font_cmp(const void *a, const void *b) { return strcasecmp(a, b); }
+static void
+find_fonts(void)
+{
+    char           path[600];
+    struct dirent *e;
+    DIR           *d;
+
+    snprintf(path, sizeof path, "%s/soundfonts", pidos_root());
+    fonts[0][0] = 0;
+    nfonts      = 1;
+    mkdir(path, 0777);                          /* cards from before v0.51 do not have it */
+    if ((d = opendir(path))) {
+        while (nfonts < FONTS && (e = readdir(d))) {
+            const char *x = strrchr(e->d_name, '.');
+            if (e->d_name[0] != '.' && x && !strcasecmp(x, ".sf2") && strlen(e->d_name) < sizeof fonts[0]) strcpy(fonts[nfonts++], e->d_name);
+        }
+        closedir(d);
+    }
+    qsort(fonts + 1, nfonts - 1, sizeof fonts[0], font_cmp);
+    val[SET_FONT] = 0;
+    for (int i = 1; i < nfonts; i++) if (!strcmp(fonts[i], options.sf2)) val[SET_FONT] = i;
+}
+static int midi_is(const char *name) { return !strcmp(midi_out_device_get_internal_name(val[SET_MIDI]), name); }
 
 static int want_mem;                            /* what was chosen last, for boards that can have it */
 
@@ -241,6 +275,22 @@ set_lists(void)
         }
         settle(row);
     }
+    for (i = 0; midi_out_device_getdevice(i); i++)
+        if (midi_out_device_available(i)) add(SET_MIDI, i);
+    settle(SET_MIDI);
+    for (i = 0; i < nfonts && midi_is("pidos_sf2"); i++) add(SET_FONT, i);
+    type = val[SET_FONT];
+    settle(SET_FONT);
+    if (!list[SET_FONT].n) val[SET_FONT] = type;            /* kept while it is not in use */
+    add(SET_NET, 0);
+    static const char *const easy[] = { "ne2k", "ne2k8", "ne2kpci", "rtl8139c+", "pcnetpci" };     /* every system has drivers for these */
+    for (int k = 0; k < 6; k++)
+        for (i = 2; network_card_getdevice(i); i++) {
+            int e = 0;
+            while (e < 5 && strcmp(network_card_get_internal_name(i), easy[e])) e++;
+            if (e == k && network_card_available(i) && device_is_valid(network_card_getdevice(i), m)) add(SET_NET, i);
+        }
+    settle(SET_NET);
     for (i = 0; i < mouse_get_ndev(); i++)
         if (i != 1 || machine_has_flags(m, MACHINE_MOUSE))
             if (device_is_valid(mouse_get_device(i), m))
@@ -286,6 +336,14 @@ set_name(int row, int i)
             if (id == 0) return NULL;
             d = id == 1 ? machine_get_snd_device(val[SET_MACHINE]) : sound_card_getdevice(id);
             return d ? d->name : "-";
+        case SET_MIDI:
+            if (!id) return NULL;
+            if (!strcmp(midi_out_device_get_internal_name(id), "pidos_usbmidi") && !pidos_midi_cable()) return options.language ? "USB-MIDI (not plugged in)" : "USB-MIDI (nicht eingesteckt)";
+            return midi_out_device_getdevice(id)->name;
+        case SET_FONT:
+            if (id) return fonts[id];
+            return options.language ? "comes with PiDOS" : "von PiDOS";
+        case SET_NET:     return id == 0 ? NULL : network_card_getdevice(id)->name;
         case SET_MOUSE:   return id == 0 ? NULL : mouse_get_device(id)->name;
         case SET_FDD_A:
         case SET_FDD_B:   return id == 0 ? NULL : fdd_getname(id);
@@ -326,6 +384,9 @@ set_begin(void)
     val[SET_VOODOO]  = voodoo_enabled;
     val[SET_SOUND]   = sound_card_current[0];
     val[SET_SOUND2]  = sound_card_current[1];
+    val[SET_MIDI]    = midi_output_device_current;
+    val[SET_NET]     = net_cards_conf[0].device_num;
+    find_fonts();
     val[SET_MOUSE]   = mouse_type;
     val[SET_FDD_A]   = drives[0].type;
     val[SET_FDD_B]   = drives[1].type;
@@ -515,6 +576,10 @@ apply(UNUSED(void *arg))
     voodoo_enabled  = val[SET_VOODOO];
     sound_card_current[0] = val[SET_SOUND];
     sound_card_current[1] = val[SET_SOUND2];
+    midi_output_device_current = val[SET_MIDI];
+    snprintf(options.sf2, sizeof options.sf2, "%s", fonts[val[SET_FONT]]);
+    net_cards_conf[0].device_num = val[SET_NET];
+    net_cards_conf[0].net_type   = val[SET_NET] ? NET_TYPE_SLIRP : NET_TYPE_NONE;
     mouse_type      = val[SET_MOUSE];
     fdd_set_type(&drives[0], val[SET_FDD_A]);
     fdd_set_type(&drives[1], val[SET_FDD_B]);
@@ -548,7 +613,7 @@ set_pc(const char *board, const char *family, int mhz, int mb, const char *video
     for (i = 0; cpu_families[f].cpus[i].cpu_type; i++)
         if ((int) (cpu_families[f].cpus[i].rspeed / 1000000) == mhz && cpu_is_eligible(&cpu_families[f], i, m)) val[SET_SPEED] = i;
     val[SET_FPU]     = FPU_INTERNAL;
-    val[SET_MEM]     = want_mem = mb * 1024;
+    val[SET_MEM]     = want_mem = mb ? mb * 1024 : 640;
     val[SET_JIT]     = 1;
     val[SET_VOODOO]  = 0;
     val[SET_SOUND]   = sound_card_get_from_internal_name((char *) sound);
@@ -561,6 +626,8 @@ set_pc(const char *board, const char *family, int mhz, int mb, const char *video
 
 #include "cmos.h"                               /* what their BIOS keeps, set up already */
 static const struct { const char *name, *board, *family; int mhz, mb; const char *video, *sound; int turbo; const uint8_t *cmos; } ready[] = {
+    { "8088    4.77 MHz, CGA, AdLib",       "ibmxt",      "8088",          4,  0, "cga",             "adlib", 0, NULL },
+    { "8086    8 MHz, VGA, AdLib",          "deskpro",    "8086",          8,  0, "vga",             "adlib", 0, NULL },
     { "286     12 MHz, 4 MB",               "mr286",      "286",          12,  4, "et4000ax",        "sb16", 0, cmos_mr286 },
     { "386DX   40 MHz, 8 MB",               "award495",   "i386dx",       40,  8, "et4000ax",        "sb16", 0, cmos_award495 },
     { "486DX2  66 MHz, 16 MB",              "vli486sv2g", "i486dx2",      66, 16, "s3_86c805_vlb",   "sb16", 0, cmos_vli486sv2g },
@@ -627,7 +694,7 @@ opt_open(int row)
     opt_dev = device_of(row);
     opt_n   = 0;
     if (!opt_dev || !opt_dev->config) return 0;
-    device_set_context(&opt_ctx, opt_dev, row == SET_SOUND ? 1 : row == SET_SOUND2 ? 2 : 0);
+    device_set_context(&opt_ctx, opt_dev, row == SET_SOUND ? 1 : row == SET_SOUND2 ? 2 : row == SET_NET ? 1 : 0);
     for (const device_config_t *c = opt_dev->config; c->type != CONFIG_END && opt_n < 48; c++) {
         int t = c->type & CONFIG_TYPE_MASK;
         if (c->type & CONFIG_DEP) continue;

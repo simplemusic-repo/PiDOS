@@ -1,0 +1,20 @@
+--- a/src/network/net_ne2000.c
++++ b/src/network/net_ne2000.c
+@@ -1901,7 +1901,7 @@
+         .description    = "Address",
+         .type           = CONFIG_HEX16,
+         .default_string = NULL,
+-        .default_int    = 0x300,
++        .default_int    = 0x320,
+         .file_filter    = NULL,
+         .spinner        = { 0 },
+         .selection      = {
+@@ -1953,7 +1953,7 @@
+         .description    = "Address",
+         .type           = CONFIG_HEX16,
+         .default_string = NULL,
+-        .default_int    = 0x300,
++        .default_int    = 0x320,
+         .file_filter    = NULL,
+         .spinner        = { 0 },
+         .selection      = {

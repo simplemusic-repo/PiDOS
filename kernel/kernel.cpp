@@ -12,6 +12,7 @@
 #include <circle/synchronize.h>
 #include <circle/memorymap.h>
 #include "net/wlan.h"
+#include "midi.h"
 #include "net/update.h"
 extern "C" void net_files_idle (void);
 #include "../core/pad.h"
@@ -36,6 +37,8 @@ CKernel *CKernel::s_pThis = nullptr;
 void FilesSync (void);
 void PadsUpdate (CDeviceNameService &rNames);
 void GpioJoyUpdate (void);
+
+extern "C" volatile int pcnet_lan;		// net/pcnet.c
 
 // a message from the PC, shown by core 0
 static char s_Title[128], s_Text[1024];
@@ -601,7 +604,10 @@ void CKernel::MainLoop (void)
 		if (s_bRunning) pad_poll ();
 		if (bWLAN) bm_net_service ();
 		bm_upd_service ();
+		pcnet_lan = options.netlan;
+		MIDIUpdate ();
 		m_Audio.SetVolume (options.volume);
+		m_Display.SetFilter (options.filter);
 		m_Display.SetShape (options.shape, options.border);
 		m_Audio.Update (options.sound);
 		if (menu_is_open ())

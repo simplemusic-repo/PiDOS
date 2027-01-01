@@ -3,7 +3,7 @@
 #define SETTINGS_H
 enum {
     SET_TYPE, SET_MACHINE, SET_CPU, SET_SPEED, SET_FPU, SET_MEM, SET_JIT,
-    SET_VIDEO, SET_VOODOO, SET_SOUND, SET_SOUND2, SET_MOUSE, SET_FDD_A, SET_FDD_B, SET_CD,
+    SET_VIDEO, SET_VOODOO, SET_SOUND, SET_SOUND2, SET_MIDI, SET_FONT, SET_NET, SET_MOUSE, SET_FDD_A, SET_FDD_B, SET_CD,
     SET_COUNT
 };
 void        set_begin(void);                    /* take over the running PC */

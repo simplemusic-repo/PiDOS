@@ -58,7 +58,7 @@ static const struct { const char *name; int *v; int max; } ini[] = {
     { "output", &options.sound, SND_COUNT - 1 }, { "volume", &options.volume, 10 },
     { "shape", &options.shape, SHAPE_COUNT - 1 }, { "border", &options.border, 2 },
     { "turbo", &options.turbo, 2 }, { "rate", &options.rate, RATE_COUNT - 1 }, { "rateset", &options.rateset, 1 }, { "follow", &options.follow, 1 }, { "followok", &options.followok, 3 }, { "ratetest", &options.ratetest, 2 }, { "monitor", &options.monitor, 65535 },
-    { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "cdfirst", &options.cdfirst, 1 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 }, { "mousespeed", &options.mousespeed, 200 },
+    { "bluetooth", &options.bluetooth, 1 }, { "gpiojoy", &options.gpiojoy, 2 }, { "cdfirst", &options.cdfirst, 1 }, { "netlan", &options.netlan, 1 }, { "filter", &options.filter, FILTER_COUNT - 1 }, { "paddir", &options.paddir, 1 }, { "padrate", &options.padrate, 3 }, { "mousespeed", &options.mousespeed, 200 },
     { "pada", &options.pad[0], 0x3FF }, { "padb", &options.pad[1], 0x3FF }, { "padc", &options.pad[2], 0x3FF }, { "padd", &options.pad[3], 0x3FF }, { "pade", &options.pad[4], 0x3FF }, { "padf", &options.pad[5], 0x3FF }, { "padg", &options.pad[6], 0x3FF }, { "padh", &options.pad[7], 0x3FF }, { "padi", &options.pad[8], 0x3FF }, { "padj", &options.pad[9], 0x3FF }, { "padk", &options.pad[10], 0x3FF }, { "padl", &options.pad[11], 0x3FF }, { "padm", &options.pad[12], 0x3FF },
     { "pfn0", &options.padfn[0], 31 }, { "pfn1", &options.padfn[1], 31 }, { "pfn2", &options.padfn[2], 31 }, { "pfn3", &options.padfn[3], 31 }, { "pfn4", &options.padfn[4], 31 }, { "pfn5", &options.padfn[5], 31 }, { "pfn6", &options.padfn[6], 31 }, { "pfn7", &options.padfn[7], 31 }, { "pfn8", &options.padfn[8], 31 }, { "pfn9", &options.padfn[9], 31 }, { "pfna", &options.padfn[10], 31 }
 };
@@ -74,6 +74,9 @@ options_load(void)
         if (!strncmp(line, "controller = ", 13)) {
             line[strcspn(line, "\r\n")] = 0;
             snprintf(options.padname, sizeof options.padname, "%.31s", line + 13);
+        } else if (!strncmp(line, "soundfont = ", 12)) {
+            line[strcspn(line, "\r\n")] = 0;
+            snprintf(options.sf2, sizeof options.sf2, "%.63s", line + 12);
         } else if (sscanf(line, "%39[a-z0-9] = %d", name, &v) == 2)
             for (unsigned i = 0; i < sizeof ini / sizeof *ini; i++)
                 if (!strcmp(name, ini[i].name) && v >= 0 && v <= ini[i].max) *ini[i].v = v;
@@ -90,6 +93,7 @@ options_save(void)
     if (!f) return;
     for (unsigned i = 0; i < sizeof ini / sizeof *ini; i++) fprintf(f, "%s = %d\n", ini[i].name, *ini[i].v);
     fprintf(f, "controller = %s\n", options.padname);
+    fprintf(f, "soundfont = %s\n", options.sf2);
     fclose(f);
 }
 
@@ -238,7 +242,7 @@ enum { A_PC, A_VIDEO, A_SOUND, A_DISKS, A_FLOPPIES, A_MOUSE, A_PAD, A_NET, A_MEN
 /* rows: a list of settings.c, or one of these */
 enum { R_DISK = 100, R_OPTS = 200, R_MEDIA = 300, R_LANG = 400, R_KEYS, R_SPEED, R_OUT, R_VOL, R_SHAPE, R_TONE, R_BORDER, R_TURBO, R_DEFAULT, R_READY, R_RATE, R_FOLLOW,
        R_BT, R_BTSTATE, R_BTSCAN, R_BTDEV, R_BTPAIRED = R_BTDEV + 6, R_PADDEV, R_PADDIR, R_PADF0, R_PADFLAST = R_PADF0 + PADFN_COUNT - 1, R_PADRATE, R_PADHELD, R_GPIOJOY,
-       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY, R_UPDATE, R_BEFORE, R_LOG, R_CDFIRST };
+       R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, R_MOUSE, R_NEWDIR, R_NEWDISK, R_NEWFLOPPY, R_UPDATE, R_BEFORE, R_LOG, R_CDFIRST, R_NETLAN, R_FILTER };
 static int  rows[40], nrows, rtop;
 static char message[100];
 
@@ -246,14 +250,14 @@ static void
 build_rows(void)
 {
     static const int pc[]    = { SET_TYPE, SET_MACHINE, R_OPTS + SET_MACHINE, SET_CPU, SET_SPEED, R_TURBO, SET_FPU, SET_MEM, SET_JIT, -1 };
-    static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_RATE, R_FOLLOW, R_SHAPE, R_BORDER, R_SPEED, -1 };
-    static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, R_OUT, R_VOL, R_TONE, -1 };
+    static const int video[] = { SET_VIDEO, R_OPTS + SET_VIDEO, SET_VOODOO, R_OPTS + SET_VOODOO, R_RATE, R_FOLLOW, R_SHAPE, R_BORDER, R_FILTER, R_SPEED, -1 };
+    static const int sound[] = { SET_SOUND, R_OPTS + SET_SOUND, SET_SOUND2, R_OPTS + SET_SOUND2, SET_MIDI, SET_FONT, R_OUT, R_VOL, R_TONE, -1 };
     static const int hd[]    = { R_DISK, R_DISK + 1, R_DISK + 2, R_NEWDIR, R_NEWDISK, -1 };
     static const int fd[]    = { SET_FDD_A, R_MEDIA, SET_FDD_B, R_MEDIA + 1, R_NEWFLOPPY, SET_CD, R_MEDIA + 2, R_CDFIRST, -1 };
     static const int mou[]   = { SET_MOUSE, R_OPTS + SET_MOUSE, R_MOUSE, -1 };
     static const int men[]   = { R_LANG, R_KEYS, R_READY, R_DEFAULT, R_UPDATE, R_BEFORE, R_LOG, -1 };
     static int       pad[40];
-    static const int net[]   = { R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, -1 };
+    static const int net[]   = { R_WLAN, R_NETNAME, R_NETSTATE, R_NETIP, R_SHARE, R_SHAREPW, SET_NET, R_OPTS + SET_NET, R_NETLAN, -1 };
     static const int *const all[] = { pc, video, sound, hd, fd, mou, pad, net, men };
 
     nrows = 0;
@@ -275,7 +279,7 @@ build_rows(void)
         for (int i = 0; i < n; i++) if (pad[i] == was) at = i;         /* the cursor stays on its row */
     }
     for (const int *r = all[area]; *r >= 0; r++)
-        if (*r == R_BEFORE ? bm_upd_previous()[0] : *r < R_OPTS || *r >= R_MEDIA || opt_open(*r - R_OPTS) > 0)
+        if (*r == R_BEFORE ? bm_upd_previous()[0] : *r == SET_FONT ? set_count(SET_FONT) : *r == R_NETLAN ? set_get(SET_NET) : *r < R_OPTS || *r >= R_MEDIA || opt_open(*r - R_OPTS) > 0)
             rows[nrows++] = *r;
     if (at >= nrows) at = nrows ? nrows - 1 : 0;
 }
@@ -307,6 +311,11 @@ row_label(int r)
         case SET_VOODOO:  return "Voodoo";
         case SET_SOUND:   return T("Soundkarte 1", "Sound card 1");
         case SET_SOUND2:  return T("Soundkarte 2", "Sound card 2");
+        case SET_MIDI:    return "MIDI";
+        case SET_FONT:    return "  SoundFont";
+        case SET_NET:     return T("Karte im PC", "Card in the PC");
+        case R_NETLAN:    return T("  Der PC ist", "  the PC is");
+        case R_FILTER:    return T("Bildfilter", "Picture filter");
         case SET_MOUSE:   return T("Maus", "Mouse");
         case R_MOUSE:     return T("Geschwindigkeit", "Speed");
         case SET_FDD_A:   return T("Laufwerk A:", "Drive A:");
@@ -423,6 +432,11 @@ row_value(int r)
         case R_SPEED: return onoff(options.speed);
         case R_LOG:   return onoff(menu_log());
         case R_CDFIRST: return onoff(options.cdfirst);
+        case R_NETLAN:  return options.netlan ? T("selbst im Heimnetz", "in the home network") : T("hinter dem Pi", "behind the Pi");
+        case R_FILTER: {
+            static const char *const de[] = { "Scharf", "Weich", "Bildzeilen" }, *const en[] = { "Sharp", "Smooth", "Scanlines" };
+            return T(de, en)[options.filter];
+        }
         case R_FOLLOW: return onoff(options.follow);
         case R_WLAN:  return onoff(bm_wlan_cfg_on());
         case R_NETNAME: {
@@ -635,6 +649,7 @@ apply(void)
     depth = 0;
     options_save();
     set_apply();
+    options_save();                                         /* the SoundFont is one of its own */
     core_pause(0);
 }
 
@@ -820,6 +835,8 @@ change(int r, int d)
             break;
         case R_TURBO: options.turbo = wrap(options.turbo + d, 3); core_set_turbo(options.turbo); break;
         case R_BORDER: options.border = wrap(options.border + d, 3); break;
+        case R_FILTER: options.filter = wrap(options.filter + d, FILTER_COUNT); break;
+        case R_NETLAN: options.netlan ^= 1; break;
         case R_MOUSE: options.mousespeed += 10 * d; if (options.mousespeed < 10) options.mousespeed = 10; if (options.mousespeed > 200) options.mousespeed = 200; break;
         case R_SHAPE: options.shape = wrap(options.shape + d, SHAPE_COUNT); break;
         case R_VOL:   options.volume += d; if (options.volume < 0) options.volume = 0; if (options.volume > 10) options.volume = 10; break;

@@ -16,4 +16,5 @@ ECHO  PiDOS with FreeDOS 1.4
 ECHO  Games in C:\GAMES: CC, DOOM, DUKE, QUAKE, TURRICAN
 ECHO  With Voodoo: QUAKEFX (640x480), QFX512 (512x384), TOMB
 ECHO  Benchmarks: BENCH, PDBENCH, VDBENCH, QFXBENCH   Ctrl+Esc: menu
+ECHO  Network: NET (with a card in the PC: menu, Network)
 ECHO.

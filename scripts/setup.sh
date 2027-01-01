@@ -78,4 +78,21 @@ if [[ ! -f $WORK/firmware/start4.elf || ! -f $WORK/firmware/bcm2712-rpi-500.dtb 
 	cp "$WORK/fwrepo/boot/"*.* "$WORK/fwrepo/boot/overlays/"*.dtbo "$WORK/firmware/"
 	rm -rf "$WORK/fwrepo"
 fi
+
+# the SoundFont that comes with PiDOS (GPL 2) and, for DOS, the packet drivers of Crynwr (GPL) with mTCP (GPL 3)
+if [[ ! -f $WORK/soundfont/gm.sf2 ]]; then
+	S=$WORK/soundfont; rm -rf "$S"; mkdir -p "$S/x"
+	curl -sSfL -o "$S/x/f.deb" http://archive.ubuntu.com/ubuntu/pool/universe/t/timgm6mb-soundfont/timgm6mb-soundfont_1.3-5_all.deb
+	echo "b70bc29b8f27adef8f92a2d9c1e26cee977b84c68110f0dd4326d97730a7c3ed  $S/x/f.deb" | sha256sum -c --quiet
+	(cd "$S/x" && ar x f.deb && tar xf data.tar.*); mv "$S/x/usr/share/sounds/sf2/TimGM6mb.sf2" "$S/gm.sf2"; rm -rf "$S/x"
+fi
+if [[ ! -f $WORK/dosnet/NE2000.COM ]]; then
+	S=$WORK/dosnet.tmp; rm -rf "$S"; git init -q "$S"
+	git -C "$S" remote add origin https://github.com/jhhoward/MicroWeb.git
+	git -C "$S" fetch -q --depth 1 origin fdab490bcb3d859b027bf197b44d46d11ffe3024
+	git -C "$S" -c advice.detachedHead=false checkout -q FETCH_HEAD
+	mkdir -p "$WORK/dosnet"
+	for f in NE2000.COM NE2000XT.COM 8029PKT.COM 8139PKT.COM pcntpk.com dhcp.exe ping.exe htget.exe; do cp "$S/net/$f" "$WORK/dosnet/${f^^}"; done
+	rm -rf "$S"
+fi
 echo "setup done"

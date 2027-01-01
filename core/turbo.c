@@ -28,6 +28,7 @@
 #define LOWEST   (25 * MHZ)
 #define HIGHEST  (400 * MHZ)
 #define RESERVE  3000           /* us the PC may be behind before its time goes on by itself */
+#define RESERVE0 10000          /* without Turbo 2: only if the Pi is really too slow; the sound has 50 ms in store */
 #define T386     16             /* sixteenths of the time of a 486 that come on top */
 
 extern void    cpu_update_clock(void);
@@ -112,10 +113,12 @@ pidos_waited(uint64_t *since)
         timer_process();                        /* sound, retrace ... */
 }
 
-/* Turbo 2, after every 100 us of the PC. Its clock is set a little higher than the
+/* After every 100 us of the PC. With Turbo 2 its clock is set a little higher than the
    Pi can do: so the Pi always has something to do, and whatever it is slower than
    that, the PC's time goes on by here, in steps too small to lose a tick of a timer.
-   For the programs that is a processor whose speed changes a little all the time. */
+   For the programs that is a processor whose speed changes a little all the time.
+   Without it the same helps where the Pi cannot follow the PC that was chosen: the
+   game gets slower, but not the clock and the sound cards, which would crackle. */
 static uint64_t skipped;        /* us in all */
 
 void
@@ -123,10 +126,10 @@ pidos_slice(void)
 {
     extern int64_t  pidos_debt_ns;
     extern uint64_t pidos_began_us, pidos_began_tsc;
-    double          mhz = cpu_s->rspeed / 1e6;
+    double          mhz = cpuclock / 1e6;               /* an 8088 counts other ticks than its own */
     int64_t         behind = pidos_debt_ns / 1000 + (int64_t) (pidos_micros() - pidos_began_us) - (int64_t) ((double) (tsc - pidos_began_tsc) / mhz);
 
-    behind -= RESERVE;                          /* so much stays, or the PC's thread would go to sleep */
+    behind -= pidos_turbo == 2 ? RESERVE : RESERVE0;                          /* so much stays, or the PC's thread would go to sleep */
     if (behind < 20) return;
     if (behind > 2000) behind = 2000;
     skipped += behind;
@@ -138,11 +141,11 @@ pidos_slice(void)
 }
 
 void core_set_turbo(int n) { if (n != pidos_turbo) runctl_call_wait(set_turbo, (void *) (intptr_t) n); }
-int  pidos_core_load(void) { return pidos_turbo == 2 && load > 100 ? 100 : load; }
+int  pidos_core_load(void) { return load > 100 ? 100 : load; }
 int  pidos_core_mhz(void)       /* what comes out, not what is set */
 {
     if (!cpu_s) return 0;
-    return (cpu_s->rspeed / 100.0 * (pidos_turbo == 2 && load > 100 ? 10000.0 / load : 100) + MHZ / 2) / MHZ;
+    return (cpu_s->rspeed / 100.0 * (load > 100 ? 10000.0 / load : 100) + MHZ / 2) / MHZ;
 }
 
 /* ---------------- what the Pi's core does, for the log ---------------- */

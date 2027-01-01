@@ -2,11 +2,11 @@
 # Called by scripts/build-kernel.sh in the build folder (ROOT, BOX, PREFIX).
 B	= $(BOX)/src
 SRCS	= $(shell cat $(ROOT)/core/sources.txt)
-OWN	= m_pidos core plat stubs stubs_pi glue settings menu folder image turbo font8x16 lines bios hdmi pad fastmem
-GEN	= machine_table vid_table sound
+OWN	= m_pidos core plat stubs stubs_pi glue settings menu folder image turbo font8x16 lines bios hdmi pad fastmem midiout netcard
+GEN	= machine_table vid_table sound network
 OBJS	= $(addsuffix .o,$(SRCS)) $(OWN:%=own_%.o) $(GEN:%=gen_%.o)
 ENTRY	= pidos_core_init pidos_core_run pidos_fast_abort pidos_core_speed pidos_core_load pidos_core_mhz pidos_core_like pidos_core_perf pidos_measure pidos_pi_speed pidos_ram_max hdmi_limit pidos_mouse keyboard_input \
-	  menu_key menu_is_open menu_draw menu_dirty menu_ask_rate core_save options options_load options_save hdmi_lines hdmi_lowest menu_ask_follow pidos_core_refresh pidos_in_use pidos_folder_mounts pad_set pad_source pad_set_source pad_input pad_set_name pad_poll pad_held pad_there pidos_font
+	  menu_key menu_is_open menu_draw menu_dirty menu_ask_rate core_save options options_load options_save hdmi_lines hdmi_lowest menu_ask_follow pidos_core_refresh pidos_in_use pidos_folder_mounts pad_set pad_source pad_set_source pad_input pad_set_name pad_poll pad_held pad_there pidos_font pidos_net pidos_font_state
 
 INCLUDE	= -I$(ROOT)/core/include -Iinclude -I$(B)/include -I$(B)/cpu -I$(B)/cpu/softfloat3e -I$(B)/codegen \
 	  -I$(B)/cdrom -I$(B)/utils -I$(ROOT)/core -I$(B)/machine -I$(B)/sound -I$(B)/video
@@ -21,7 +21,7 @@ core.o: $(OBJS) $(ROOT)/core/Makefile
 	$(PREFIX)objcopy $(ENTRY:%=--keep-global-symbol=%) core-all.o $@
 
 $(OBJS): | gen/done
-gen/done: $(ROOT)/scripts/gen-tables.py $(ROOT)/core/machine_entry.inc $(B)/machine/machine_table.c $(B)/video/vid_table.c $(B)/sound/sound.c
+gen/done: $(ROOT)/scripts/gen-tables.py $(ROOT)/core/machine_entry.inc $(B)/machine/machine_table.c $(B)/video/vid_table.c $(B)/sound/sound.c $(B)/network/network.c
 	python3 $(ROOT)/scripts/gen-tables.py $(B) gen
 	mkdir -p include/86box
 	python3 $(ROOT)/scripts/gen-version.py $(B)/include/86box/version.h.in include/86box/version.h

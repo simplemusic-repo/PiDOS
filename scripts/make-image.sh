@@ -28,17 +28,23 @@ for d in bcm2712-rpi-5-b bcm2712d0-rpi-5-b bcm2712-rpi-500; do
 	mcopy -i "$P" "$T/$d.dtb" ::
 done
 mcopy -i "$P" "$FW/bcm2712d0.dtbo" ::overlays/; rm -rf "$T"
-for d in data data/fdd data/hdd data/cd data/sys data/sys/bt data/sys/wlan data/scr data/roms data/roms/pidos data/roms/video data/roms/video/bochs; do mmd -i "$P" ::$d; done
+for d in data data/fdd data/hdd data/cd data/sys data/sys/bt data/sys/wlan data/scr data/soundfonts data/roms data/roms/pidos data/roms/video data/roms/video/bochs; do mmd -i "$P" ::$d; done
 mcopy -i "$P" "$PD_ROOT/image/pidos.cfg" "$PD_ROOT/image/README.txt" ::data/
 mcopy -i "$P" "$PD_ROOT"/image/bt/* ::data/sys/bt/
 mcopy -i "$P" "$PD_ROOT"/image/wlan/* ::data/sys/wlan/
 mcopy -i "$P" "$WORK/bios/bios.bin" ::data/roms/pidos/
 mcopy -i "$P" "$WORK/bios/vgabios.bin" ::data/roms/video/bochs/VGABIOS-lgpl-latest.bin
+mcopy -i "$P" "$WORK/soundfont/gm.sf2" ::data/roms/pidos/
 # no data/sys/log.txt: the log and all measuring are off until the user makes that file
 # for DOS disks that are there already (README, "D: for the CD drive")
 FT=$(mktemp -d); nasm -f bin -o "$FT/CDFIRST.COM" "$PD_ROOT/dos/cdfirst.asm"
 mcopy -i "$P" "$FT/CDFIRST.COM" ::data/roms/pidos/	# a folder every updater fills
 CDF=$FT/CDFIRST.COM
+# the same and the network for DOS on a floppy, for DOS disks that are there already
+mkdir "$FT/NET"; cp "$WORK"/dosnet/* "$FT/NET/"; sed 's/$/\r/' "$PD_ROOT/freedos/mtcp.cfg" > "$FT/NET/MTCP.CFG"
+for f in net install; do sed 's/$/\r/' "$PD_ROOT/freedos/$f.bat" > "$FT/${f^^}.BAT"; done
+mformat -C -f 720 -v PIDOSTOOLS -i "$FT/tools.img" ::; mcopy -s -i "$FT/tools.img" "$FT/NET" "$FT/NET.BAT" "$FT/INSTALL.BAT" "$CDF" ::
+mcopy -i "$P" "$FT/tools.img" ::data/roms/pidos/; mcopy -i "$P" "$FT/tools.img" ::data/fdd/pidos-tools.img
 # FreeDOS hard disk, if it was made (scripts/make-freedos.py)
 # the batch and text files of freedos/ always as they are now, also on a disk made earlier
 if [[ -f $WORK/freedos/freedos.img ]]; then
@@ -54,6 +60,11 @@ if [[ -f $WORK/freedos/freedos.img ]]; then
 	nasm -f bin -o "$FT/PDBENCH.COM" "$PD_ROOT/dos/pdbench.asm" && mcopy -o -i "$FI" "$FT/PDBENCH.COM" ::/FREEDOS/BIN/PDBENCH.COM
 	mcopy -o -i "$FI" "$FT/CDFIRST.COM" ::/FREEDOS/BIN/CDFIRST.COM
 	bash "$PD_ROOT/dos/voodoo/build.sh" "$FT/VDBENCH.COM" && mcopy -o -i "$FI" "$FT/VDBENCH.COM" ::/FREEDOS/BIN/VDBENCH.COM
+	# the network for DOS
+	mdir -i "$FI" ::/NET >/dev/null 2>&1 || mmd -i "$FI" ::/NET
+	mcopy -o -i "$FI" "$WORK"/dosnet/* ::/NET/
+	sed 's/$/\r/' "$PD_ROOT/freedos/mtcp.cfg" > "$FT/MTCP.CFG"; mcopy -o -i "$FI" "$FT/MTCP.CFG" ::/NET/
+	sed 's/$/\r/' "$PD_ROOT/freedos/net.bat" > "$FT/NET.BAT"; mcopy -o -i "$FI" "$FT/NET.BAT" ::/FREEDOS/BIN/
 	rm -rf "$FT"
 	mcopy -i "$P" "$WORK/freedos/freedos.img" ::data/hdd/
 fi

@@ -38,10 +38,16 @@ void pidos_power_off(void) { printf("[power off]\n"); }
 /* "audio": frames per second of every source since the last time; stays at its rate if the time is right */
 static struct { int rate, used; long frames; } src[12];
 void *pidos_audio_open(int rate)
-{ for (int i = 0; i < 12; i++) if (!src[i].used) { src[i].rate = rate; src[i].used = 1; src[i].frames = 0; return &src[i]; } return 0; }
-void pidos_audio_close(void *s) { if (s) memset(s, 0, sizeof src[0]); }
+{ if (getenv("SOUNDS")) printf("[open %d]\n", rate); for (int i = 0; i < 12; i++) if (!src[i].used) { src[i].rate = rate; src[i].used = 1; src[i].frames = 0; return &src[i]; } return 0; }
+void pidos_audio_close(void *s) { if (getenv("SOUNDS")) printf("[close %d]\n", s ? (int) ((typeof(&src[0])) s - src) : -1); if (s) memset(s, 0, sizeof src[0]); }
 void pidos_audio(void *s, const void *b, int n, int g)
-{ if (s) ((int *) 0, ((typeof(&src[0])) s)->frames += n); for (int i = 0; i < n * 2; i++) { double v = fabs(((const short *) b)[i] / 32768.0); if (v > loud) loud = v; } }
+{ if (s) ((int *) 0, ((typeof(&src[0])) s)->frames += n);
+  /* SOUNDS=dir: every source into a file of its own, 16 bit stereo */
+  static FILE *raw[12]; const char *dir = getenv("SOUNDS"); int k = s ? (int) ((typeof(&src[0])) s - src) : 12;
+  if (dir && k < 12) { if (!raw[k]) { char f[300]; snprintf(f, sizeof f, "%s/%d-%d.raw", dir, k, src[k].rate); raw[k] = fopen(f, "wb"); } if (raw[k]) fwrite(b, 4, n, raw[k]); }
+  for (int i = 0; i < n * 2; i++) { double v = fabs(((const short *) b)[i] / 32768.0); if (v > loud) loud = v; } }
+void pidos_midi(const uint8_t *m, int n) { printf("[midi"); for (int i = 0; i < n && i < 40; i++) printf(" %02X", m[i]); printf("]\n"); }
+const char *pidos_midi_cable(void) { return NULL; }
 static char watch_dir[200]; static volatile int watch_n;
 void pidos_picture(const uint32_t *p, unsigned pitch, unsigned w, unsigned h)
 { int n = w != pic_w || h != pic_h; unsigned lines = 0;
@@ -135,6 +141,8 @@ int main(int argc, char **argv)
             for (int k = 0; k < 100; k++) if (gaps[k]) printf(" %d:%u", k, gaps[k]); printf("\n");
         } else if (!strncmp(s, "mem:", 4)) {                    /* mem:address,bytes of the PC */
             extern uint8_t *ram; unsigned a, n; sscanf(s + 4, "%x,%u", &a, &n); printf("%05x:", a); while (n--) printf(" %02x", ram[a++]); printf("\n");
+        } else if (!strcmp(s, "regs")) {                        /* five times the registers */
+            extern void show_regs(void); for (int k = 0; k < 5; k++) { show_regs(); usleep(30000); }
         } else if (!strncmp(s, "dos:", 4)) {                    /* waits until FreeDOS is there */
             int found = 0; uint64_t end = pidos_micros() + atoi(s + 4) * 1000000ull;
             while (!found && pidos_micros() < end) { usleep(200000); found = text_there("Strg+Esc: Menue"); }

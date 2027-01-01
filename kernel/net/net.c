@@ -138,14 +138,24 @@ static err_t nif_init(struct netif *n)
     n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     return ERR_OK;
 }
+int  pcnet_from_wlan(const uint8_t *e, uint32_t n);
+void pcnet_poll(void);
 static void eth_in(const uint8_t *d, uint32_t n)
 {
     if (!nif_added) return;
     if (log_in > 0) { log_in--; frame_log("in ", d, n); }
+    if (pcnet_from_wlan(d, n)) return;       /* an answer for the PC */
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)n, PBUF_POOL);
     if (!p) return;
     pbuf_take(p, d, (u16_t)n);
     if (nif.input(p, &nif) != ERR_OK) pbuf_free(p);
+}
+
+/* the WLAN for the PC (pcnet.c), while it has an address */
+struct netif *bm_net_nif(void)
+{
+    if (!nif_added || !link_is_up || ip4_addr_isany_val(*netif_ip4_addr(&nif))) return 0;
+    return &nif;
 }
 
 static void http_start(void);
@@ -850,6 +860,7 @@ void bm_net_service(void)
     static int booted;
     static uint32_t t0;
     uint32_t t = bm_wlan_ms();
+    pcnet_poll();
     if (!booted) {
         if (!t0) t0 = t ? t : 1;
         if (t - t0 < 4000) return;           /* after the start's own card work */

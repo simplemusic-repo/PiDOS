@@ -1,6 +1,6 @@
 # PiDOS kernel. Called by scripts/build-kernel.sh (CIRCLEHOME, VERSION, SRC, CORE).
 VPATH	= $(SRC)
-OBJS	= main.o kernel.o display.o audio.o threads.o switch.o files.o storage.o shot.o profile.o bluetooth.o btport.o gpiojoy.o screen5.o pi5.o guard5.o logbuffer.o net.o $(CORE)
+OBJS	= main.o kernel.o display.o audio.o midi.o threads.o switch.o files.o storage.o shot.o profile.o bluetooth.o btport.o gpiojoy.o screen5.o pi5.o guard5.o logbuffer.o net.o $(CORE)
 
 LIBS	= $(CIRCLEHOME)/addon/fatfs/libfatfs.a \
 	  $(CIRCLEHOME)/addon/SDCard/libsdcard.a \
@@ -32,7 +32,7 @@ NETOUT	= bm_net_service bm_net_ip bm_wlan_cfg_on bm_wlan_cfg_set_on bm_wlan_cfg_
 	  bm_wlan_count bm_wlan_net bm_wlan_error bm_wlan_ssid bm_wlan_request_scan bm_wlan_request_join bm_net_smb_password \
 	  bm_net_set_smb_password net_files_idle pidos_unix bm_wlan_request_join_saved bm_wlan_sign_off bm_wlan_turning_on \
 	  bm_aes128_key bm_aes128_enc bm_upd_service bfat_mount bfat_swap bm_upd_state bm_upd_busy bm_upd_percent bm_upd_error bm_upd_version \
-	  bm_upd_previous bm_upd_settings_lost bm_upd_line bm_upd_ask_check bm_upd_ask_start bm_upd_ask_back bm_upd_ask_restart
+	  bm_upd_previous bm_upd_settings_lost bm_upd_line bm_upd_ask_check bm_upd_ask_start bm_upd_ask_back bm_upd_ask_restart pcnet_lan
 net.o: $(NETOBJ) $(SRC)/Makefile
 	$(LD) -r -o net/all.o $(NETOBJ)
 	$(PREFIX)objcopy $(NETOUT:%=--keep-global-symbol=%) net/all.o $@

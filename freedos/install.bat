@@ -1,0 +1,9 @@
+@echo off
+REM The tools of PiDOS for a DOS disk that is there already: the network and CDFIRST
+IF NOT EXIST C:\NET\NUL MD C:\NET
+COPY A:\NET\*.* C:\NET
+IF EXIST C:\FREEDOS\BIN\NUL COPY A:\NET.BAT C:\FREEDOS\BIN
+IF NOT EXIST C:\FREEDOS\BIN\NUL COPY A:\NET.BAT C:\NET
+IF EXIST C:\FREEDOS\BIN\NUL COPY A:\CDFIRST.COM C:\FREEDOS\BIN
+ECHO.
+ECHO Done. NET starts the network (on an 8088 or 8086: NET XT).
