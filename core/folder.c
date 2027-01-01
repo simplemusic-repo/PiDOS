@@ -8,6 +8,8 @@
  * with the folder, and the differences are made in the folder: changed files
  * are written under a temporary name first and then take the place of the old
  * ones. Nothing is touched as long as the FAT disk is not in order.
+ * A long installation is never quiet: after every HOLD pieces the PC waits
+ * while the folder is brought up to date, or the memory would run out.
  */
 #include <ctype.h>
 #include <dirent.h>
@@ -34,6 +36,11 @@
 #define QUIET    1500000        /* us without writing before the folder is brought up to date */
 #define GIVE_UP  15000000       /* us: then also with a disk that is not quite in order */
 #define TMP      "~pidos"
+#ifndef HOLD
+#define HOLD     8192           /* pieces of memory (4 KB) before the PC has to wait for the card */
+#endif
+#define SLAB     1020           /* pieces that are fetched from the system together, 4 MB */
+#define SPARE    (48u << 20)    /* bytes that stay free for everything else */
 
 typedef struct {
     int      parent;            /* index, -1: the root */
@@ -48,7 +55,7 @@ typedef struct {
     int      used, write, moved, bad;
 } node_t;
 
-typedef struct { uint8_t valid, data[CHUNK * 512]; } chunk_t;
+typedef struct chunk { union { struct chunk *next; uint8_t valid; }; uint8_t data[CHUNK * 512]; } chunk_t;
 
 typedef struct {
     char      root[512];
@@ -65,10 +72,45 @@ typedef struct {
     uint64_t  last, since;
     int       fd, fdnode;       /* the file read last */
     int       complained;
+    int       held, limit;      /* pieces in memory now, and when to write them out */
+    int       busy;             /* update() is at work; it lets others in between */
 } disk_t;
 
 static disk_t  *disks[DISKS];
 static mutex_t *list_lock;
+
+/* Pieces come from large blocks of their own. One by one each would take 16 KB
+   in the kernel's heap, and only in the lower gigabyte. */
+static mutex_t *pool_lock;
+static chunk_t *pool;
+
+static chunk_t *
+chunk_new(disk_t *d)
+{
+    thread_wait_mutex(pool_lock);
+    if (!pool && pidos_mem_left() > SPARE + SLAB * sizeof(chunk_t)) {
+        chunk_t *c = malloc(SLAB * sizeof *c);
+        for (int i = 0; c && i < SLAB; i++) { c[i].next = pool; pool = &c[i]; }
+    }
+    chunk_t *c = pool;
+    if (c) pool = c->next;
+    thread_release_mutex(pool_lock);
+    if (!c) return NULL;
+    memset(c, 0, sizeof *c);
+    d->held++;
+    return c;
+}
+
+static void
+chunk_free(disk_t *d, chunk_t *c)
+{
+    if (!c) return;
+    thread_wait_mutex(pool_lock);
+    c->next = pool;
+    pool    = c;
+    thread_release_mutex(pool_lock);
+    d->held--;
+}
 
 static uint16_t r16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static uint32_t r32(const uint8_t *p) { return r16(p) | (uint32_t) r16(p + 2) << 16; }
@@ -156,7 +198,7 @@ put(disk_t *d, uint32_t sector, const uint8_t *buf, uint32_t count)
     for (; count; sector++, buf += 512, count--) {
         if (sector >= d->sectors) return -1;
         chunk_t **c = &d->chunk[sector / CHUNK];
-        if (!*c && !(*c = calloc(1, sizeof **c))) return -1;
+        if (!*c && !(*c = chunk_new(d))) return -1;
         memcpy((*c)->data + sector % CHUNK * 512, buf, 512);
         (*c)->valid |= 1 << sector % CHUNK;
         if (sector >= d->data && (sector - d->data) / d->spc < d->clusters) d->changed[(sector - d->data) / d->spc + 2] = 1;
@@ -176,6 +218,8 @@ folder_read(void *disk, uint64_t off, void *buf, uint64_t len)
     return r;
 }
 
+static int update(disk_t *d, int force);
+
 int
 folder_write(void *disk, uint64_t off, const void *buf, uint64_t len)
 {
@@ -184,6 +228,11 @@ folder_write(void *disk, uint64_t off, const void *buf, uint64_t len)
     int r = put(d, off / 512, buf, len / 512);
     if (d->gen == d->done) d->since = pidos_micros();
     d->gen++;
+    if (d->held > d->limit && !d->busy) {
+        int done = update(d, 0);
+        d->limit = d->held + (done ? HOLD : HOLD / 8);      /* not in order at the moment: again soon */
+        if (!done) pidos_log("folder: %d KB wait in memory", d->held * 4);
+    }
     d->last = pidos_micros();
     thread_release_mutex(d->lock);
     return r;
@@ -589,9 +638,8 @@ free_nodes(node_t *list, int n)
 
 static void tmp_path(disk_t *d, int i, char *out, size_t n) { snprintf(out, n, "%s/" TMP "%d.tmp", d->root, i); }
 
-/* 1: done, 0: later. The lock is held, except between the pieces of big files. */
 static int
-update(disk_t *d, int force)
+bring_up(disk_t *d, int force)
 {
     tree_t   t   = { 0 };
     uint32_t gen = d->gen;
@@ -722,7 +770,7 @@ update(disk_t *d, int force)
                 chunk_t **h = &d->chunk[s / CHUNK];
                 if (!*h) continue;
                 (*h)->valid &= ~(1 << s % CHUNK);
-                if (!(*h)->valid) { free(*h); *h = NULL; }
+                if (!(*h)->valid) { chunk_free(d, *h); *h = NULL; }
             }
         }
         e->used = e->write = e->moved = 0;
@@ -743,6 +791,21 @@ out:
     return ok;
 }
 
+/* 1: done, 0: later. The lock is held, except between the pieces of big files. */
+static int
+update(disk_t *d, int force)
+{
+    while (d->busy) {
+        thread_release_mutex(d->lock);
+        pidos_yield();
+        thread_wait_mutex(d->lock);
+    }
+    d->busy = 1;
+    int r   = bring_up(d, force);
+    d->busy = 0;
+    return r;
+}
+
 static void
 worker(UNUSED(void *arg))
 {
@@ -754,7 +817,7 @@ worker(UNUSED(void *arg))
             if (d) {
                 thread_wait_mutex(d->lock);
                 uint64_t now = pidos_micros();
-                if (d->gen != d->done && now - d->last > QUIET) {
+                if (d->gen != d->done && !d->busy && now - d->last > QUIET) {
                     if (!update(d, 0) && now - d->since > GIVE_UP) d->last = now;       /* asks again later */
                 }
                 thread_release_mutex(d->lock);
@@ -772,6 +835,7 @@ folder_open(const char *path, uint32_t *cyl, uint32_t *heads, uint32_t *spt)
     pidos_folder_mounts++;
     disk_t *d = calloc(1, sizeof *d);
     if (!list_lock) {
+        pool_lock = thread_create_mutex();
         list_lock = thread_create_mutex();
         thread_create_named(worker, NULL, "folder");
     }
@@ -784,8 +848,9 @@ folder_open(const char *path, uint32_t *cyl, uint32_t *heads, uint32_t *spt)
         folder_close(d);
         return NULL;
     }
-    *heads = 16;
-    *spt   = 63;
+    *heads   = 16;
+    *spt     = 63;
+    d->limit = d->held + HOLD;
     thread_wait_mutex(list_lock);
     for (int i = 0; i < DISKS; i++) if (!disks[i]) { disks[i] = d; break; }
     thread_release_mutex(list_lock);
@@ -811,7 +876,7 @@ folder_close(void *disk)
     for (int i = 0; i < DISKS; i++) if (disks[i] == d) disks[i] = NULL;
     thread_release_mutex(list_lock);
     close_file(d);
-    for (uint32_t i = 0; d->chunk && i <= d->sectors / CHUNK; i++) free(d->chunk[i]);
+    for (uint32_t i = 0; d->chunk && i <= d->sectors / CHUNK; i++) chunk_free(d, d->chunk[i]);
     free(d->chunk);
     free(d->owner);
     free(d->place);

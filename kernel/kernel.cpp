@@ -8,6 +8,7 @@
 #include "shot.h"
 #include "btport.h"
 #include "pi5.h"
+#include "guard5.h"
 #include <circle/synchronize.h>
 #include <circle/memorymap.h>
 #include "net/wlan.h"
@@ -72,6 +73,11 @@ void CKernel::ShowLog (const char *pTitle)
 
 void CKernel::Panic (void)
 {
+#if RASPPI >= 5
+	char Guard[240];
+	strcpy (Guard, "guard: ");
+	if (GuardReport (Guard + 7, sizeof Guard - 8)) { strcat (Guard, "\n"); s_pThis->m_LogBuffer.Write (Guard, strlen (Guard)); }
+#endif
 	s_pThis->ShowLog (options.language ? "PiDOS " PIDOS_VERSION " - ERROR, please take a photo of this screen" : "PiDOS " PIDOS_VERSION " - FEHLER, bitte diesen Bildschirm fotografieren");
 }
 
@@ -146,6 +152,12 @@ extern "C" void *pidos_malloc (size_t n)
 }
 
 extern "C" void pidos_mfree (void *p) { free (p); }
+
+extern "C" size_t pidos_mem_left (void)
+{
+	size_t nLow = CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_LOW), nHigh = CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_HIGH);
+	return nLow > nHigh ? nLow : nHigh;
+}
 
 // all normal memory may be executed (patches/circle); Circle clears nothing
 extern "C" void *pidos_alloc (size_t n, int)
@@ -555,6 +567,13 @@ void CKernel::MainLoop (void)
 		extern unsigned char _end;
 		CleanDataCacheRange (MEM_KERNEL_START, (uintptr) &_end - MEM_KERNEL_START);
 	}
+	GuardStart ();
+	m_CPUThrottle.RegisterSystemThrottledHandler (SystemStateUnderVoltageOccurred | SystemStateThrottlingOccurred,
+		[] (TSystemThrottledState State, void *)
+		{
+			s_pThis->m_Logger.Write ("power", LogWarning, "%s%s", State & SystemStateUnderVoltageOccurred ? "the power supply is too weak (under-voltage) " : "",
+						 State & SystemStateThrottlingOccurred ? "the Pi had to slow down" : "");
+		});
 #endif
 	if (!CMultiCoreSupport::Initialize ())
 	{
@@ -616,6 +635,9 @@ void CKernel::MainLoop (void)
 			m_CPUThrottle.Update ();
 #if RASPPI >= 5
 			Pi5Fan (m_CPUThrottle.GetTemperature ());
+			GuardCheck ();
+			char Guard[240];
+			if (GuardReport (Guard, sizeof Guard)) m_Logger.Write ("guard", LogWarning, "%s", Guard);
 #endif
 			if (!bMenu)
 			{

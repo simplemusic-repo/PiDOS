@@ -25,6 +25,7 @@ void        pidos_picture(const uint32_t *pixels, unsigned pitch, unsigned w, un
 /* Pi only: memory, files and threads for the C library of the core (glue.c) */
 void       *pidos_malloc(size_t size);
 void        pidos_mfree(void *ptr);
+size_t      pidos_mem_left(void);                   /* bytes free for large blocks (all hosts) */
 void        pidos_yield(void);
 void        pidos_nap(void);                        /* about 20 us with nothing to do */
 int         pidos_open(const char *path, int write, int create, int trunc);  /* -1: no */

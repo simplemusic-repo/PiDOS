@@ -7,7 +7,7 @@
 <p align="center"><i>DOS games, Sound Blaster 16 and a 3dfx Voodoo – no Linux underneath</i></p>
 
 <p align="center">
-<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.49-2b6cb0" alt="v0.49"></a>
+<a href="https://github.com/simplemusic-repo/PiDOS/releases/latest"><img src="https://img.shields.io/badge/version-v0.50-2b6cb0" alt="v0.50"></a>
 <img src="https://img.shields.io/badge/Raspberry%20Pi-4%20%2F%20400-c51a4a" alt="Raspberry Pi 4 / 400">
 <img src="https://img.shields.io/badge/Raspberry%20Pi-5%20%2F%20500%20beta-e0912f" alt="Raspberry Pi 5 / 500: beta">
 <img src="https://img.shields.io/badge/Raspberry%20Pi-3%20beta-e0912f" alt="Raspberry Pi 3: beta">
@@ -20,9 +20,9 @@ The Pi starts straight into a PC of the 486 class, without an operating system u
 card, switch on, and a few seconds later FreeDOS is ready. The PC itself comes from
 [86Box](https://github.com/86Box/86Box), the access to the Pi's hardware from [Circle](https://github.com/rsta2/circle).
 
-> Early stage of development (v0.49). For trying out, not yet for daily use.
+> Early stage of development (v0.50). For trying out, not yet for daily use.
 
-> **Raspberry Pi 5 and 500: beta.** New, and not running on a real one yet as far as I know: I do not own either.
+> **Raspberry Pi 5 and 500: beta.** New. It starts on a real Pi 5, where it also stopped with an error soon after; v0.50 tries to go on. I do not own either.
 > With v0.47, cards that had only been updated did not start there. v0.48 should change that.
 > If you have one, please tell me in an [issue](https://github.com/simplemusic-repo/PiDOS/issues) whether it
 > starts and what works, see [Pi 5 / 500](#raspberry-pi-5--500-beta).
@@ -227,7 +227,7 @@ and PiDOS adds the missing lines to `config.txt` at its first start (the file be
 
 Built in: picture (also on a 4K monitor), USB, sound over HDMI and USB, SD card, WLAN, Bluetooth, and the
 fan on the socket of the Pi 5. The parts for the Pi 500 come from [Pi4000](https://github.com/simplemusic-repo/Pi4000),
-where **hrwath** wrote them and tried them on a real Pi 500. In PiDOS they have only run in a simulation so far.
+where **hrwath** wrote them and tried them on a real Pi 500. In PiDOS they have been tried in a simulation, and the start on a real Pi 5.
 
 Different from the Pi 4 / 400:
 
