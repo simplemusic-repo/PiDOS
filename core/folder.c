@@ -40,7 +40,7 @@
 #define HOLD     8192           /* pieces of memory (4 KB) before the PC has to wait for the card */
 #endif
 #define SLAB     1020           /* pieces that are fetched from the system together, 4 MB */
-#define SPARE    (48u << 20)    /* bytes that stay free for everything else */
+#define SPARE    (10u << 20)    /* bytes that stay free for everything else */
 
 typedef struct {
     int      parent;            /* index, -1: the root */
@@ -83,17 +83,18 @@ static mutex_t *list_lock;
    in the kernel's heap, and only in the lower gigabyte. */
 static mutex_t *pool_lock;
 static chunk_t *pool;
+static int      pool_n;         /* pieces in it */
 
 static chunk_t *
 chunk_new(disk_t *d)
 {
     thread_wait_mutex(pool_lock);
-    if (!pool && pidos_mem_left() > SPARE + SLAB * sizeof(chunk_t)) {
+    if (!pool && pidos_mem_left(SLAB * sizeof(chunk_t)) > SPARE + SLAB * sizeof(chunk_t)) {
         chunk_t *c = malloc(SLAB * sizeof *c);
-        for (int i = 0; c && i < SLAB; i++) { c[i].next = pool; pool = &c[i]; }
+        for (int i = 0; c && i < SLAB; i++) { c[i].next = pool; pool = &c[i]; pool_n++; }
     }
     chunk_t *c = pool;
-    if (c) pool = c->next;
+    if (c) { pool = c->next; pool_n--; }
     thread_release_mutex(pool_lock);
     if (!c) return NULL;
     memset(c, 0, sizeof *c);
@@ -108,6 +109,7 @@ chunk_free(disk_t *d, chunk_t *c)
     thread_wait_mutex(pool_lock);
     c->next = pool;
     pool    = c;
+    pool_n++;
     thread_release_mutex(pool_lock);
     d->held--;
 }
@@ -220,12 +222,27 @@ folder_read(void *disk, uint64_t off, void *buf, uint64_t len)
 
 static int update(disk_t *d, int force);
 
+/* the pieces for len bytes may not be there */
+static int
+scarce(uint64_t len)
+{
+    thread_wait_mutex(pool_lock);
+    int r = pool_n < (int) (len / (CHUNK * 512)) + 2 && pidos_mem_left(SLAB * sizeof(chunk_t)) <= SPARE + SLAB * sizeof(chunk_t);
+    thread_release_mutex(pool_lock);
+    return r;
+}
+
 int
 folder_write(void *disk, uint64_t off, const void *buf, uint64_t len)
 {
     disk_t *d = disk;
     thread_wait_mutex(d->lock);
-    int r = put(d, off / 512, buf, len / 512);
+    int r = -1;
+    if (!scarce(len)) r = put(d, off / 512, buf, len / 512);
+    else {                                                  /* first make room: no piece may be missing */
+        if (d->gen != d->done && !update(d, 0)) pidos_log("folder: hardly any memory left");
+        r = put(d, off / 512, buf, len / 512);
+    }
     if (d->gen == d->done) d->since = pidos_micros();
     d->gen++;
     if (d->held > d->limit && !d->busy) {

@@ -10,6 +10,7 @@
 #if defined(__aarch64__)
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <86box/86box.h>
 #include "cpu.h"
@@ -25,7 +26,10 @@ extern int pidos_fast_off;              /* it is not to be */
 extern uint8_t *codegen_allocator_base(void);
 
 static uint8_t  *code;                  /* the compiled code, and for every instruction */
-static uint32_t *slow_way;              /* of it: its slow way, and how often it failed */
+static uint32_t *slow_way[(size_t) MEM_BLOCK_NR * MEM_BLOCK_SIZE / (1 << 20) + 1];
+                                        /* of it: its slow way, and how often it failed;
+                                           in pieces for 1 MB of code, made when needed */
+#define WAY(i)    slow_way[(i) >> 18][(i) & 0x3ffff]
 #define WAY_BITS  26
 #define WAY_MASK  ((1u << WAY_BITS) - 1)
 #define BAD_MAX   3
@@ -223,7 +227,11 @@ pidos_map_reset(void)
 void
 pidos_fast_site(const void *insn, const void *way)
 {
-    slow_way[((const uint8_t *) insn - code) >> 2] = (uint32_t) (((const uint8_t *) way - code) >> 2);
+    uint32_t i = (uint32_t) (((const uint8_t *) insn - code) >> 2), w = (uint32_t) (((const uint8_t *) way - code) >> 2);
+
+    if (!slow_way[i >> 18] && pidos_mem_left(1 << 20) > (80 << 20)) slow_way[i >> 18] = calloc(1 << 18, 4);
+    if (slow_way[i >> 18]) WAY(i) = w;
+    else *(uint32_t *) (uintptr_t) insn = 0x14000000u | ((w - i) & 0x3ffffff);      /* no memory left: always the slow way */
 }
 
 static int
@@ -239,17 +247,18 @@ pidos_fast_fault(uintptr_t pc, uintptr_t address, int write)
     uint32_t i = (uint32_t) ((pc - (uintptr_t) code) >> 2), way;
 
     if (!pidos_fast || pc < (uintptr_t) code || i >= (uint32_t) MEM_BLOCK_NR * MEM_BLOCK_SIZE / 4) return 0;
-    way = slow_way[i];
+    if (!slow_way[i >> 18]) return 0;
+    way = WAY(i);
     if (!(way & WAY_MASK)) return 0;
     pidos_fast_faults++;
     /* did the one before bring its page in? */
     if (last.set && last.changes == changes && !there(last.page, last.write)) {
         uint32_t *insn = (uint32_t *) (code + last.i * 4ull);
 
-        if (*insn == last.insn && (slow_way[last.i] >> WAY_BITS) < BAD_MAX) {
-            slow_way[last.i] += 1u << WAY_BITS;
-            if (slow_way[last.i] >> WAY_BITS == BAD_MAX) {
-                *insn = 0x14000000u | (((slow_way[last.i] & WAY_MASK) - last.i) & 0x3ffffff);
+        if (*insn == last.insn && (WAY(last.i) >> WAY_BITS) < BAD_MAX) {
+            WAY(last.i) += 1u << WAY_BITS;
+            if (WAY(last.i) >> WAY_BITS == BAD_MAX) {
+                *insn = 0x14000000u | (((WAY(last.i) & WAY_MASK) - last.i) & 0x3ffffff);
                 sync_code(insn);
                 pidos_fast_patched++;
             }
@@ -309,8 +318,7 @@ pidos_fast_init(void)
 {
     if (pidos_fast || pidos_fast_off) return;
     code = codegen_allocator_base();
-    slow_way = pidos_alloc((size_t) MEM_BLOCK_NR * MEM_BLOCK_SIZE, 0);
-    if (!slow_way || !table_init()) return;
+    if (!table_init()) return;
 #if defined(__linux__)
     struct sigaction s = { .sa_sigaction = fault, .sa_flags = SA_SIGINFO | SA_NODEFER };
     sigaction(SIGSEGV, &s, 0);

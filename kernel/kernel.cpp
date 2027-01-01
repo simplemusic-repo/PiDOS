@@ -146,18 +146,14 @@ extern "C" void pidos_power_off (void) { s_bOff = true; }
 extern "C" void *pidos_malloc (size_t n)
 {
 	if (n >= 0x100000) CLogger::Get ()->Write (From, LogDebug, "memory: %lu KB of %lu KB", n / 1024, CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) / 1024);
-	void *p = n > 0x100000 ? CMemorySystem::HeapAllocate (n, HEAP_ANY) : malloc (n);
+	void *p = n > 0x40000 ? CMemorySystem::HeapAllocate (n, HEAP_ANY) : malloc (n);
 	if (!p) CLogger::Get ()->Write (From, LogError, "out of memory (%lu)", n);
 	return p;
 }
 
 extern "C" void pidos_mfree (void *p) { free (p); }
 
-extern "C" size_t pidos_mem_left (void)
-{
-	size_t nLow = CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_LOW), nHigh = CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_HIGH);
-	return nLow > nHigh ? nLow : nHigh;
-}
+extern "C" size_t pidos_mem_left (size_t n) { return CMemorySystem::GetHeapRoom (n + 64); }
 
 // all normal memory may be executed (patches/circle); Circle clears nothing
 extern "C" void *pidos_alloc (size_t n, int)

@@ -31,7 +31,7 @@ void pidos_utime(const char *p, uint32_t s) { struct tm m = { .tm_year = (s >> 2
   struct utimbuf u; u.actime = u.modtime = timegm(&m); utime(p, &u); }
 void pidos_nap(void) { usleep(20); }
 void pidos_yield(void) { usleep(100); }
-size_t pidos_mem_left(void) { return (size_t) 1 << 30; }
+size_t pidos_mem_left(size_t n) { const char *m = getenv("MEMLEFT"); return m ? (size_t) atoll(m) : (size_t) 1 << 30; }
 /* SLOWV=us: a slow Pi painting for the Voodoo */
 void pidos_rest(void) { static int us = -1; if (us < 0) us = getenv("SLOWV") ? atoi(getenv("SLOWV")) : 0; if (us) usleep(us); }
 void pidos_power_off(void) { printf("[power off]\n"); }

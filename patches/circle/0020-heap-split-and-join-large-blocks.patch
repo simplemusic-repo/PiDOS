@@ -1,0 +1,176 @@
+--- a/include/circle/heapallocator.h
++++ b/include/circle/heapallocator.h
+@@ -83,6 +83,10 @@
+ 	/// \note Unused blocks on a free list do not count here.
+ 	size_t GetFreeSpace (void) const;
+ 
++	/// \return Free space for blocks of this size (above the largest bucket size),\n
++	///	    with the unused blocks that are large enough (PiDOS)
++	size_t GetFreeSpace (size_t nBlock);
++
+ 	/// \param nSize Block size to be allocated
+ 	/// \return Pointer to new allocated block (0 if heap is full or not set-up)
+ 	/// \note Resulting block is always 16 bytes aligned
+@@ -107,6 +111,7 @@
+ 	void *DoAllocate (size_t nSize);
+ 	void *DoReAllocate (void *pBlock, size_t nSize);
+ 	void DoFree (void *pBlock);
++	THeapBlockHeader *Carve (size_t nNeed);
+ 
+ 	friend void *KasanAllocateHook (CHeapAllocator& rHeapAllocator, size_t nSize);
+ 	friend void *KasanReAllocateHook (CHeapAllocator& rHeapAllocator, void *pBlock, ssize_t nSize);
+--- a/include/circle/memory.h
++++ b/include/circle/memory.h
+@@ -99,6 +99,15 @@
+ #endif
+ 	}
+ 
++	static size_t GetHeapRoom (size_t nBlock)		// PiDOS: HEAP_ANY, for large blocks of this size
++	{
++		size_t nResult = s_pThis->m_HeapLow.GetFreeSpace (nBlock);
++#if RASPPI >= 4
++		nResult += s_pThis->m_HeapHigh.GetFreeSpace (nBlock);
++#endif
++		return nResult;
++	}
++
+ 	static void *HeapReAllocate (void *pBlock, size_t nSize)	// pBlock may be 0
+ 	{
+ #if RASPPI >= 4
+--- a/lib/heapallocator.cpp
++++ b/lib/heapallocator.cpp
+@@ -61,6 +61,27 @@
+ 	return m_pLimit - m_pNext;
+ }
+ 
++// PiDOS: what a large block takes, with its header
++static inline size_t Extent (size_t nSize)
++{
++	return (sizeof (THeapBlockHeader) + nSize + HEAP_BLOCK_ALIGN-1) & ~(size_t) HEAP_ALIGN_MASK;
++}
++
++size_t CHeapAllocator::GetFreeSpace (size_t nBlock)
++{
++	m_SpinLock.Acquire ();
++	size_t nResult = m_pNext == 0 || (size_t) (m_pLimit - m_pNext) < Extent (nBlock) ? 0 : m_pLimit - m_pNext;
++	for (THeapBlockHeader *p = m_pLargeFree; p != 0; p = p->pNext)
++	{
++		if (p->nSize >= nBlock)
++		{
++			nResult += p->nSize;
++		}
++	}
++	m_SpinLock.Release ();
++	return nResult;
++}
++
+ void *CHeapAllocator::Allocate (size_t nSize)
+ {
+ #ifdef KASAN_SUPPORTED
+@@ -70,6 +91,26 @@
+ #endif
+ }
+ 
++// PiDOS: nothing unused is left for a small block: the end of the largest free one
++THeapBlockHeader *CHeapAllocator::Carve (size_t nNeed)
++{
++	THeapBlockHeader *pFrom = 0;
++	for (THeapBlockHeader *p = m_pLargeFree; p != 0; p = p->pNext)
++	{
++		if (pFrom == 0 || p->nSize > pFrom->nSize)
++		{
++			pFrom = p;
++		}
++	}
++	if (pFrom == 0 || pFrom->nSize < nNeed + 0x10000)
++	{
++		return 0;
++	}
++	size_t nRest = Extent (pFrom->nSize) - nNeed;
++	pFrom->nSize = (u32) (nRest - sizeof (THeapBlockHeader));
++	return (THeapBlockHeader *) ((u8 *) pFrom + nRest);
++}
++
+ void *CHeapAllocator::DoAllocate (size_t nSize)
+ {
+ 	if (m_pNext == 0)
+@@ -100,7 +141,7 @@
+ 	THeapBlockHeader *pBlockHeader = 0;
+ 	if (pBucket->nSize == 0)
+ 	{
+-		// BMCA: a large block freed before, the smallest that fits (it keeps its size)
++		// BMCA: a large block freed before, the smallest that fits
+ 		THeapBlockHeader **ppBest = 0;
+ 		for (THeapBlockHeader **pp = &m_pLargeFree; *pp != 0; pp = &(*pp)->pNext)
+ 		{
+@@ -114,6 +155,19 @@
+ 		{
+ 			pBlockHeader = *ppBest;
+ 			*ppBest = pBlockHeader->pNext;
++
++			// PiDOS: what is left over of a much larger one stays free, or a small
++			// block takes away the memory of the whole PC
++			size_t nHave = Extent (pBlockHeader->nSize), nNeed = Extent (nSize);
++			if (nHave - nNeed >= 0x100000)
++			{
++				THeapBlockHeader *pRest = (THeapBlockHeader *) ((u8 *) pBlockHeader + nNeed);
++				pRest->nMagic = HEAP_BLOCK_FREE_MAGIC;
++				pRest->nSize = (u32) (nHave - nNeed - sizeof (THeapBlockHeader));
++				pRest->pNext = m_pLargeFree;
++				m_pLargeFree = pRest;
++				pBlockHeader->nSize = (u32) (nNeed - sizeof (THeapBlockHeader));
++			}
+ 		}
+ 	}
+ 	if (pBlockHeader != 0)
+@@ -126,6 +180,12 @@
+ 		assert (pBlockHeader->nMagic == HEAP_BLOCK_FREE_MAGIC);
+ 		pBucket->pFreeList = pBlockHeader->pNext;
+ 	}
++	else if (   pBucket->nSize > 0
++		 && (size_t) (m_pLimit - m_pNext) < Extent (nSize) + m_nReserve
++		 && (pBlockHeader = Carve (Extent (nSize))) != 0)
++	{
++		pBlockHeader->nSize = (u32) nSize;
++	}
+ 	else
+ 	{
+ 		pBlockHeader = (THeapBlockHeader *) m_pNext;
+@@ -262,9 +322,35 @@
+ 
+ 	// BMCA: keep large blocks for reuse (they were lost before: each new
+ 	// screen mode leaked its buffers until the heap was empty)
++	// PiDOS: free neighbours become one block again, the last one goes back to the
++	// memory that was never used
+ 	m_SpinLock.Acquire ();
+-	pBlockHeader->pNext = m_pLargeFree;
+-	m_pLargeFree = pBlockHeader;
++	for (THeapBlockHeader **pp = &m_pLargeFree; *pp != 0; )
++	{
++		THeapBlockHeader *p = *pp;
++		size_t nP = Extent (p->nSize), nBlock = Extent (pBlockHeader->nSize);
++		if (   (u8 *) p + nP != (u8 *) pBlockHeader
++		    && (u8 *) pBlockHeader + nBlock != (u8 *) p)
++		{
++			pp = &p->pNext;
++			continue;
++		}
++		*pp = p->pNext;
++		if (p < pBlockHeader) pBlockHeader = p;
++		pBlockHeader->nMagic = HEAP_BLOCK_FREE_MAGIC;
++		pBlockHeader->nSize = (u32) (nP + nBlock - sizeof (THeapBlockHeader));
++		// at most one more, on the other side; it may be before this place in the list
++		pp = &m_pLargeFree;
++	}
++	if ((u8 *) pBlockHeader + Extent (pBlockHeader->nSize) == m_pNext)
++	{
++		m_pNext = (u8 *) pBlockHeader;
++	}
++	else
++	{
++		pBlockHeader->pNext = m_pLargeFree;
++		m_pLargeFree = pBlockHeader;
++	}
+ 	m_SpinLock.Release ();
+ }
+ 

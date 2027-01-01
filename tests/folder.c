@@ -15,7 +15,7 @@ void pidos_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); v
 void pidos_message(int f, const char *a, const char *b) { printf("[message] %s: %s\n", a, b); }
 void pidos_yield(void) { usleep(10); }
 size_t mem_left = (size_t) 1 << 30;     /* MEMLEFT: what the pieces may take */
-size_t pidos_mem_left(void) { extern char *getenv(const char *); const char *m = getenv("MEMLEFT"); static size_t calls; return m ? strtoull(m, 0, 0) > ++calls * 4200000 ? (size_t) 1 << 30 : 0 : mem_left; }
+size_t pidos_mem_left(size_t n) { extern char *getenv(const char *); const char *m = getenv("MEMLEFT"); static size_t calls; return m ? strtoull(m, 0, 0) > ++calls * 4200000 ? (size_t) 1 << 30 : 0 : mem_left; }
 void pidos_utime(const char *p, uint32_t s) { struct tm m = { .tm_year = (s >> 25) + 80, .tm_mon = (s >> 21 & 15) - 1, .tm_mday = s >> 16 & 31, .tm_hour = s >> 11 & 31, .tm_min = s >> 5 & 63, .tm_sec = (s & 31) * 2 }; struct utimbuf u; u.actime = u.modtime = timegm(&m); utime(p, &u); }
 void plat_delay_ms(uint32_t ms) { usleep(ms * 1000); }
 void *thread_create_mutex(void) { pthread_mutex_t *m = malloc(sizeof *m); pthread_mutex_init(m, 0); return m; }

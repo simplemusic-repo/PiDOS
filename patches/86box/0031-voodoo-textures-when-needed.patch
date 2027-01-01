@@ -1,0 +1,69 @@
+--- a/src/video/vid_voodoo.c
++++ b/src/video/vid_voodoo.c
+@@ -920,7 +920,7 @@
+                         memset(voodoo->dirty_line, 1, sizeof(voodoo->dirty_line));
+ 
+                     if (voodoo->set->nr_cards == 2)
+-                        voodoo_set_override(voodoo, (voodoo->set->voodoos[0]->fbiInit0 | voodoo->set->voodoos[1]->fbiInit0) & 1);
++                        voodoo_set_override(voodoo, voodoo->set->voodoos[0]->fbiInit0 & 1); /* PiDOS: the monitor is on the first one; games leave the second one switched on at the end */
+                     else
+                         voodoo_set_override(voodoo, val & 1);
+                     if (val & FBIINIT0_GRAPHICS_RESET) {
+@@ -1420,11 +1420,11 @@
+     voodoo->tex_mem_w[1] = (uint16_t *) voodoo->tex_mem[1];
+ 
+     for (c = 0; c < TEX_CACHE_MAX; c++) {
+-        voodoo->texture_cache[0][c].data     = calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4);
++        voodoo->texture_cache[0][c].data     = c ? NULL : calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4); /* PiDOS: the others when they are needed, all take 45 MB for each TMU */
+         voodoo->texture_cache[0][c].base     = -1; /*invalid*/
+         voodoo->texture_cache[0][c].refcount = 0;
+         if (voodoo->dual_tmus) {
+-            voodoo->texture_cache[1][c].data     = calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4);
++            voodoo->texture_cache[1][c].data     = c ? NULL : calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4); /* PiDOS: the others when they are needed, all take 45 MB for each TMU */
+             voodoo->texture_cache[1][c].base     = -1; /*invalid*/
+             voodoo->texture_cache[1][c].refcount = 0;
+         }
+@@ -1585,11 +1585,11 @@
+     voodoo_generate_filter_v2(voodoo);
+ 
+     for (c = 0; c < TEX_CACHE_MAX; c++) {
+-        voodoo->texture_cache[0][c].data     = calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4);
++        voodoo->texture_cache[0][c].data     = c ? NULL : calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4); /* PiDOS: the others when they are needed, all take 45 MB for each TMU */
+         voodoo->texture_cache[0][c].base     = -1; /*invalid*/
+         voodoo->texture_cache[0][c].refcount = 0;
+         if (voodoo->dual_tmus) {
+-            voodoo->texture_cache[1][c].data     = calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4);
++            voodoo->texture_cache[1][c].data     = c ? NULL : calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4); /* PiDOS: the others when they are needed, all take 45 MB for each TMU */
+             voodoo->texture_cache[1][c].base     = -1; /*invalid*/
+             voodoo->texture_cache[1][c].refcount = 0;
+         }
+--- a/src/video/vid_voodoo_texture.c
++++ b/src/video/vid_voodoo_texture.c
+@@ -286,6 +286,18 @@
+ 
+ #define makergba(r, g, b, a) ((b) | ((g) << 8) | ((r) << 16) | ((a) << 24))
+ 
++/* PiDOS: memory for an entry that had none yet. When little is left the others have to do,
++   the first entry always has some. */
++static int
++voodoo_texture_room(texture_t *t)
++{
++    extern size_t pidos_mem_left(size_t n);
++
++    if (!t->data && pidos_mem_left(0xb0000) > (24 << 20))
++        t->data = calloc(1, (256 * 256 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2) * 4);
++    return t->data != NULL;
++}
++
+ void
+ voodoo_use_texture(voodoo_t *voodoo, voodoo_params_t *params, int tmu)
+ {
+@@ -339,7 +351,7 @@
+         for (c = 0; c < TEX_CACHE_MAX; c++) {
+             voodoo->texture_last_removed++;
+             voodoo->texture_last_removed &= (TEX_CACHE_MAX - 1);
+-            if (!voodoo_texture_in_use(voodoo, &voodoo->texture_cache[tmu][voodoo->texture_last_removed]))
++            if (!voodoo_texture_in_use(voodoo, &voodoo->texture_cache[tmu][voodoo->texture_last_removed]) && voodoo_texture_room(&voodoo->texture_cache[tmu][voodoo->texture_last_removed]))
+                 break;
+         }
+         if (c == TEX_CACHE_MAX)
