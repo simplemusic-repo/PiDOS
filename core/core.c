@@ -84,7 +84,9 @@ pidos_core_init(void)
     static char *argv[] = { "pidos", "-C", "pidos.cfg", NULL };
 
     pidos_turbo = options.turbo;
-    if (!pc_init(3, argv) || !pc_init_roms() || !pc_init_modules())
+    if (!pc_init(3, argv) || !pc_init_roms()) return 0;
+    pidos_video_check();
+    if (!pc_init_modules())
         return 0;
     if (mem_size > (uint32_t) pidos_ram_max)   /* the card comes from a larger Pi */
         mem_size = pidos_ram_max;

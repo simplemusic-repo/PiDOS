@@ -129,6 +129,14 @@ pidos_board(int m)
     return !strcmp(machine_get_internal_name_ex(m), "pidos");
 }
 
+/* The BIOS of our own board puts RAM over the place where the BIOS of an ISA or VLB card is, and
+   looks for the card on the PCI bus alone: the PC would run without a picture. */
+static int
+video_shows(int v, int m)
+{
+    return v <= VID_EXTERNAL || !pidos_board(m) || (video_card_getdevice(v)->flags & (DEVICE_PCI | DEVICE_AGP)) != 0;
+}
+
 /* the first PCs: many of their BIOSes do not know a VGA */
 static int
 xt_board(int m)
@@ -254,6 +262,7 @@ set_lists(void)
         if (i == VID_EXTERNAL) continue;
         /* made for SeaBIOS: the BIOS of a real board shows nothing with it */
         if (i != VID_INTERNAL && !pidos_board(m) && !strcmp(video_get_internal_name(i), "bochs_svga")) continue;
+        if (!video_shows(i, m)) continue;
         if (!video_card_can_select(m, (int[GFXCARD_MAX]) { i }, 0, i) || (i != VID_INTERNAL && !video_card_available(i)))
             continue;
         add(SET_VIDEO, i);
@@ -860,3 +869,30 @@ sync_disks(UNUSED(void *arg))
 }
 void core_sync(void) { runctl_call_wait(sync_disks, NULL); }
 void core_save(void) { runctl_call_wait(save, NULL); }
+
+/* before the PC is built: without a graphics card it runs, but nobody sees it. 86Box says "none"
+   for a card it does not find in pidos.cfg (the line or the section is lost) or has no ROM for. */
+void
+pidos_video_check(void)
+{
+    static const char *const names[] = { "bochs_svga", "s3_trio64_pci", "s3_86c805_vlb", "et4000ax", "vga", "cga", "compaq_cga", NULL };
+    const char *was = video_get_internal_name(gfxcard[0]);
+    int         to  = -1;
+
+    if (gfxcard[0] == VID_INTERNAL ? machine_has_flags(machine, MACHINE_VIDEO) != 0
+                                   : gfxcard[0] > VID_INTERNAL && video_card_available(gfxcard[0]) && video_shows(gfxcard[0], machine)
+                                     && device_is_valid(video_card_getdevice(gfxcard[0]), machine)) return;
+    if (machine_has_flags(machine, MACHINE_VIDEO)) to = VID_INTERNAL;
+    for (int i = 0; to < 0 && names[i]; i++) {
+        int v = video_get_video_from_internal_name((char *) names[i]);
+
+        if (v <= VID_INTERNAL || (!i && !pidos_board(machine)) || !video_card_available(v)) continue;
+        if (device_is_valid(video_card_getdevice(v), machine) && video_shows(v, machine)) to = v;
+    }
+    for (int v = VID_EXTERNAL; to < 0 && video_card_getdevice(v); v++)
+        if (v != VID_EXTERNAL && video_card_available(v) && video_shows(v, machine) && device_is_valid(video_card_getdevice(v), machine)) to = v;
+    if (to < 0) { pidos_log("settings: no picture with this graphics card (%s), and no other one has its ROM in roms/video: install the update again", was ? was : "?"); return; }
+    pidos_log("settings: no picture with this graphics card (%s), the PC gets %s", was ? was : "?", video_get_internal_name(to));
+    gfxcard[0] = to;
+    config_save();
+}

@@ -24,6 +24,7 @@
 #include <circle/synchronize.h>
 #include <circle/sysconfig.h>
 #include <circle/memory.h>
+#include <circle/machineinfo.h>
 #include <circle/logger.h>
 
 #define PLAIN	__attribute__ ((target ("general-regs-only")))	// called from exceptions: no SIMD register
@@ -42,6 +43,8 @@ static u64 s_nNoPageAt;
 static volatile unsigned s_Core[4];					// which core all that happened on
 extern "C" int pidos_fast_plain;					// core/fastmem.c: flush the whole TLB
 static volatile u64 *s_pTable;						// Circle's table, level 2
+static volatile unsigned s_nZero, s_nZeroStays;				// writelookup2[] said 0 and did not in memory; and did there, too
+extern "C" uintptr writelookup2[];					// mem.c of 86Box: page of the PC -> where it is
 static volatile u64 *s_pFine;						// 4 KB pages of the first MBs in the table of the PC's core
 #define FINE		8						// that many pieces of 2 MB
 extern "C" int pidos_is_code (uintptr nPC);				// core/fastmem.c
@@ -68,11 +71,43 @@ PLAIN static void ReadOnly (bool bOn)
 	asm volatile ("dsb ish\n\ttlbi vmalle1is\n\tdsb ish\n\tisb");
 }
 
+// Circle's table says that there is memory up to 4 GB, on a Pi with 2 GB, too, and it lets everyone
+// into the first 512 KB, where the firmware has its own program (Linux: "atf@0, no-map"), and into
+// the last 4 MB of the first GB, which the firmware leaves out as well. Nothing in here
+// goes there, but the processor may look ahead there, as it does on a wrong guess, and what comes
+// back then is not memory. What v0.49 to v0.53 stumbled over on a Pi 5 with 2 GB looked like lines
+// of zeros. So: nothing where nothing is, and a page of our own in place of the firmware's.
+static void OnlyWhatIsThere (void)
+{
+	static u8 s_Empty[0x10000] __attribute__ ((aligned (0x10000)));
+	u64 nTop = (u64) CMachineInfo::Get ()->GetRAMSize () << 20;
+	unsigned nGone = 0;
+	if (nTop < 0x40000000) return;					// not known
+	for (u64 a = 0; a < 0x100000000ul; a += 0x10000)
+	{
+		volatile u64 *pPages = (volatile u64 *) (s_pTable[a >> 29] & 0xFFFFFFFF0000ul);
+		volatile u64 *pPage = pPages + (a >> 16 & 0x1FFF);
+		bool bFirmware = a < 0x80000;
+		if (!bFirmware && !(a >= 0x3FC00000 && a < 0x40000000) && a < nTop) continue;
+		u64 nOld = *pPage;
+		*pPage = 0;
+		if (bFirmware)
+		{
+			asm volatile ("dsb ish\n\ttlbi vmalle1is\n\tdsb ish\n\tisb");
+			*pPage = (nOld & ~0xFFFFFFFF0000ul) | (uintptr) s_Empty | 1ul << 53;	// no code
+		}
+		nGone++;
+	}
+	asm volatile ("dsb ish\n\ttlbi vmalle1is\n\tdsb ish\n\tisb");
+	CLogger::Get ()->Write ("guard", LogNotice, "memory ends at %u MB, %u MB without memory are not reachable any more", (unsigned) (nTop >> 20), nGone / 16);
+}
+
 void GuardStart (void)
 {
 	u64 nTable;
 	asm volatile ("mrs %0, ttbr0_el1" : "=r" (nTable));
 	s_pTable = (volatile u64 *) (nTable & 0xFFFFFFFF0000ul);
+	OnlyWhatIsThere ();
 	s_nEnd = (uintptr) &_etext & ~63ul;
 	size_t nSize = s_nEnd - Start;
 	u64 *pCopy = (u64 *) CMemorySystem::HeapAllocate (nSize, HEAP_ANY);
@@ -142,6 +177,9 @@ void GuardOwnTable (void)
 					if (nPass) pLevel2[m] = pPages[0] & ~2ul;	// a block
 					continue;
 				}
+				bool bNone = !bFine;
+				for (unsigned i = 0; i < 32 && bNone; i++) bNone = !(pPages[i] & 1);
+				if (bNone) continue;
 				if (!nPass) { if (!bFine) nTables++; continue; }
 				u64 *pLevel3 = bFine ? pFine + m * 512 : s_pNext;
 				if (!bFine) s_pNext += 512;
@@ -208,10 +246,10 @@ bool GuardReport (char *pText, size_t nSize)
 	if (nNow == s_nTold) return false;
 	s_nTold = nNow;
 	CString Text;
-	Text.Format ("repaired %u (first %lX: %lX, right %lX), again %u (%lX), refused %u (%lX to %lX), compiled %u (%lX: %08X %08X %08X %08X), no page %u (%lX), cores %u %u %u %u",
+	Text.Format ("repaired %u (first %lX: %lX, right %lX), again %u (%lX), refused %u (%lX to %lX), compiled %u (%lX: %08X %08X %08X %08X), no page %u (%lX), zeros %u and %u, cores %u %u %u %u",
 		     s_nRepaired, s_Repaired[0], s_Repaired[1], s_Repaired[2], s_nAgain, s_nAgainAt, s_nRefused, s_Refused[0], s_Refused[1],
 		     s_nCompiled, s_nCompiledAt, s_Compiled[0], s_Compiled[1], s_Compiled[2], s_Compiled[3],
-		     s_nNoPage, s_nNoPageAt, s_Core[0], s_Core[1], s_Core[2], s_Core[3]);
+		     s_nNoPage, s_nNoPageAt, s_nZero, s_nZeroStays, s_Core[0], s_Core[1], s_Core[2], s_Core[3]);
 	strncpy (pText, Text, nSize - 1);
 	pText[nSize - 1] = 0;
 	return true;
@@ -274,6 +312,19 @@ extern "C" PLAIN uintptr pidos_no_page (uintptr nPC, u64 nESR)
 extern "C" PLAIN uintptr pidos_refuse (uintptr nPC, uintptr nAddress, u64 nESR)
 {
 	if (!s_pCopy || nAddress < Start || nAddress >= s_nEnd || !(nESR & 1 << 6) || (nESR & 0x3C) != 0x0C) return 0;
+	if (pidos_is_code (nPC))
+	{
+		// where the PC writes comes from writelookup2[]: with a 0 in there the PC's address is taken
+		// as ours. Is it there, or has only the cache a wrong line?
+		volatile uintptr *p = &writelookup2[nAddress >> 12];
+		if (*p == 0)
+		{
+			asm volatile ("dc civac, %0\n\tdsb ish" : : "r" (p));
+			if (*p) s_nZero++;
+			else { s_nZeroStays++; *p = (uintptr) -1; }		// not looked up yet
+			pidos_fast_plain = 1;
+		}
+	}
 	if (s_nRefused >= 1000) return 0;
 	if (__atomic_fetch_add (&s_nRefused, 1, __ATOMIC_RELAXED) == 0) { s_Refused[0] = nPC; s_Refused[1] = nAddress; }
 	return nPC + 4;

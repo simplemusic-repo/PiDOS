@@ -59,6 +59,7 @@ void pidos_rest(void);                               /* in long work: the other 
 uint32_t pidos_unix(void);                          /* local time in seconds, 0: not known */
 int  pidos_in_use(const char *path);                 /* "hdd/x.img": 1: the PC works with it, 2: it lies in a folder that is a disk of the PC */
 extern int pidos_folder_mounts;                      /* counts up when folders are read as disks */
+void       pidos_video_check(void);                     /* settings.c: a PC without a graphics card gets one */
 int  pidos_core_refresh(void);                      /* picture rate of the video card in thousandths of Hz, 0: not known */
 int  pidos_core_mhz(void);                          /* clock of the PC now */
 const char *pidos_core_like(void);                  /* the real processor that is about as fast, "" without turbo */
