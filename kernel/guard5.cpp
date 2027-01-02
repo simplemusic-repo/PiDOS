@@ -11,12 +11,20 @@
 // it was the first instruction of a line of 64 bytes: a whole line in the instruction
 // cache was wrong. So compiled code gets the same: the line is fetched again.
 //
+// v0.52 did that 20 times in ten seconds, then the processor found no page for the program
+// (0x5E7D68), though it is always there. All that happened on the core of the PC, the only
+// one with two kinds of page tables: 64 KB for everything (Circle), 4 KB for the window of
+// fastmem.c. No usual system mixes them on one core. So this core gets a table for
+// everything with 4 KB, too (GuardOwnTable()). What goes wrong all the same is done again,
+// the window is then flushed in the plainest way, and in the end the clock goes down.
+//
 #if RASPPI >= 5
 #include "guard5.h"
 #include <circle/armv8mmu.h>
 #include <circle/synchronize.h>
 #include <circle/sysconfig.h>
 #include <circle/memory.h>
+#include <circle/logger.h>
 
 #define PLAIN	__attribute__ ((target ("general-regs-only")))	// called from exceptions: no SIMD register
 
@@ -29,6 +37,13 @@ static u64 s_Repaired[3], s_Refused[2], s_nAgainAt;			// the first ones: address
 static volatile unsigned s_nCompiled;					// the same in compiled code
 static u64 s_nCompiledAt;
 static u32 s_Compiled[4];						// what the memory says there
+static volatile unsigned s_nNoPage;					// no page for a piece of the program or compiled code
+static u64 s_nNoPageAt;
+static volatile unsigned s_Core[4];					// which core all that happened on
+extern "C" int pidos_fast_plain;					// core/fastmem.c: flush the whole TLB
+static volatile u64 *s_pTable;						// Circle's table, level 2
+static volatile u64 *s_pFine;						// 4 KB pages of the first MBs in the table of the PC's core
+#define FINE		8						// that many pieces of 2 MB
 extern "C" int pidos_is_code (uintptr nPC);				// core/fastmem.c
 static const uintptr Start = MEM_KERNEL_START;
 
@@ -38,20 +53,26 @@ PLAIN static void Drop (void) { __atomic_store_n (&s_nLock, 0, __ATOMIC_RELEASE)
 // the pages (64 KB) that hold nothing but code
 PLAIN static void ReadOnly (bool bOn)
 {
-	u64 nTable;
-	asm volatile ("mrs %0, ttbr0_el1" : "=r" (nTable));
-	volatile u64 *pLevel2 = (volatile u64 *) (nTable & 0xFFFFFFFF0000ul);
 	for (uintptr a = Start & ~0xFFFFul; a + 0x10000 <= ((uintptr) &_etext & ~0xFFFFul); a += 0x10000)
 	{
 		if (a < Start) continue;
-		volatile u64 *pPage = (volatile u64 *) (pLevel2[a >> 29] & 0xFFFFFFFF0000ul) + (a >> 16 & 0x1FFF);
+		volatile u64 *pPage = (volatile u64 *) (s_pTable[a >> 29] & 0xFFFFFFFF0000ul) + (a >> 16 & 0x1FFF);
 		*pPage = (*pPage & ~(3ul << 6)) | (u64) (bOn ? ATTRIB_AP_RO_EL1 : ATTRIB_AP_RW_EL1) << 6;
+		if (!s_pFine) continue;
+		for (unsigned i = 0; i < 16; i++)
+		{
+			volatile u64 *p = s_pFine + (a >> 12) + i;
+			*p = (*p & ~(3ul << 6)) | (*pPage & 3ul << 6);
+		}
 	}
 	asm volatile ("dsb ish\n\ttlbi vmalle1is\n\tdsb ish\n\tisb");
 }
 
 void GuardStart (void)
 {
+	u64 nTable;
+	asm volatile ("mrs %0, ttbr0_el1" : "=r" (nTable));
+	s_pTable = (volatile u64 *) (nTable & 0xFFFFFFFF0000ul);
 	s_nEnd = (uintptr) &_etext & ~63ul;
 	size_t nSize = s_nEnd - Start;
 	u64 *pCopy = (u64 *) CMemorySystem::HeapAllocate (nSize, HEAP_ANY);
@@ -81,6 +102,86 @@ PLAIN static bool Repair (uintptr nFrom, uintptr nTo)
 	return bFound;
 }
 
+// On the core of the PC, once: the same pages as in Circle's table, which the other cores keep,
+// with 2 MB at once where nothing differs in them, else 4 KB.
+void GuardOwnTable (void)
+{
+	static const u64 Address = 0xFFFFFFFF0000ul;
+	const unsigned GBS = 128;						// 37 bits, as Circle has it
+	if (!s_pTable || s_pFine || (uintptr) &_etext > FINE * 0x200000ul) return;
+	unsigned nTables = 1 + FINE;
+	for (int nPass = 0; nPass < 2; nPass++)
+	{
+		static u64 *s_pNext;
+		u64 *pLevel1 = 0, *pFine = 0;
+		if (nPass)
+		{
+			u8 *p = (u8 *) CMemorySystem::HeapAllocate ((nTables + 1) * 4096, HEAP_ANY);
+			if (!p) return;
+			p = (u8 *) (((uintptr) p + 4095) & ~4095ul);
+			memset (p, 0, nTables * 4096);
+			pLevel1 = (u64 *) p;
+			pFine = pLevel1 + 512;					// in one piece
+			s_pNext = pFine + FINE * 512;
+		}
+		for (unsigned g = 0; g < GBS; g++)
+		{
+			if (!(s_pTable[g * 2] & 1) && !(s_pTable[g * 2 + 1] & 1)) continue;
+			u64 *pLevel2 = 0;
+			if (!nPass) nTables++;
+			else { pLevel2 = s_pNext; s_pNext += 512; pLevel1[g] = (uintptr) pLevel2 | 3; }
+			for (unsigned m = 0; m < 512; m++)			// 2 MB each: 32 pages of Circle
+			{
+				u64 nHalf = s_pTable[g * 2 + m / 256];
+				if (!(nHalf & 1)) continue;
+				volatile u64 *pPages = (volatile u64 *) (nHalf & Address) + (m % 256) * 32;
+				bool bFine = g == 0 && m < FINE, bSame = !bFine;
+				for (unsigned i = 0; i < 32 && bSame; i++) bSame = pPages[i] == pPages[0] + i * 0x10000ul;
+				if (bSame && !(pPages[0] & 0x1FFFFF & Address) && pPages[0] & 1)
+				{
+					if (nPass) pLevel2[m] = pPages[0] & ~2ul;	// a block
+					continue;
+				}
+				if (!nPass) { if (!bFine) nTables++; continue; }
+				u64 *pLevel3 = bFine ? pFine + m * 512 : s_pNext;
+				if (!bFine) s_pNext += 512;
+				for (unsigned i = 0; i < 512; i++) pLevel3[i] = pPages[i / 16] & 1 ? pPages[i / 16] + (i % 16) * 4096ul : 0;
+				pLevel2[m] = (uintptr) pLevel3 | 3;
+			}
+		}
+		if (!nPass) continue;
+		u64 nTCR, nSCTLR, nFlags;
+		asm volatile ("mrs %0, tcr_el1" : "=r" (nTCR));
+		asm volatile ("mrs %0, sctlr_el1" : "=r" (nSCTLR));
+		nTCR &= ~TCR_EL1_TG0__MASK;					// 4 KB
+		// no memory is used in here, and addresses are the same without the MMU
+		asm volatile (
+			"mrs	%0, daif\n\t"
+			"msr	daifset, #15\n\t"
+			"dsb	sy\n\tisb\n\t"
+			"msr	sctlr_el1, %4\n\tisb\n\t"
+			"msr	ttbr0_el1, %1\n\t"
+			"msr	tcr_el1, %2\n\tisb\n\t"
+			"tlbi	vmalle1\n\tic iallu\n\tdsb nsh\n\tisb\n\t"
+			"msr	sctlr_el1, %3\n\tisb\n\t"
+			"msr	daif, %0"
+			: "=&r" (nFlags) : "r" ((uintptr) pLevel1), "r" (nTCR), "r" (nSCTLR), "r" (nSCTLR & ~(u64) SCTLR_EL1_M) : "memory");
+		s_pFine = pFine;
+		CLogger::Get ()->Write ("guard", LogNotice, "the PC's core has a table of its own, %u KB", nTables * 4);
+	}
+}
+
+unsigned GuardCount (void) { return s_nAgain + s_nCompiled + s_nNoPage; }
+
+// on the core where it happened, the lock is held
+PLAIN static void Note (void)
+{
+	u64 nMPIDR;
+	asm volatile ("mrs %0, mpidr_el1" : "=r" (nMPIDR));
+	s_Core[nMPIDR >> 8 & 3]++;
+	pidos_fast_plain = 1;
+}
+
 void GuardCheck (void)
 {
 	static uintptr s_nAt = Start;
@@ -103,13 +204,14 @@ void GuardCheck (void)
 bool GuardReport (char *pText, size_t nSize)
 {
 	static unsigned s_nTold;
-	unsigned nNow = s_nRepaired + s_nAgain + s_nRefused + s_nCompiled;
+	unsigned nNow = s_nRepaired + s_nAgain + s_nRefused + s_nCompiled + s_nNoPage;
 	if (nNow == s_nTold) return false;
 	s_nTold = nNow;
 	CString Text;
-	Text.Format ("repaired %u (first %lX: %lX, right %lX), again %u (%lX), refused %u (%lX to %lX), compiled %u (%lX: %08X %08X %08X %08X)",
+	Text.Format ("repaired %u (first %lX: %lX, right %lX), again %u (%lX), refused %u (%lX to %lX), compiled %u (%lX: %08X %08X %08X %08X), no page %u (%lX), cores %u %u %u %u",
 		     s_nRepaired, s_Repaired[0], s_Repaired[1], s_Repaired[2], s_nAgain, s_nAgainAt, s_nRefused, s_Refused[0], s_Refused[1],
-		     s_nCompiled, s_nCompiledAt, s_Compiled[0], s_Compiled[1], s_Compiled[2], s_Compiled[3]);
+		     s_nCompiled, s_nCompiledAt, s_Compiled[0], s_Compiled[1], s_Compiled[2], s_Compiled[3],
+		     s_nNoPage, s_nNoPageAt, s_Core[0], s_Core[1], s_Core[2], s_Core[3]);
 	strncpy (pText, Text, nSize - 1);
 	pText[nSize - 1] = 0;
 	return true;
@@ -130,6 +232,7 @@ extern "C" PLAIN uintptr pidos_undefined (uintptr nPC)
 	s_nLast = nPC;
 	s_nWhen = nNow;
 	bool bAgain = ++s_nTimes <= 5;
+	Note ();
 	if (!bProgram)
 	{
 		uintptr nLine = nPC & ~63ul;
@@ -141,6 +244,28 @@ extern "C" PLAIN uintptr pidos_undefined (uintptr nPC)
 		}
 	}
 	else if (bAgain && !Repair (Start, s_nEnd) && s_nAgain++ == 0) s_nAgainAt = nPC;
+	Drop ();
+	return bAgain ? nPC : 0;
+}
+
+// no page for the instruction at nPC, where there always is one
+extern "C" PLAIN uintptr pidos_no_page (uintptr nPC, u64 nESR)
+{
+	static uintptr s_nLast;
+	static unsigned s_nTimes;
+	static u64 s_nWhen;
+	if ((nESR & 0x3C) != 0x04 || (nPC & 3)) return 0;			// a translation fault
+	if (!(s_pCopy && nPC >= Start && nPC < s_nEnd) && !pidos_is_code (nPC)) return 0;
+	Take ();
+	u64 nNow;
+	asm volatile ("mrs %0, cntpct_el0" : "=r" (nNow));
+	if (nPC != s_nLast || nNow - s_nWhen > 54000000) s_nTimes = 0;
+	s_nLast = nPC;
+	s_nWhen = nNow;
+	bool bAgain = ++s_nTimes <= 5;
+	Note ();
+	if (s_nNoPage++ == 0) s_nNoPageAt = nPC;
+	asm volatile ("dsb ish\n\ttlbi vmalle1\n\tic iallu\n\tdsb nsh\n\tisb");
 	Drop ();
 	return bAgain ? nPC : 0;
 }

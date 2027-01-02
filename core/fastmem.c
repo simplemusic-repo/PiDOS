@@ -73,6 +73,7 @@ static int  may_write(uint64_t e) { return (e & 2) != 0; }
 
 #else                                   /* the Pi: TTBR1 of this core, pages of 4 KB */
 int             pidos_fast_off;         /* for tests */
+int             pidos_fast_plain;       /* kernel/guard5.cpp: take no chances with the TLB */
 static uint64_t pte[1 << 20] __attribute__((aligned(4096)));
 static uint64_t level2[2048] __attribute__((aligned(4096)));
 static uint64_t level1[512] __attribute__((aligned(4096)));
@@ -118,7 +119,9 @@ sync_table(void)
         } else {
             /* only this core has them; many at once: all pages of the window,
                which alone are not global (the kernel's stay) */
-            if (gone_n > 4)
+            if (pidos_fast_plain)
+                __asm__ volatile("tlbi vmalle1");
+            else if (gone_n > 4)
                 __asm__ volatile("tlbi aside1, xzr");
             else
                 for (int i = 0; i < gone_n; i++)
@@ -305,7 +308,10 @@ void
 pidos_fast_core(void)
 {
     if (!pidos_fast) return;
+    uint64_t tcr;
     pc_core = this_core();
+    __asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));
+    tcr_set = (tcr_set & ~0xffffull) | (tcr & 0xffff);      /* the lower half as it is: GuardOwnTable() */
     __asm__ volatile("msr ttbr1_el1, %0\n\tisb\n\tmsr tcr_el1, %1\n\tisb\n\ttlbi vmalle1\n\tdsb nsh\n\tisb" : : "r"((uintptr_t) level1), "r"(tcr_set));
 }
 #else

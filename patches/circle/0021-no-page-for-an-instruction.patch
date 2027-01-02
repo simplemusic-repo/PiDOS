@@ -1,0 +1,18 @@
+--- a/lib/exceptionstub64.S
++++ b/lib/exceptionstub64.S
+@@ -116,7 +116,14 @@ PiDOSSynchronousStub:
+ 	bl	pidos_undefined
+ 	cbz	x0, 2f
+ 	b	4f
+-1:
++1:	cmp	x0, #0x21			/* no instruction to be had */
++	b.ne	6f
++	mrs	x0, elr_el1
++	mov	x1, x2
++	bl	pidos_no_page
++	cbz	x0, 2f
++	b	4f
++6:
+ #endif
+ 	cmp	x0, #0x25			/* data abort, same level */
+ 	b.ne	2f

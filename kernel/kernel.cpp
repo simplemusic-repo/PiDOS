@@ -77,7 +77,7 @@ void CKernel::ShowLog (const char *pTitle)
 void CKernel::Panic (void)
 {
 #if RASPPI >= 5
-	char Guard[320];
+	char Guard[420];
 	strcpy (Guard, "guard: ");
 	if (GuardReport (Guard + 7, sizeof Guard - 8)) { strcat (Guard, "\n"); s_pThis->m_LogBuffer.Write (Guard, strlen (Guard)); }
 #endif
@@ -520,6 +520,9 @@ void CKernel::StartPC (void *)
 		return;
 	}
 	s_bRunning = true;
+#if RASPPI >= 5
+	GuardOwnTable ();
+#endif
 	pidos_core_run ();
 	s_bRunning = false;
 }
@@ -638,8 +641,15 @@ void CKernel::MainLoop (void)
 #if RASPPI >= 5
 			Pi5Fan (m_CPUThrottle.GetTemperature ());
 			GuardCheck ();
-			char Guard[320];
+			char Guard[420];
 			if (GuardReport (Guard, sizeof Guard)) m_Logger.Write ("guard", LogWarning, "%s", Guard);
+			static bool bSlow = false;
+			if (!bSlow && GuardCount () >= 10)			// nothing else helps: does it run with less?
+			{
+				bSlow = true;
+				m_CPUThrottle.SetSpeed (CPUSpeedLow, FALSE);
+				m_Logger.Write ("guard", LogWarning, "too many errors: the clock of the Pi goes down to %u MHz", m_CPUThrottle.GetMinClockRate () / 1000000);
+			}
 #endif
 			if (!bMenu)
 			{
