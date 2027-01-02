@@ -312,6 +312,15 @@ pidos_fast_core(void)
 void pidos_fast_core(void) { }
 #endif
 
+#if !defined(__linux__)
+/* kernel/guard5.cpp, from an exception: is there compiled code? */
+__attribute__((target("general-regs-only"))) int
+pidos_is_code(uintptr_t pc)
+{
+    return code && pc >= (uintptr_t) code && pc < (uintptr_t) code + (size_t) MEM_BLOCK_NR * MEM_BLOCK_SIZE;
+}
+#endif
+
 /* by the thread of the PC, once, before anything is compiled */
 void
 pidos_fast_init(void)

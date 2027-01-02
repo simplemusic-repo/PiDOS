@@ -77,7 +77,7 @@ void CKernel::ShowLog (const char *pTitle)
 void CKernel::Panic (void)
 {
 #if RASPPI >= 5
-	char Guard[240];
+	char Guard[320];
 	strcpy (Guard, "guard: ");
 	if (GuardReport (Guard + 7, sizeof Guard - 8)) { strcat (Guard, "\n"); s_pThis->m_LogBuffer.Write (Guard, strlen (Guard)); }
 #endif
@@ -638,7 +638,7 @@ void CKernel::MainLoop (void)
 #if RASPPI >= 5
 			Pi5Fan (m_CPUThrottle.GetTemperature ());
 			GuardCheck ();
-			char Guard[240];
+			char Guard[320];
 			if (GuardReport (Guard, sizeof Guard)) m_Logger.Write ("guard", LogWarning, "%s", Guard);
 #endif
 			if (!bMenu)

@@ -31,6 +31,12 @@ for st in steps:
     try: time.sleep(float(st)); continue
     except ValueError: pass
     if st == 'back' or st.startswith('pad:'): rp.stdin.write(st.replace(':', ' ') + '\n'); rp.stdin.flush(); time.sleep(0.5); continue
+    if st.startswith('mon:'):          # a command of QEMU's monitor, its answer
+        s.setblocking(False)
+        try:
+            while s.recv(65536): pass
+        except BlockingIOError: pass
+        cmd(st[4:]); print(s.recv(65536).decode(errors='replace')); s.setblocking(True); continue
     if st.startswith('shot:'): cmd(f'screendump {out}/{st[5:]}.ppm'); time.sleep(0.5)
     else: cmd('sendkey ' + st + ' 120')
 cmd('quit'); q.wait(10)

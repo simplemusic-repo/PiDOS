@@ -7,6 +7,10 @@
 // read-only for all cores. Where it is not as it was loaded, it is repaired and the
 // instruction is done again, and everything found goes into the log.
 //
+// v0.51 stopped the same way in code of the recompiler. Both times (0x770600, 0x42360640)
+// it was the first instruction of a line of 64 bytes: a whole line in the instruction
+// cache was wrong. So compiled code gets the same: the line is fetched again.
+//
 #if RASPPI >= 5
 #include "guard5.h"
 #include <circle/armv8mmu.h>
@@ -22,6 +26,10 @@ static uintptr s_nEnd;
 static volatile int s_nLock;
 static volatile unsigned s_nRepaired, s_nAgain, s_nRefused;		// how often
 static u64 s_Repaired[3], s_Refused[2], s_nAgainAt;			// the first ones: address, found, right; from, to
+static volatile unsigned s_nCompiled;					// the same in compiled code
+static u64 s_nCompiledAt;
+static u32 s_Compiled[4];						// what the memory says there
+extern "C" int pidos_is_code (uintptr nPC);				// core/fastmem.c
 static const uintptr Start = MEM_KERNEL_START;
 
 PLAIN static void Take (void) { while (__atomic_exchange_n (&s_nLock, 1, __ATOMIC_ACQUIRE)) ; }
@@ -95,12 +103,13 @@ void GuardCheck (void)
 bool GuardReport (char *pText, size_t nSize)
 {
 	static unsigned s_nTold;
-	unsigned nNow = s_nRepaired + s_nAgain + s_nRefused;
+	unsigned nNow = s_nRepaired + s_nAgain + s_nRefused + s_nCompiled;
 	if (nNow == s_nTold) return false;
 	s_nTold = nNow;
 	CString Text;
-	Text.Format ("repaired %u (first %lX: %lX, right %lX), again %u (%lX), refused %u (%lX to %lX)",
-		     s_nRepaired, s_Repaired[0], s_Repaired[1], s_Repaired[2], s_nAgain, s_nAgainAt, s_nRefused, s_Refused[0], s_Refused[1]);
+	Text.Format ("repaired %u (first %lX: %lX, right %lX), again %u (%lX), refused %u (%lX to %lX), compiled %u (%lX: %08X %08X %08X %08X)",
+		     s_nRepaired, s_Repaired[0], s_Repaired[1], s_Repaired[2], s_nAgain, s_nAgainAt, s_nRefused, s_Refused[0], s_Refused[1],
+		     s_nCompiled, s_nCompiledAt, s_Compiled[0], s_Compiled[1], s_Compiled[2], s_Compiled[3]);
 	strncpy (pText, Text, nSize - 1);
 	pText[nSize - 1] = 0;
 	return true;
@@ -111,7 +120,8 @@ extern "C" PLAIN uintptr pidos_undefined (uintptr nPC)
 {
 	static uintptr s_nLast;
 	static unsigned s_nTimes;
-	if (!s_pCopy || nPC < Start || nPC >= s_nEnd) return 0;
+	bool bProgram = s_pCopy && nPC >= Start && nPC < s_nEnd;
+	if (!bProgram && ((nPC & 3) || !pidos_is_code (nPC))) return 0;
 	Take ();
 	u64 nNow;
 	asm volatile ("mrs %0, cntpct_el0" : "=r" (nNow));
@@ -120,7 +130,17 @@ extern "C" PLAIN uintptr pidos_undefined (uintptr nPC)
 	s_nLast = nPC;
 	s_nWhen = nNow;
 	bool bAgain = ++s_nTimes <= 5;
-	if (bAgain && !Repair (Start, s_nEnd) && s_nAgain++ == 0) s_nAgainAt = nPC;
+	if (!bProgram)
+	{
+		uintptr nLine = nPC & ~63ul;
+		asm volatile ("dc civac, %0\n\tdsb ish\n\tic ialluis\n\tdsb ish\n\tisb" : : "r" (nLine));
+		if (s_nCompiled++ == 0 || !bAgain)		// the first one, and the one that stays
+		{
+			s_nCompiledAt = nPC;
+			for (unsigned i = 0; i < 4; i++) s_Compiled[i] = ((volatile u32 *) (nPC & ~15ul))[i];
+		}
+	}
+	else if (bAgain && !Repair (Start, s_nEnd) && s_nAgain++ == 0) s_nAgainAt = nPC;
 	Drop ();
 	return bAgain ? nPC : 0;
 }
