@@ -336,13 +336,13 @@ static const char page_html[] =
 "<table><thead><tr><th id=\"h1\"></th><th id=\"h2\"></th><th></th></tr></thead><tbody id=\"list\"></tbody></table>"
 "</main><script>"
 "var en=false,root='hdd',dir='hdd';"
-"var T={de:['Dateien auf der SD-Karte','Dateien hierher ziehen oder hier klicken','Name','Gr\xC3\xB6" "\xC3\x9F" "e','Neuer Ordner','Ordnername:','frei','l\xC3\xB6" "schen','Wirklich l\xC3\xB6" "schen: ','hochgeladen','Fehler: ','wird vom PC benutzt','Disketten','Festplatten','CDs','ROMs','Bildschirmfotos'],"
-"en:['Files on the SD card','Drop files here or click','Name','Size','New folder','Folder name:','free','delete','Really delete: ','uploaded','Error: ','in use by the PC','Floppies','Hard disks','CDs','ROMs','Screenshots']};"
+"var T={de:['Dateien auf der SD-Karte','Dateien hierher ziehen oder hier klicken','Name','Gr\xC3\xB6" "\xC3\x9F" "e','Neuer Ordner','Ordnername:','frei','l\xC3\xB6" "schen','Wirklich l\xC3\xB6" "schen: ','hochgeladen','Fehler: ','wird vom PC benutzt','Disketten','Festplatten','CDs','ROMs','Bildschirmfotos','SoundFonts'],"
+"en:['Files on the SD card','Drop files here or click','Name','Size','New folder','Folder name:','free','delete','Really delete: ','uploaded','Error: ','in use by the PC','Floppies','Hard disks','CDs','ROMs','Screenshots','SoundFonts']};"
 "function t(i){return T[en?'en':'de'][i]}"
 "function sz(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?Math.round(n/1024)+' KB':n+' B'}"
 "function q(s){return encodeURIComponent(s)}"
 "function msg(s){document.getElementById('msg').textContent=s}"
-"function tabs(){var r=[['fdd',12],['hdd',13],['cd',14],['roms',15],['scr',16]],h='';r.forEach(function(x){h+='<button class=\"'+(root==x[0]?'on':'')+'\" onclick=\"go(\\''+x[0]+'\\',\\''+x[0]+'\\')\">'+t(x[1])+'</button>'});document.getElementById('tabs').innerHTML=h}"
+"function tabs(){var r=[['fdd',12],['hdd',13],['cd',14],['roms',15],['scr',16],['soundfonts',17]],h='';r.forEach(function(x){h+='<button class=\"'+(root==x[0]?'on':'')+'\" onclick=\"go(\\''+x[0]+'\\',\\''+x[0]+'\\')\">'+t(x[1])+'</button>'});document.getElementById('tabs').innerHTML=h}"
 "function go(r,d){root=r;dir=d;tabs();load()}"
 "function load(){fetch('/api/list?dir='+q(dir)).then(function(r){return r.json()}).then(function(j){"
 "var p=dir.split('/'),h='',acc='';p.forEach(function(s,i){acc+=(i?'/':'')+s;h+=(i?' / ':'')+'<a href=\"#\" onclick=\"go(root,\\''+acc.replace(/'/g,\"\\\\'\")+'\\');return false\">'+s+'</a>'});"
@@ -384,9 +384,9 @@ uint64_t bm_smb_unix_now(void)
 /* "hdd/a/b.img" -> "pidos/hdd/a/b.img", only in the five folders */
 static int safe_path(const char *in, char *out, int max)
 {
-    static const char *const roots[] = { "fdd", "hdd", "cd", "roms", "scr" };
+    static const char *const roots[] = { "fdd", "hdd", "cd", "roms", "scr", "soundfonts" };
     int ok = !strcmp(in, "sys/log.txt");      /* nothing else of sys: the WLAN's password is there */
-    for (int r = 0; r < 5; r++) {
+    for (int r = 0; r < 6; r++) {
         int l = (int)strlen(roots[r]);
         if (!strncmp(in, roots[r], (size_t)l) && (in[l] == 0 || in[l] == '/')) ok = 1;
     }

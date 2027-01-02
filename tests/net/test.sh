@@ -19,7 +19,7 @@ rm ../busy; s "cd hdd; deltree Disk" >/dev/null
 ok "rename" 's "cd hdd; rename big.img Spiele\\klein.img; ls Spiele\\*" | grep -q klein.img'
 ok "folder not empty stays" 's "cd hdd; rmdir Spiele" | grep -q NOT_EMPTY'
 ok "delete" 's "cd hdd; deltree Spiele; rm null.img" >/dev/null; ! s "cd hdd; ls" | grep -q "Spiele\|null.img"'
-ok "root is safe" 's "mkdir Neu; rmdir hdd; put null.img x" >/dev/null; [[ $(s ls | grep -c " D ") = 8 ]]'
+ok "root is safe" 's "mkdir Neu; rmdir hdd; put null.img x" >/dev/null; [[ $(s ls | grep -c " D ") = 9 ]]'
 printf 'geheim' > wlan.txt; printf 'zeile\n' > log.txt
 ok "of sys only the log" 's "cd sys; put log.txt; put wlan.txt; get log.txt l2; ls" > o3; cmp log.txt l2; ! s "cd sys; get wlan.txt w2" >/dev/null || ! [[ -e w2 ]]; ! grep -q " wlan.txt  " o3; grep -q " log.txt  " o3'
 ok "web: the log" '[[ $(curl -s --noproxy "*" "http://$IP/api/get?path=sys/log.txt") = zeile ]]; ! curl -s --noproxy "*" "http://$IP/api/get?path=sys/wlan.txt" | grep -q geheim'
@@ -29,6 +29,7 @@ ok "web: upload" '[[ $(c -T big.img "http://$IP/api/up?path=cd/a.iso") = ok ]]'
 ok "web: download" 'c "http://$IP/api/get?path=cd/a.iso" -o w; cmp w big.img'
 ok "web: list" 'c "http://$IP/api/list?dir=cd" | grep -q "\"a.iso\",\"s\":70000000"'
 ok "web: folder, delete" '[[ $(c -X POST "http://$IP/api/mkdir?path=hdd/Neu")$(c -X POST "http://$IP/api/del?path=hdd/Neu")$(c -X POST "http://$IP/api/del?path=cd/a.iso") = okokok ]]'
+ok "soundfonts: over the share and the page" 's "cd soundfonts; put big.img a.sf2; get a.sf2 f1" >/dev/null; cmp f1 big.img; c "http://$IP/api/list?dir=soundfonts" | grep -q "\"a.sf2\""; [[ $(c -T big.img "http://$IP/api/up?path=soundfonts/b.sf2") = ok ]]'
 touch ../busy
 ok "web: busy" 'c -X POST "http://$IP/api/del?path=hdd/busy.img" | grep -q benutzt'
 rm ../busy

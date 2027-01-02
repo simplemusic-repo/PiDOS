@@ -135,7 +135,7 @@ Menu, Network: switch WLAN on, choose a network, type the password (WPA2). Then 
 - Windows: `\\PIDOS\pidos`, Mac: `smb://pidos.local/pidos`. Any user name, password `pidos`, changeable in the menu
 - In the browser at the address shown in the menu, to upload, download and delete. This page has no password, so only use it in your own network
 
-Visible are `fdd`, `hdd`, `cd`, `roms`, `scr` and of `sys` only `log.txt`. What the PC uses at the moment
+Visible are `fdd`, `hdd`, `cd`, `roms`, `scr`, `soundfonts` and of `sys` only `log.txt`. What the PC uses at the moment
 can be read but not changed. New files can go into a folder that is a hard disk of the PC; DOS sees them
 after the next start of the PC.
 

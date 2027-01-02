@@ -239,8 +239,8 @@ static int name_in(const uint8_t *w, uint32_t n, char *out, int max, int *is_roo
     }
     const char *r = out + 6;
     int ok = 0;
-    static const char *const roots[6] = { "fdd", "hdd", "cd", "roms", "scr", "sys" };
-    for (int k = 0; k < 6; k++) {
+    static const char *const roots[7] = { "fdd", "hdd", "cd", "roms", "scr", "soundfonts", "sys" };
+    for (int k = 0; k < 7; k++) {
         const char *a = roots[k];
         int j = 0;
         while (a[j] && (r[j] | 32) == a[j]) j++;
@@ -1022,7 +1022,7 @@ static uint64_t smb_fid_parent(const char *path)
     return smb_fid(p, 0);
 }
 
-static const char *const root_names[6] = { "fdd", "hdd", "cd", "roms", "scr", "sys" };
+static const char *const root_names[7] = { "fdd", "hdd", "cd", "roms", "scr", "soundfonts", "sys" };
 
 static uint32_t do_query_directory(ctx_t *x)
 {
@@ -1045,8 +1045,8 @@ static uint32_t do_query_directory(ctx_t *x)
         h->nents = 0;
         if (h->kind == 0) {
             lst_t l = { 0, 0, 0 };
-            for (int i = 0; i < 6; i++) {
-                char p[16] = "pidos/";
+            for (int i = 0; i < 7; i++) {
+                char p[32] = "pidos/";
                 strcat(p, root_names[i]);
                 bm_file_t f;
                 if (bm_fat_find(p, &f) == 0) { strcpy(f.name, root_names[i]); list_cb(&f, &l); }

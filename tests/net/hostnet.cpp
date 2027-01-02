@@ -48,7 +48,9 @@ int main(int c, char **v)
     struct ifreq r; memset(&r, 0, sizeof r); r.ifr_flags = IFF_TAP | IFF_NO_PI; strcpy(r.ifr_name, "tap0");
     if (card < 0 || tap < 0 || ioctl(tap, TUNSETIFF, &r)) { perror("hostnet"); return 1; }
     static FATFS fs; FRESULT m = f_mount(&fs, "SD:", 1); printf("mount %d, type %d\n", m, fs.fs_type);
-    for (const char *d : { "SD:/fdd", "SD:/hdd", "SD:/cd", "SD:/roms", "SD:/scr", "SD:/sys" }) f_mkdir(d);
+    for (const char *d : { "SD:/fdd", "SD:/hdd", "SD:/cd", "SD:/roms", "SD:/scr", "SD:/soundfonts", "SD:/sys" }) f_mkdir(d);
     bm_net_link(1);
     for (uint32_t last = 0;;) { bm_net_service(); if (bm_wlan_ms() - last > 2000) { last = bm_wlan_ms(); net_files_idle(); } }
 }
+// the PC's own network card (kernel/net/pcnet.c) has its test in tests/host_net.c
+extern "C" { int pcnet_from_wlan(const void *, unsigned) { return 0; } void pcnet_poll(void) {} }
