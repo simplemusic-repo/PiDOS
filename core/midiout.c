@@ -148,7 +148,7 @@ play(UNUSED(void *priv))
                 at = to;
             }
             for (int i = 0; i < 2 * BLOCK; i++) {
-                float v = f[i] * 32767.0f;
+                float v = f[i] * 327.67f * (float) (options.midivol * options.midivol);
                 s[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t) v;
             }
             pidos_audio(out, s, BLOCK, 100);

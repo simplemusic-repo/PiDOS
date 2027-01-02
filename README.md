@@ -159,7 +159,7 @@ insert it as A: and type `A:\INSTALL`.
 
 Menu, Sound, *MIDI*:
 
-- **SoundFont**: PiDOS plays General MIDI itself. A small SoundFont comes with it. Others (`.sf2`) go into the folder `soundfonts` of the card and are chosen in the row below
+- **SoundFont**: PiDOS plays General MIDI itself. A small SoundFont comes with it. Others (`.sf2`) go into the folder `soundfonts` of the card and are chosen in the row below. *Volume* under it makes the music louder or quieter than the other sounds
 - **USB-MIDI**: everything goes to a synthesizer on a USB-MIDI cable, for example a Roland SC-55 or an MT32-Pi
 
 In the setup of the game choose *General MIDI*, *Roland MPU-401* or *Sound Canvas*, port 330. The Sound Blaster 16 has such a port, with other sound cards
@@ -167,7 +167,7 @@ PiDOS adds an MPU-401 card by itself.
 
 ## Picture filter
 
-Menu, Graphics, *Picture filter*: **Sharp** (default), **Smooth**, or **Scanlines** with the dark lines of an old monitor for pictures of up to 480 lines.
+Menu, Graphics, *Picture filter*: **Sharp** (default) or **Smooth**. *Tube effect* makes the picture look like an old monitor, with either filter: **Scanlines**, **CRT mask** or both. The menu shows your choice at once.
 
 ## Real boards and cards
 

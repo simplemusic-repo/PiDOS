@@ -21,7 +21,7 @@ public:
 	bool Initialize (void);
 	// SHAPE_ of menu.h: form of the monitor; border: 0 none, 1 narrow, 2 wide
 	void SetShape (unsigned nShape, unsigned nBorder);
-	void SetFilter (unsigned nFilter);	// FILTER_ of menu.h
+	void SetFilter (unsigned nFilter, unsigned nOverlay);	// FILTER_ and OVER_ of menu.h
 	void Splash (void);			// the start picture, until the PC shows something
 	void Status (const char *pText);	// small line below it
 	void Blink (void);			// its three dots; called by the timer, 100 times a second
@@ -52,7 +52,7 @@ public:
 	unsigned m_nShown, m_nMaxUs;
 
 private:
-	void Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h, unsigned nFilter);
+	void Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h, unsigned nFilter, unsigned nOverlay = 0);
 
 	void DrawCorner (u8 *pPage);
 	void WaitShown (void);			// the page to draw into is no longer on the monitor
@@ -71,7 +71,7 @@ private:
 	unsigned m_nWidth, m_nHeight;		// of the screen
 	unsigned m_nPicWidth, m_nPicHeight;	// the 4:3 picture in it
 	unsigned m_nPanelWidth, m_nPanelHeight;	// form of the glass, 0: not known
-	unsigned m_nShape, m_nBorder, m_nFilter;
+	unsigned m_nShape, m_nBorder, m_nFilter, m_nOverlay;
 	unsigned m_nSignalWidth, m_nSignalHeight, m_nBlocks;	// what the monitor gets; its EDID
 	u8 m_EDID[256];
 	unsigned m_nPage, m_nPages;

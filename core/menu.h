@@ -10,7 +10,8 @@ extern "C" {
 
 enum { SND_AUTO, SND_HDMI, SND_USB, SND_JACK, SND_OFF, SND_COUNT };
 enum { SHAPE_AUTO, SHAPE_4_3, SHAPE_5_4, SHAPE_16_10, SHAPE_16_9, SHAPE_COUNT };
-enum { FILTER_SHARP, FILTER_SOFT, FILTER_LINES, FILTER_COUNT };
+enum { FILTER_SHARP, FILTER_SOFT, FILTER_COUNT };
+enum { OVER_NONE, OVER_LINES, OVER_MASK, OVER_BOTH, OVER_COUNT };
 typedef struct {
     int language;               /* 0 German, 1 English */
     int hotkeys;                /* Ctrl+Esc and Ctrl+Tab belong to PiDOS */
@@ -36,6 +37,8 @@ typedef struct {
     int cdfirst;                /* DOS gives D: to the CD drive (dos/cdfirst.asm) */
     int netlan;                 /* the PC: 0 behind the Pi, 1 with an address of its own in the home network */
     int filter;                 /* FILTER_: how the picture is made bigger */
+    int overlay;                /* OVER_: what an old monitor lays over it */
+    int midivol;                /* 0..10: the SoundFont, against the other sounds */
     char sf2[64];               /* SoundFont in soundfonts/, empty: the one of PiDOS */
     char padname[32];           /* the controller the PC uses, by its name; empty: none */
 } pidos_options;

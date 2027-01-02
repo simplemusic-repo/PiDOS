@@ -607,7 +607,7 @@ void CKernel::MainLoop (void)
 		pcnet_lan = options.netlan;
 		MIDIUpdate ();
 		m_Audio.SetVolume (options.volume);
-		m_Display.SetFilter (options.filter);
+		m_Display.SetFilter (options.filter, options.overlay);
 		m_Display.SetShape (options.shape, options.border);
 		m_Audio.Update (options.sound);
 		if (menu_is_open ())

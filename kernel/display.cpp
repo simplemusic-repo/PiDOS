@@ -27,7 +27,7 @@ struct TPicture { unsigned w, h; u32 Pixels[MAXW * MAXH]; };
 static TPicture *s_Picture[3];
 static unsigned s_nWrite = 0, s_nRead = 1;
 static volatile unsigned s_nReady = 2;		// bit 2: not shown yet
-static u32 s_Line[2][1920 + 16] __attribute__ ((aligned (64)));
+static u32 s_Line[3][1920 + 16] __attribute__ ((aligned (64)));
 static u16 s_Left[1920];
 static u8 s_Mix[1920];
 
@@ -71,7 +71,7 @@ static bool GetPanel (const u8 *b, unsigned *pWidth, unsigned *pHeight)
 
 CDisplayPC::CDisplayPC (void)
 :	m_nShown (0), m_nMaxUs (0), m_bSplash (false), m_bHold (false), m_nBlink (0), m_nCornerOld (0), m_pFrameBuffer (nullptr), m_nWidth (0), m_nHeight (0),
-	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nFilter (FILTER_SHARP), m_nSignalWidth (0), m_nSignalHeight (0), m_nBlocks (0), m_nPage (0), m_nPages (0), m_nBaseRate (0), m_nBaseGap (0), m_nLineLength (0), m_nFlipTicks (0), m_nFlipLine (0)
+	m_nPicWidth (0), m_nPicHeight (0), m_nPanelWidth (0), m_nPanelHeight (0), m_nShape (~0u), m_nBorder (0), m_nFilter (FILTER_SHARP), m_nOverlay (OVER_NONE), m_nSignalWidth (0), m_nSignalHeight (0), m_nBlocks (0), m_nPage (0), m_nPages (0), m_nBaseRate (0), m_nBaseGap (0), m_nLineLength (0), m_nFlipTicks (0), m_nFlipLine (0)
 {
 	m_Corner[0] = m_Status[0] = 0;
 }
@@ -369,10 +369,11 @@ void CDisplayPC::SetShape (unsigned nShape, unsigned nBorder)
 	else Redraw ();
 }
 
-void CDisplayPC::SetFilter (unsigned nFilter)
+void CDisplayPC::SetFilter (unsigned nFilter, unsigned nOverlay)
 {
-	if (nFilter == m_nFilter || nFilter >= FILTER_COUNT) return;
+	if ((nFilter == m_nFilter && nOverlay == m_nOverlay) || nFilter >= FILTER_COUNT || nOverlay >= OVER_COUNT) return;
 	m_nFilter = nFilter;
+	m_nOverlay = nOverlay;
 	if (!m_bSplash) Redraw ();
 }
 
@@ -403,6 +404,20 @@ static void MixLines (u32 *pDest, const u32 *a, const u32 *b, unsigned m, unsign
 	}
 }
 
+// the stripes of a tube: every pixel keeps one of its colours, the other two get darker
+// (from a line in the cache: reading the frame buffer is slow)
+static void MaskLine (u32 *pDest, const u32 *pSource, unsigned n)
+{
+	#define S3 0xFFB0B0, 0xB0FFB0, 0xB0B0FF
+	static const u32 Mask[12] = { S3, S3, S3, S3 };
+	for (unsigned x = 0, i = 0; x < n; x += 4, i = i == 8 ? 0 : i + 4)
+	{
+		uint8x16_t v = vreinterpretq_u8_u32 (vld1q_u32 (pSource + x)), k = vreinterpretq_u8_u32 (vld1q_u32 (Mask + i));
+		uint16x8_t l = vmull_u8 (vget_low_u8 (v), vget_low_u8 (k)), h = vmull_u8 (vget_high_u8 (v), vget_high_u8 (k));
+		vst1q_u32 (pDest + x, vreinterpretq_u32_u8 (vcombine_u8 (vrshrn_n_u16 (l, 8), vrshrn_n_u16 (h, 8))));
+	}
+}
+
 // place of output pixel i (of nOut) in nIn pixels: 24.8, with steep edges
 // bSoft: the plain middle between two pixels, as a tube blurs them
 static void Place (unsigned i, unsigned nIn, unsigned nOut, unsigned *pLeft, unsigned *pMix, bool bSoft)
@@ -419,7 +434,7 @@ static void Place (unsigned i, unsigned nIn, unsigned nOut, unsigned *pLeft, uns
 	*pMix = m;
 }
 
-void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h, unsigned nFilter)
+void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned h, unsigned nFilter, unsigned nOverlay)
 {
 	if (w != s_nMapW || nFilter != s_nMapFilter)
 	{
@@ -449,10 +464,9 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 			for (unsigned x = 0; x < CORNER_W * 8 * z; x++) p[x] = 0;
 		}
 	}
-	// the lines of the old games: VGA shows 200 of them twice; the finer pictures have none to see,
-	// and text (720 wide) stays readable
-	unsigned nLines = nFilter != FILTER_LINES || w == 720 || h > 480 || h < 100 ? 0 : h > 300 ? h / 2 : h;
-	if (nLines * 3 > m_nPicHeight) nLines = 0;
+	// the lines of the old games: VGA shows 200 of them twice; finer pictures get as many as can be seen
+	unsigned nLines = !(nOverlay & OVER_LINES) || h < 100 ? 0 : h > 300 ? h / 2 : h;
+	while (nLines * 3 > m_nPicHeight) nLines /= 2;
 	int Have[2] = { -1, -1 };
 	for (unsigned y = 0; y < m_nPicHeight; y++, pDest += nPitchOut)
 	{
@@ -467,7 +481,9 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 		unsigned l2 = l + 1 < h ? l + 1 : l;
 		if (Have[l & 1] != (int) l) { ScaleLine (s_Line[l & 1], pPixels + l * nPitch, m_nPicWidth); Have[l & 1] = l; }
 		if (m && Have[l2 & 1] != (int) l2) { ScaleLine (s_Line[l2 & 1], pPixels + l2 * nPitch, m_nPicWidth); Have[l2 & 1] = l2; }
-		MixLines ((u32 *) pDest, s_Line[l & 1], s_Line[l2 & 1], m, m_nPicWidth, nLight);
+		u32 *pTo = (u32 *) pDest;
+		MixLines (nOverlay & OVER_MASK ? s_Line[2] : pTo, s_Line[l & 1], s_Line[l2 & 1], m, m_nPicWidth, nLight);
+		if (nOverlay & OVER_MASK) MaskLine (pTo, s_Line[2], m_nPicWidth);
 	}
 	DrawCorner ((u8 *) (uintptr) m_pFrameBuffer->GetBuffer () + (size_t) m_nPage * m_nHeight * nPitchOut);
 	DataSyncBarrier ();
@@ -529,10 +545,10 @@ void CDisplayPC::Redraw (void)
 {
 	if (m_bHold) return;
 	const TPicture *p = s_Picture[s_nRead];
-	if (m_nShown && p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h, m_nFilter);
+	if (m_nShown && p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h, m_nFilter, m_nOverlay);
 }
 
-void CDisplayPC::Show (const u32 *pPixels, unsigned w, unsigned h) { m_bSplash = false; Draw (pPixels, w, w, h, FILTER_SHARP); }
+void CDisplayPC::Show (const u32 *pPixels, unsigned w, unsigned h) { m_bSplash = false; Draw (pPixels, w, w, h, m_nFilter, m_nOverlay); }
 
 void CDisplayPC::Update (void)
 {
@@ -548,7 +564,7 @@ void CDisplayPC::Update (void)
 		m_bSplash = false;
 	}
 	if (m_bHold) return;
-	if (p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h, m_nFilter);
+	if (p->w && p->h) Draw (p->Pixels, p->w, p->w, p->h, m_nFilter, m_nOverlay);
 	t = CTimer::GetClockTicks () - t;
 	if (t > m_nMaxUs) m_nMaxUs = t;
 	m_nShown++;
