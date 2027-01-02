@@ -449,8 +449,9 @@ void CDisplayPC::Draw (const u32 *pPixels, unsigned nPitch, unsigned w, unsigned
 			for (unsigned x = 0; x < CORNER_W * 8 * z; x++) p[x] = 0;
 		}
 	}
-	// the lines of the old games: VGA shows 200 of them twice; the finer pictures have none to see
-	unsigned nLines = nFilter != FILTER_LINES || h > 480 || h < 100 ? 0 : h > 300 ? h / 2 : h;
+	// the lines of the old games: VGA shows 200 of them twice; the finer pictures have none to see,
+	// and text (720 wide) stays readable
+	unsigned nLines = nFilter != FILTER_LINES || w == 720 || h > 480 || h < 100 ? 0 : h > 300 ? h / 2 : h;
 	if (nLines * 3 > m_nPicHeight) nLines = 0;
 	int Have[2] = { -1, -1 };
 	for (unsigned y = 0; y < m_nPicHeight; y++, pDest += nPitchOut)
